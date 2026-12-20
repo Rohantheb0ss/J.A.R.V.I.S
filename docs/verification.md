@@ -1,0 +1,473 @@
+# Verification status
+
+## Public release audit
+
+The release candidate excludes the private development journal, operator notes, owner acceptance fixtures, build directories, provider stores, local native-host registration and diagnostic artifacts. The audit reviewed candidate paths and text, ignored artifact types and local Git objects. Matched credential-shaped values in the source candidate were confined to synthetic auth, redaction or browser tests. The signed identity test fixture contains a short-lived synthetic identity and a public key. The Chrome manifest contains the public extension identity key. The limited pattern scan did not identify a live credential in the candidate. Keep the staging review in the release procedure even when this scan passes. [Owner checklist](releasing.md)
+
+| Boundary | Checks reviewed |
+| --- | --- |
+| Native ChatGPT | Browser OAuth with a loopback callback, state, nonce, PKCE, identity and scope checks. Local DPAPI credential profile and redacted provider diagnostics. |
+| Google Workspace | User-supplied Desktop OAuth client, loopback and state checks, DPAPI-protected tokens, separate read and write scopes, foreground permission checks and local revocation. |
+| Chrome | A per-user host manifest with an exact extension origin, process pairing and a named pipe that rejects remote clients. Pairing lives in memory. Tab scope, action approval and revocation remain independently enforced. |
+| Windows and filesystem | Local opt-in for privileged actions, pinned targets, protected names, reparse-point checks, exact permanent-deletion confirmation and verified or uncertain operation reports. |
+
+The local Git branch had no commits and the real index was empty. Local tooling had a tree ref and stored Git objects, including old text with machine-specific paths. Those objects were outside the first-commit candidate. The release procedure pushes only the reviewed branch.
+
+Locked Windows dependency metadata was checked locally. The duplicated Windows bindings come from different transitive dependency lines. The 20 December 2026 release check used official RustSec snapshot `c5d0516`. It found three advisories applicable to `serde_json` 1.0.154 (RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659). After updating the lockfile to 1.0.157, comparison against the patched and unaffected version ranges found zero applicable advisories across 65 locked packages. Public use of restricted Workspace scopes and distribution of optional providers remain subject to the documented requirements. [RustSec](https://rustsec.org/) · [Provider and licensing notes](distribution.md)
+
+On 20 December 2026, Windows formatting, all-target Clippy with warnings denied, and locked offline compilation passed. The serial routine suite reported **419 passed, 0 failed and 35 ignored**. The focused auth, redaction, permissions, Chrome revocation and file-plan run passed **45 tests**, and the simulated Chrome suite passed **7 tests**. A separate copy of the 156 candidate files built offline. Both example configurations loaded, the typed assistant reached its prompt with GPT-6.2 Sol Medium, and the Chrome registration script parsed with the normal build path. Local Markdown links and representative Git ignore rules passed. Authenticated sign-in and provider policy approval remain outside these checks.
+
+After the dependency update, the locked Windows build, formatting, and all-target Clippy passed again. The serial routine suite reported **419 passed, 0 failed and 35 ignored**, and the Chrome fixture suite passed **7 tests**. The final staged candidate contains 157 files, including the approved Apache-2.0 license.
+
+## Engineering refinement
+
+Owner acceptance confirmed Windows notifications, session grant reuse, native moves and readback, Recycle Bin totals and runtime revocation. A Recycle Bin inventory returned totals while withholding all item rows. The previous reader used one Shell property to establish the volume. The updated reader can also use the deleted-from property, reports separate withholding counts for unknown volumes and unsafe or missing names, and limits names to one component.
+
+The installed ES 1.1.0.30 was tested in an isolated project directory containing one seven-byte file named `owned résumé 東京.txt`. The original arguments returned status 0 with invalid UTF-8 on redirected stdout. Adding `-cp 65001` returned status 0 with the exact UTF-8 path and size. The sandbox reported a DLL relocation error when loading ES. The approved external test used only the disposable folder. The mock CLI also verified the new switch and IPC-unavailable handling. Real index coverage, empty results, the two-second process deadline and native-only grants can still cause native traversal.
+
+**Launch boundaries.** Basic readings, detailed system information, individual app launch, window management, audio and experimental file plans can share an interactive console. Foreground UI sessions reserve desktop routing and suppress conversational delegation. Paired Chrome and isolated browser sessions constrain the broker to their own tool families. Combining these with file mutation tools would require an explicit separation of permissions and untrusted evidence throughout the session. The existing exclusions remain intentional.
+
+### Measurements and verification
+
+Baseline on Windows, offline and locked. Formatting, all-target Clippy with warnings denied and compilation passed. The initial parallel run had 10 failures among tests sharing the Windows desktop fixture lock. The isolated tree test passed immediately and the complete serial baseline passed **414 tests, 0 failed, 35 ignored**. The original build directory refused replacement of an executable with Windows error 5. Verification used a separate `target/engineering-refinement` directory.
+
+Final formatting, all-target Clippy with warnings denied and Windows compilation passed. The focused run passed **80 tests, 0 failed, 4 ignored**. The full default-parallel suite passed **419 tests, 0 failed, 35 ignored** (416 unit and 3 integration passes). The separate owned mock ES process test passed and all **7** Chrome extension tests passed. The harness now asserts that exhausted-budget turns have no callable tools. Existing schema, confirmation, denial, replay and readback checks still apply to executable turns.
+
+| Owned workload | Before | After |
+| --- | ---: | ---: |
+| Typed queue acknowledgement, model reply vs local receipt | 2 turns / 13,170 B | 1 turn / 6,405 B |
+| Worker move with separate preview and apply, 3 turns | 28,808 B | 25,370 B |
+| Worker move with combined execution, 2 turns | 18,424 B | 16,132 B |
+| Metadata approval, search and scope checks, 3 turns | 28,144 B | 25,399 B |
+| Arithmetic, OS and time, 3 turns | 12,151 B | 11,476 B |
+| Paired browser comparison, 5 operations in 6 turns | 24,429 B | 24,339 B |
+| Desktop vision and two actions, non-image requests | 58,604 B | 58,634 B |
+| Owned UI tree inspection, entire fixture | 850 ms | 720 ms |
+| Native 12,045-entry storage survey | 10,333 ms | 9,694 ms |
+| 128 mock index candidates, verified on disk | 716 ms | 704 ms |
+| Redirected private assistant startup, median of five | 210 ms | 180 ms |
+| Idle CPU time over 3 seconds / working set | 0 ms / 21.17 MiB | 0 ms / 17.31 MiB |
+
+Request sizes are serialized bytes in Windows debug fixtures. The acknowledgement comparison uses the two paths in this build. It measures the foreground exchange separately from the worker. A single delegation with local acknowledgement followed by a combined move can take three total turns. Complex requests still need a conversational reply. The prior live 10,435 input tokens cannot be converted from these measurements. The CLI and UI fixtures include host scheduling variability. One storage run alongside compilation took 10,879 ms and 753 ms respectively. The paired runs use the previous and current debug test binaries back to back. Timing differences under variable load do not establish a speedup.
+
+The same paired run measured three basic tools at 8 / 5 ms, the first granted metadata task at 29 / 25 ms, the combined move at 30 / 32 ms and Chrome tool time including simulated approvals at 106 / 89 ms. The desktop request grew 30 bytes. No desktop payload reduction is claimed. The native survey summary was 3,273 / 3,272 bytes and the mock index result was 1,163 bytes in both runs.
+
+**Audit scope.** The working tree was on main with no initial commit and source files untracked. The review covered typed and voice submission, native request construction, shared authorization and worker lifetimes, desktop and browser evidence, file plans, searchable metadata and provider boundaries. Changes used the existing dependencies. The review found no measured justification for replacing the Tokio runtime, caching credentials, extending provider sessions or altering notification message pumping. The earlier stale Chrome target was not reproduced. The narrower schema corrects invalid action forecasts. Exact document checks, fresh approval on changed links and the stop on uncertain dispatch remain enforced. Historical task data supports follow-ups within its lifetime. Undo still needs an independently authorized supported action.
+
+For reproduction, use `$env:JARVIS_BENCHMARK='1'` in PowerShell and run the following from the project root.
+
+```powershell
+cargo test --offline --locked --target-dir target/engineering-refinement --bin jarvis -- sole_delegation session_move_back successive_native_tasks multistep_rounds_retain paired_chrome_task desktop_workflow_keeps_vision survey_crosses --test-threads=1 --nocapture
+```
+
+The startup sample uses a disposable configuration and redirected console, measuring process launch to “Type a message”. It excludes authentication and interactive notification delivery. UI inspection timing includes owned-window creation, readback and teardown. The index fixture uses a mock candidate source. The installed CLI probe separately verifies redirected output. No provider token or billing measurements were generated.
+
+### Consolidated owner retest
+
+Run in PowerShell from the project root with the installed ES location configured in `JARVIS_EVERYTHING_ES` or on PATH. This creates one new disposable directory. Substitute the displayed path and prefix into the prompts below.
+
+```powershell
+$prefix = 'jarvis-check-' + [Guid]::NewGuid().ToString('N')
+$fixture = New-Item -ItemType Directory -Path (Join-Path (Get-Location).Path $prefix)
+New-Item -ItemType Directory -Path (Join-Path $fixture.FullName 'Sorted') | Out-Null
+Set-Content -LiteralPath (Join-Path $fixture.FullName 'résumé.txt') -Value 'Disposable'
+Set-Content -LiteralPath (Join-Path $fixture.FullName "$prefix.txt") -Value 'Disposable recycle check'
+Write-Host "FIXTURE = $($fixture.FullName)"
+Write-Host "PREFIX = $prefix"
+& .\target\engineering-refinement\debug\jarvis.exe assistant --private --allow-system-details --experimental-file-changes
+```
+
+1. Before granting directory metadata, ask “Use search_storage to find résumé.txt under FIXTURE. Report the backend, verified size and any fallback reason.” Approve only that storage search. A fresh fixture may need time to enter the index.
+2. Enter `/access session routine metadata,move,recycle "FIXTURE"`. Approve the exact folder and ask “Move résumé.txt into Sorted in FIXTURE, then verify it.” Wait for completion and ask “Which file did you move and did it succeed?” Check the file in Explorer and record actual turn and token counts.
+3. Ask “Recycle only PREFIX.txt in FIXTURE. Then inspect the Recycle Bin on the fixture drive, filtering inventory names by PREFIX. Report logical totals, matching item size, coverage and withholding reasons.” Check the independent read approval. Volume totals include unrelated items. Compare the unique fixture entry with Explorer.
+4. Use `/permissions` and `/revoke GRANT_ID` for the fixture grants. Request a move back to the fixture root. Decline any fresh prompt and verify the file stays in Sorted.
+
+## Phase 11F.1 live acceptance corrections
+
+The owner verified batch moves, session-grant reuse and Recycle Bin deletion in Phase 11F. The native notification command was shadowed by an earlier dispatch arm for the persistent automation inbox. That arm also performed the private-session rejection. `/notifications` now reaches the native notifier in private and standard local consoles. The persistent inbox uses `/automation-inbox` and retains its private-session restriction.
+
+The file-plan preview previously computed `routine_eligible` from the legacy daily policy alone. Execution also considered live session and trusted-folder grants. The preview now uses the same policy check as execution. A move from a child folder back into its approved root is eligible with the same live move grant at both ends. Use a dot as the move destination to mean the root plus the source filename. The earlier owner's exact tool calls are unavailable, so the source of that particular denial is unconfirmed. The synthetic regression covers the reported move and reuse of the same grant.
+
+`inspect_recycle_bin` uses a separate task-bound local approval for the requested totals or inventory. It queries Windows for item counts and logical bytes per selected local volume. A bounded Shell inventory reports display names and available size and volume properties. A name prefix filters inventory rows, while totals still describe the approved volume scope. Unavailable volumes and incomplete inventory are reported separately. Shell entries with an unknown volume are withheld from a single-volume inventory. The tool never returns original or backing paths or opens file contents. Allocation and actual space reclaimable are unknown. [Recycle Bin query API](https://learn.microsoft.com/en-us/windows/win32/api/shellapi/nf-shellapi-shqueryrecyclebinw) · [Shell enumeration API](https://learn.microsoft.com/en-us/windows/desktop/api/shobjidl_core/nf-shobjidl_core-ishellitem-bindtohandler)
+
+Typed tasks can ask Rust to prepare and apply a batch in one tool call. A dry run still produces an immutable preview. The combined call uses the same scope, identity, cancellation and exact-approval checks as standalone apply. Permanent deletion retains its separate task opt-in and exact confirmation. Goal stages still use separate preview and apply calls.
+
+On the same synthetic move-to-root workflow, separate preview and apply used 28,808 serialized request bytes over three simulated turns. The combined call used 18,424 bytes over two turns, a 36.0% reduction. The fixture verified the same file move under the same session grant. No new live token count was measured.
+
+Formatting, all-target Clippy with warnings denied and the Windows build passed. The focused run reported **20 passed, 0 failed and 3 ignored**. The complete routine suite reported **414 passed, 0 failed and 35 ignored**. Notification tests used a mock sink. Recycle Bin tests used synthetic volume and item metadata plus a Shell property check on an owned fixture file. Visible Windows notification delivery and live Shell inventory remain for the owner retest.
+
+### Phase 11F.1 owner acceptance
+
+From the project root, create a disposable folder and launch the new executable. Use the displayed value everywhere the steps say FIXTURE. The filename prefix is unique to this run.
+
+```powershell
+$prefix = 'jarvis-11f1-' + [Guid]::NewGuid().ToString('N')
+$fixture = Join-Path (Get-Location).Path $prefix
+New-Item -ItemType Directory -Path $fixture | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $fixture 'Sorted') | Out-Null
+Set-Content -LiteralPath (Join-Path $fixture 'Alpha.txt') -Value 'Disposable'
+Set-Content -LiteralPath (Join-Path $fixture "$prefix.txt") -Value 'Disposable recycle test'
+Write-Host "FIXTURE = $fixture"
+Write-Host "PREFIX = $prefix"
+& .\target\phase11f1\debug\jarvis.exe assistant --private --experimental-file-changes
+```
+
+1. Enter `/notifications test` and look for the **J.A.R.V.I.S. — Notification Test** banner. Keep the terminal open. If there is no banner, check Windows notification settings and Do Not Disturb before retrying once. Record whether a banner was actually visible. A successful terminal response alone does not verify delivery.
+2. Enter `/access session routine metadata,move,recycle "FIXTURE"`. Look for one approval banner and approve the displayed fixture scope in the terminal. Ask “In FIXTURE, move Alpha.txt into the existing Sorted folder.” Then ask “Move Sorted/Alpha.txt back to the FIXTURE root using the same session move grant.” Verify both moves and check that neither generated a fresh approval.
+3. Ask “In FIXTURE, delete only PREFIX.txt using the Recycle Bin.” Verify that the original pathname is absent. Ask “Use the Windows Recycle Bin metadata tool. Give logical totals per mounted local volume and list only entries whose name begins with PREFIX. Do not restore or empty anything.” Approve the separate read and compare the matching row with Explorer's Recycle Bin view. The volume totals can include other recycled items.
+4. Run `/permissions` and use `/revoke GRANT_ID` for each grant scoped to FIXTURE. Ask for another move of Alpha.txt into Sorted. Decline any fresh approval and verify that Alpha.txt stays at the fixture root.
+
+## Phase 11F file management and notifications
+
+File plans support batched preview, native recycling and explicit permanent deletion within locally approved fixed-volume folders. Ordinary deletion is recoverable when Windows verifies Recycle Bin placement. A completed permanent deletion removes the selected names and is irreversible through J.A.R.V.I.S. Per-target receipts distinguish verified, failed, partial, uncertain and skipped work. Partial trees report the verified count and a bounded sample. The signed-in assistant workflow and visible desktop notifications still need owner acceptance.
+
+Formatting, all-target Clippy with warnings denied and Windows compilation passed. The focused Rust run passed **16 tests**, with 3 excluded by default. The complete routine suite reported **408 passed, 0 failed, 35 ignored**. The opt-in Windows Recycle Bin test passed separately with an owned file and directory. Permanent recursive deletion, cancellation between targets, changed targets, protected descendants and persistent grant restoration and revocation used disposable fixtures. Notification delivery, deduplication, resolution and fallback used a mock sink. The built executable reported both file-management flags in assistant help.
+
+Safety limits include 48 operations per plan, 2,048 entries and 24 descendant levels per selected tree, and a bounded preview. An inaccessible child, link, protected name or unexpected change can stop the batch. Recycle Bin support depends on the local filesystem and Shell. A dispatched native call may finish after cancellation or revocation. The notice format is a Windows notification-area balloon, subject to Windows notification settings. There is no click-to-focus or click-to-approve behavior. For a task that needs clarification, the notifier points to the terminal, where the owner can answer in a new turn with the task context.
+
+### Phase 11F owner acceptance
+
+From the project root, create a uniquely named disposable folder and launch the new Windows build.
+
+```powershell
+$fixture = Join-Path (Get-Location).Path ('jarvis-owned-acceptance-' + [Guid]::NewGuid().ToString('N'))
+New-Item -ItemType Directory -Path $fixture | Out-Null
+New-Item -ItemType Directory -Path (Join-Path $fixture 'Sorted') | Out-Null
+foreach ($name in 'Alpha.txt', 'Beta.txt', 'Recycle-me.txt', 'Permanent-fixture.txt') {
+    Set-Content -LiteralPath (Join-Path $fixture $name) -Value 'Disposable Phase 11F sample'
+}
+Write-Output $fixture
+& .\target\phase11f-file-management\debug\jarvis.exe assistant --private --experimental-file-changes --allow-permanent-deletion
+```
+
+1. Enter `/notifications test`. Pause to check the banner. Enter `/access session routine metadata,move,recycle,permanent ABSOLUTE_FIXTURE_PATH`. Confirm the actual printed path, wait for the approval notification and respond in the terminal. Check that one scope prompt installed the named grants.
+2. Ask to move Alpha.txt and Beta.txt into Sorted, then delete Recycle-me.txt in that disposable directory. Check the files and verify that the reported recovery location is the Windows Recycle Bin. These eligible operations should use the session policy.
+3. Enter `/permanent-task Permanently delete only Permanent-fixture.txt in ABSOLUTE_FIXTURE_PATH`. Examine the exact irreversible preview, approve once and verify the original is absent. The receipt should distinguish the permanent deletion from the earlier recycle.
+4. Use `/revoke GRANT_ID` for each fixture grant listed in `/permissions`. Use `/revoke-all` if you intend to clear unrelated grants too. Request another change in the fixture, decline any fresh approval and verify the remaining files stay unchanged. Optionally use `/access trusted routine metadata,move,recycle ABSOLUTE_FIXTURE_PATH` to check restart behavior. Revoke that persistent policy before finishing.
+
+## Phase 12.2 consolidated reliability
+
+The owner verified Chrome pairing, tab discovery, webpage extraction, comparison, approved new-tab opening and verified navigation in earlier workflows. The later partial run used 30,240 input and 1,363 output tokens over eight turns. It read Mars and Venus repeatedly, opened Mars and stopped before Earth navigation. The call filters and document revisions were unavailable. A later read could replace the earlier reference map, and a DOM mutation could also invalidate the link. The live record cannot distinguish these paths or establish that all repeated reads were unnecessary.
+
+- **Desktop.** Post-action inspection used the original expander reference. A stale reference could return before the whole-window fallback. A stale expander now falls back to a bounded refresh of the approved window. A stale pre-dispatch action gets one correction using fresh observations and an exact new approval. A continuation retains the user's objective and the prior window ID for the next direct turn. The original grant and live identity remain mandatory. Popups outside the approved window tree and controls the provider does not expose remain unsupported.
+- **Everything.** The installed ES 1.1.0.30 returned exit 6 with the previous invocation. Owned-directory probes isolated three rejected switches, `-no-regex`, `-no-footer` and `-full-path`. The corrected standalone CLI returned the expected index.html path and size inside the repository's fixture directory. The adapter uses compatible TSV arguments, validates every candidate under the pinned root and distinguishes startup, switch, IPC, timeout, output, empty and unverified-result failures. A configured executable must have an absolute path and be named `es.exe`. The assistant inherits the launching shell's environment. Known-folder aliases resolve through Windows. An existing exact directory metadata grant permits native search of that pinned root. A separately approved search discloses the local index query and permits ES with native fallback. Live assistant integration with the installed ES is pending. [Everything CLI documentation](https://www.voidtools.com/support/everything/command_line_interface/)
+- **Chrome.** Reads retain up to 128 observed references within the same document revision. On proven pre-dispatch link staleness, the worker requests a single targeted lookup using the previously observed destination. A replacement must match the source page, tab, label and destination and receive fresh exact approval. An uncertain dispatch ends the workflow. Verified navigation drops obsolete controls from provider context while preserving prior source evidence and operation receipts. Argument errors identify the relevant field. Active-tab resolution reports the state of the last-focused normal Chrome window separately from whether Chrome reports that window focused. If the eligible active tab cannot be identified, choose a listed tab explicitly. The extension cannot identify the foreground non-Chrome Windows application. [Chrome window API](https://developer.chrome.com/docs/extensions/reference/api/windows) · [Chrome tab API](https://developer.chrome.com/docs/extensions/reference/api/tabs)
+- **Pairing.** The host reports a missing console pipe separately from an executable mismatch. A stale closed pipe retires the pairing. Extension reload disconnects the old native port. Pairing codes are generated per console and remain memory-only. Pairing ends on disconnect, exit or revocation, with no automatic reconnect or time-based expiry. The cause of the owner's intermittent disconnect remains unconfirmed.
+
+**Synthetic measurements.** The original six-turn, five-operation comparison serialized **24,429 bytes**, down from **24,989 bytes** in Phase 12.1 (2.2%). This fixture carries the same source evidence and verifies the same effects. The stale-link fixture exercises the targeted lookup without a separate model turn. The benchmark establishes neither live token savings nor the cause of the live repeated reads. The owned storage fixture measured 12,045 entries in 2,501 ms, and 128 mock index candidates were checked in 196 ms. These observations do not measure real index latency.
+
+**Verification.** Formatting, all-target Clippy with warnings denied and the Windows debug build passed. Focused Rust regressions reported 41 passed, 0 failed and 6 ignored. The full routine suite reported **403 passed, 0 failed and 34 ignored**. All seven extension tests passed, and the updated extension scripts passed syntax checks. The mock ES subprocess and disposable Chrome DOM fixture passed separately. Headless Chrome exited with `0x80000003` in the sandbox and passed on the permitted rerun with external networking blocked. The new target directory avoids the previous executable that Windows denied replacing. Live end-to-end acceptance of the refinements remains pending.
+
+### Phase 12.2 owner acceptance
+
+Use the rebuilt executable below. In one typed run, ask J.A.R.V.I.S. to expand UniLauncher's sort menu, choose Most Time Played and scroll once. Approve each effect. If it pauses, focus UniLauncher and say “sure, do it now.” Check that it reinspects UniLauncher and still asks for exact local approval. Windows may close the menu when the terminal takes focus. In that case, explicitly approve opening it again if needed. In the same run, enter `/task Find the largest PDFs in Downloads using search_storage` and approve the exact search. Check the actual backend or sanitized fallback reason.
+
+```powershell
+$jarvis = '.\target\phase12-2-chrome\debug\jarvis.exe'
+# Set this if es.exe is outside PATH. Substitute your installed location.
+$env:JARVIS_EVERYTHING_ES = 'C:\Tools\Everything\es.exe'
+& $jarvis assistant --private --allow-system-details --allow-ui-inspection --allow-ui-control
+```
+
+Exit that console. Reload the local extension in Chrome, register this executable and launch a paired console. Open Mars and Venus, select Mars in Chrome and return to the terminal. Ask to identify the active tab, compare the articles, open Mars in a new tab and follow the Earth link from that new tab, then verify the destination. If Chrome cannot identify an active tab, choose a listed ID explicitly. Approve the reviewed actions. Use `/revoke-all` and confirm that further use requires a fresh console and code. Actual Save As acceptance remains separate.
+
+```powershell
+& .\chrome-extension\register.ps1 -Executable $jarvis
+& $jarvis assistant --private --chrome-session
+```
+
+## Phase 12.1 browser efficiency and execution awareness
+
+The owner completed the first authenticated paired Chrome workflow. Pairing, eligible tab discovery, approved reads across Mars and Venus, comparison, exact click approval, navigation from Mars to Earth, destination verification and source attribution all worked. Native ChatGPT reported 32,782 input tokens and 883 output tokens over seven background-agent turns. The assistant read each article three times, omitted the active tab and incorrectly said it could not verify the click approval. A real Save As transfer and live acceptance of the 12.1 refinements are pending.
+
+The first read of each source and the first read of the destination supply distinct evidence. A targeted link lookup can be useful when the initial bounded sample omits the link. The six source read arguments and document revisions were unavailable, so the necessity of each extra read could not be established. The old worker only recognized a repeat when the latest full sample on that tab matched exactly. A different filter or revision could cause overlapping content to be sent again. The instructions also asked for broad reads before and after changes, and the worker included general tool guidance on each turn.
+
+Phase 12.1 tells the worker to reuse existing evidence and current references. Targeted reads can find matches past the first displayed portion of a paragraph and omit identical text, headings and tables from the previous sample of the same document revision. Controls still come from the fresh sample and are checked again before interaction. The tab list now identifies the active tab of Chrome's last-focused normal window or says that it was excluded or unavailable. The live evidence does not establish whether Chrome's active tab was filtered or the model missed the row. The broker's exact confirmation and browser readback now produce a trusted receipt, with a Rust-generated local verification statement in the task result.
+
+The same synthetic two-product workflow serialized **24,989 bytes**, down from **28,909 bytes** (13.6%). Both runs used six simulated model turns and five browser operations. The shorter browser instructions account for most of the savings in this fixture, which has no duplicate page reads. The targeted-read regression separately verifies duplicate evidence suppression. No updated live token count or reduction in live read calls has been measured.
+
+Formatting and all-target Clippy with warnings denied passed. Focused Rust tests reported **24 passed, 0 failed, 4 ignored**. The complete routine suite reported **400 passed, 0 failed, 33 ignored**, and the Windows debug build passed. The extension had **5 passing tests** and both updated scripts passed syntax checks. The disposable headless Chrome test passed separately after the sandboxed launch exited with `0x80000003`. The routine suite and build used `target/phase12-1-chrome` after Windows denied replacement of the previous target's executable.
+
+For a live retest, reload the unpacked extension in `chrome://extensions`, register the rebuilt executable and pair again. From the project root in PowerShell, run the following commands.
+
+```powershell
+& .\chrome-extension\register.ps1 -Executable '.\target\phase12-1-chrome\debug\jarvis.exe'
+& .\target\phase12-1-chrome\debug\jarvis.exe assistant --private --chrome-session
+```
+
+Repeat the [Mars and Venus workflow](#consolidated-owner-acceptance) with an eligible article active in Chrome. Check that the result identifies the active tab, reports the Earth link's local approval and verified effect, and reuses the article samples where possible.
+
+## Phase 12 paired Chrome
+
+16 December 2026. Local implementation and automated checks passed. See the Phase 12.1 entry for the subsequent owner-verified workflow. The build retains GPT-6.2 Sol Medium. No personal Chrome profile, authenticated provider, external download or host registration was used during automated verification.
+
+| Check | Result |
+| --- | --- |
+| Rust formatting and Clippy, all targets with warnings denied | Passed |
+| Focused Rust browser filters | 23 passed, 0 failed, 4 ignored |
+| Routine Rust suite | **399 passed, 0 failed, 33 ignored**. Binary tests 396/0/25 and integration tests 3/0/8. |
+| Windows debug build | Passed. The assistant help lists `--private` and `--chrome-session`. |
+| Extension tests with simulated Chrome APIs | 4 passed, 0 failed. Script syntax and host-registration PowerShell parsing passed. |
+| Separate owned headless Chrome fixture | 1 passed. Counted among the 33 exclusions in a routine run. |
+
+Rust fixtures cover a real local named pipe and simulated native messaging streams, command correlation, disconnect, in-flight cancellation and revocation, permission boundaries, data withholding, stale and disabled targets, malformed actions, replay rejection, download receipts, unchanged evidence, bounded continuation, partial results and isolated browser compatibility. The mock browser checks the extension ID, eligibility and focus, lost tabs, redirects, frame and document targeting, loss of a document during navigation and PDF safety and interruption checks. The owned DOM test fed synthetic HTML through the isolated profile's private CDP transport. It checked table extraction, hidden and sensitive text, untrusted instructions, text entry, dropdown, checkbox, disclosure, dynamic text, URL and DOM races, scrolling and password-page exclusion. Chrome exited with `0x80000003` in the sandbox. A permitted run outside that sandbox used the disposable headless profile and blocked external networking. No other ignored tests were selected.
+
+**Measurements.** The two-product mock exercised five tool operations, including a batched pair of reads, four local approval decisions and continuation after an early answer. The six simulated model turns serialized **28,909 request bytes in total**. Tool time was **86 ms** including simulated decisions. In the separate Chrome 158.0.8127.108 DOM run, the first sample encoded to **723 bytes**. The exercise after that sample took **618.3 ms** including four 150 ms readback waits. These measurements exclude live inference, user decision time, extension installation and real network latency. No token savings were measured.
+
+### Local reproduction
+
+From the project root on Windows with cached Cargo dependencies and Node installed for the extension tests, run these checks. The final command is an optional disposable Chrome fixture only.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --offline --locked --target-dir target/phase12-chrome --all-targets -- -D warnings
+cargo test --offline --locked --target-dir target/phase12-chrome --bin jarvis -- browser:: browser_ chrome_ --nocapture
+node --test tests/chrome-session.cjs
+cargo test --offline --locked --target-dir target/phase12-chrome
+cargo build --offline --locked --target-dir target/phase12-chrome
+cargo test --offline --locked --target-dir target/phase12-chrome --bin jarvis agent::browser::live::tests::paired_chrome_owned_dom -- --exact --ignored --nocapture
+```
+
+### Consolidated owner acceptance
+
+Follow [one-time setup](../README.md#pair-an-existing-chrome-session). Use a normal profile containing only non-sensitive pages. Open [Mars](https://en.wikipedia.org/wiki/Mars) and [Venus](https://en.wikipedia.org/wiki/Venus). Start `& .\target\phase12-chrome\debug\jarvis.exe assistant --private --chrome-session`. Enter the private code in the extension popup and select **Pair**.
+
+> List my eligible tabs and identify the active one. Inspect only the Mars and Venus articles. Compare their positions relative to the Sun using the introductory text. In the Mars tab find the link labeled Earth, follow it after my approval and verify the Earth article loaded. Extract its first heading and one visible fact. Cite each source, separate observation from inference and report any unfinished steps. Leave both tabs open.
+
+Review the metadata, tab read and link approvals. Expect two distinct sources, a verified navigation to the intended destination and evidence from a fresh read there. If a link is missing or redirects, expect a partial result. To check cancellation during this same session, ask for a refresh of the Earth tab and use `/cancel` at the confirmation prompt. The refresh should remain undispatched. Use `/revoke-all`, verify the badge clears and ask for a new listing. It should require a new pairing. Cancellation during an already dispatched action cannot undo it.
+
+**Optional PDF.** Before revocation, open a non-sensitive page linking directly to a small PDF. Ask “Show the PDF link and expected filename, then request approval to download it. Leave it unopened and report the final path and size.” Approve only a known source, choose the destination in Chrome and compare the receipt with Chrome's download entry. Decline unexpected saves or warnings. The resulting path may reach ChatGPT.
+
+**Limits.** Chrome 116 is the manifest minimum. Other Chrome versions, extension policies and actual pairing have not been validated end to end. Listing is bounded and covers eligible normal HTTPS tabs. The adapter samples the top document, with no embedded frames, closed shadow roots, visual fallback, arbitrary button scripts, form submission, account or payment workflow. Only simple HTTPS destinations without query or fragment and supported same-origin history movements are eligible. Some dynamically changing controls, localized sites and signed URLs will be unavailable. DOM filtering cannot guarantee recognition of every secret. An ordinary website can react to filling a field, redirect or serve an attachment from a navigation URL. Browser-side effects can precede readback. Check uncertain outcomes locally before continuing.
+
+## Phase 11E storage and system intelligence
+
+On 16 December 2026, the ES CLI integration passed formatting, all-target Clippy with warnings denied, 12 focused checks and Windows debug compilation. The complete routine suite reported **390 passed, 0 failed and 32 ignored**. The owned 12,045-entry scan took 3,488 ms and produced a 3,272-byte summary and a 5,705-byte synthetic request. Verifying 128 mock ES candidates took 210 ms and produced a 1,146-byte result. These timings exclude live ES lookup. CLI argument construction, response parsing and scope checks ran against fixtures. Live execution remains pending because the development session could not resolve the installed executable.
+
+On 15 December 2026, Rust 1.100.1 on x86_64-pc-windows-msvc passed formatting, all-target Clippy with warnings denied, 11 focused checks and the debug build. Offline locked routine tests passed with **389 passed, 0 failed, 32 ignored** across the binary (386 passed, 24 ignored) and integration harness (3 passed, 8 ignored).
+
+Windows denied hard-link creation in the sandbox. A separately approved run of the owned NTFS link fixture passed. Routine runs always exercise multi-link counts and verify actual links when creation succeeds. The inaccessible-directory test uses an unavailable path. Reparse and recall flags use synthetic metadata. No live junction loop or real access-control changes were required. During development a test held its job sender open and a new field changed the conversation permission report. The final run closes the sender when the client completes and preserves the original permission report contract.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --offline --locked --target-dir target/phase11e-system --all-targets -- -D warnings
+cargo test --offline --locked --target-dir target/phase11e-system --bin jarvis -- agent::storage windows::apps::inventory windows::resources::specs storage_approval request_reports_actual_local_grants --nocapture
+cargo test --offline --locked --target-dir target/phase11e-system -- --quiet
+cargo build --offline --locked --target-dir target/phase11e-system
+```
+
+### Synthetic measurements
+
+In two Windows debug runs, the owned tree of 40 buckets, 12,000 empty data files, three nonempty files and two target directories yielded 12,045 entries in 2,545 and 2,058 ms excluding fixture construction. The summary was 3,272 bytes. A serialized Sol Medium request with a short synthetic objective, one call, its output and a namespace containing just the two storage tools measured 5,705 bytes. The full assistant includes additional context and schemas. These are bytes, with no provider token measurement.
+
+The mock index returned 128 paths. Reopening, checking and ranking them took 180 and 178 ms and yielded 1,146 bytes for eight matches. This excludes real IPC and index lookup time. File sizes, cache state, access restrictions and actual drive layout will change performance. No live speedup is inferred.
+
+### Owner demonstration
+
+From the repository root, in interactive PowerShell, launch the verified debug build.
+
+```powershell
+& .\target\phase11e-system\debug\jarvis.exe assistant --allow-system-details
+```
+
+Check GPT-6.2 Sol Medium at startup. Leave desktop, file-change and browser flags off. Use this single request.
+
+> Report total, used and available space on the C drive. Request one metadata-only scan of `C:\`. Rank top-level and nested folders and individual files, report coverage, exclusions and inaccessible locations, and explain any difference from used space. Identify installers, large archives, caches, temporary files and old Cargo builds worth reviewing. Estimate possible recoverable space without double counting. Do not read file contents or change anything.
+
+Review the local prompt for exactly C:\ and the provider disclosure. Approve only if sharing selected relative names and metadata with ChatGPT is acceptable. Expect progress and a measured subset. Compare capacity with Windows, check the stop reason, and verify that potential savings remain conditional. Use `/cancel` to stop or `/revoke-all` to withdraw runtime permissions. No deletion confirmation should appear.
+
+You can check the other features separately.
+
+- Ask for CPU, GPUs, Windows release, RAM, battery and current CPU/memory leaders. Compare the specifications and samples with Task Manager.
+- Ask which registrations have the highest size estimates and whether UniLauncher appears in shortcuts or possible pins. A missing shortcut does not establish absence.
+- In the launch console, use `Get-Command es.exe` to check whether ES is on `PATH`. If needed, set `$env:JARVIS_EVERYTHING_ES` to the absolute path of your installed `es.exe` for that session. Search an owned folder with known PDF files, confirm the source is Everything CLI, and compare the result with Explorer. Live ES acceptance is pending because the development session could not resolve the executable.
+
+## Phase 10D.1 baseline
+
+The owner verified the Windows build, formatting, Clippy with warnings denied, and the routine suite with **346 passed, zero failed and 32 ignored**. The owner also verified authenticated Workspace session permissions and found and revised an existing Gmail draft with zero additional approvals under the chosen policies. The revision saved the draft without delivering email.
+
+The successful revision reported **20,536 input tokens**. An earlier failed workflow reported **29,819 input tokens**. These were different authenticated runs with different outcomes, so the figures do not measure a controlled savings or predict other workflows.
+
+Earlier owner checks covered Google OAuth, Gmail search and reading, threaded draft and send, core owned Calendar creation, conflict detection, rescheduling and deletion, repeated requests and permission denial. Daily briefing and scheduling worked with usability issues. Optional authenticated workflows, broader account coverage and comparable performance benchmarks remain open.
+
+## Phase 10E release verification
+
+On 13 December 2026, formatting, Clippy with warnings denied, the full routine suite, and Windows compilation passed locally in the working tree and in a clean snapshot of the 127 files proposed for the initial commit. Clippy, tests and build ran offline against `Cargo.lock`. Both routine runs reported **346 passed, zero failed and 32 ignored**, with 343 passing unit tests and three passing integration tests per run. Phase 10E did not run authenticated acceptance.
+
+Both sample configurations loaded through the account-free `agent tools` command. The initial-commit review verified 25 ignore cases and checked relative links in the public Markdown files.
+
+The Windows GitHub Actions workflow runs the same categories of checks and permits registry access for dependency acquisition. It leaves ignored tests excluded and needs no personal account or provider credential. Its hosted run remains pending until the owner pushes the reviewed commit.
+
+## Phase 11A native Windows UI inspection
+
+On 14 December 2026, Windows formatting, Clippy with warnings denied, the complete routine suite and compilation passed. Cargo ran offline against the lockfile in `target/phase11a-ui`.
+
+| Verification | Result |
+| --- | --- |
+| Formatting and Clippy | Passed |
+| Focused application UI tests | 4 passed, 0 failed, 0 ignored |
+| Focused desktop discovery tests | 5 passed, 0 failed, 1 ignored |
+| Focused native agent regressions | 30 passed, 0 failed, 3 ignored |
+| Full routine suite | **352 passed, 0 failed, 32 ignored** |
+| Windows compilation | Passed |
+
+The new tests used synthetic data and disposable J.A.R.V.I.S. windows. They exercised foreground resampling, title gating, bounded traversal, subtree and grant binding, password exclusion, permission denial and revocation, cancellation and timeout, and private conversation history. Account-free CLI checks verified that help lists the option, the system-details prerequisite is enforced, and the option conflicts with window management. No authenticated request or inspection of a private application ran. The Calculator walkthrough remains owner acceptance.
+
+### Hosted Calculator follow-up
+
+The owner confirmed discovery through `ApplicationFrameHost.exe`. Inspection reached the frame controls and an empty pane, including when selecting the pane as a subtree. The original reader started from the frame handle and rejected elements with the Calculator provider's PID. The hosted path now binds the verified native content child during discovery and roots the accessibility traversal there. The raw traversal can pass through non-control containers while returning visible control metadata only.
+
+On 14 December 2026, formatting, Clippy with warnings denied, the routine suite and Windows compilation passed in `target/phase11a-hosted-ui`. The focused UI tests passed **5/5** on three runs and desktop tests reported **8 passed, 0 failed, 2 ignored**. The full rerun reported **355 passed, 0 failed, 32 ignored**. New fixtures exercised native child containment, ambiguous selection rejection, raw traversal from an owned child, and stale references on a sibling root. The native fixture tests now serialize their GUI and UI Automation work after parallel fixture runs intermittently returned a provider error. One full run timed out in the Google oversized-reply approval fixture. The fixture passed in isolation and in the full rerun without changes. No authenticated or live Calculator inspection ran during verification.
+
+### Phase 11A owner acceptance
+
+**Passed by the owner with authenticated inference.** The owner verified ApplicationFrameHost and hosted CalculatorApp identification, Scientific keypad discovery, individual element references, enabled and disabled states, window-specific authorization and read-only inspection. Individual Trigonometry and Function submenu entries were not exposed. This check covered inspection only.
+
+Use a non-elevated PowerShell or Windows Terminal session, an authenticated native ChatGPT profile, and Calculator or another non-sensitive app. Open the app manually first.
+
+```powershell
+$jarvis = (Resolve-Path -LiteralPath 'target\phase11a-hosted-ui\debug\jarvis.exe').Path
+& $jarvis assistant --allow-system-details --allow-ui-inspection
+```
+
+1. Ask which apps are open and which window is active. After entering the active-window question, switch manually to Calculator while the request is pending. Foreground reflects the sample time, so retry if the console was still active at sampling.
+2. Ask which Calculator buttons are available. Deny the first window approval and confirm that the assistant has no control observations. Ask again and approve the exact Calculator window. Compare the reported button names and states with the interface. If the window is ambiguous, use its reported alias or launch with `--allow-window-titles` and explicitly ask to search by title.
+3. Ask a follow-up about a displayed element reference while Calculator is still open. Then use `/permissions` and `/revoke-all`. Retry the inspection and confirm it needs fresh approval. Close Calculator manually and confirm a request using its old reference reports it stale or requests rediscovery.
+
+For the hosted-window retest, switch Calculator to **Scientific** manually and ask for the scientific keypad. The approval should identify the frame and its hosted Calculator process. Compare standard and scientific button names with the visible controls, then use an emitted reference to inspect a keypad group. Close and reopen Calculator and check that the old reference cannot reach the replacement window. If the app exposes no verifiable hosted content, repeat the ordinary-window check in a blank Notepad window. Applications can omit unavailable or virtualized controls.
+
+## Phase 11B native Windows desktop interaction
+
+On 14 December 2026, `cargo fmt --all -- --check`, Clippy across all targets with warnings denied, and the Windows debug build passed. Cargo used the locked offline dependencies and `target/phase11b-ui`. The built assistant's help listed the inspection and control flags.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Focused `application_ui` | 9 | 0 | 0 |
+| Routine unit tests, final default run | 356 | 0 | 24 |
+| Routine integration tests, final default run | 3 | 0 | 8 |
+| **Total routine suite** | **359** | **0** | **32** |
+
+The complete single-threaded run also passed with the same totals. Two earlier parallel runs encountered timeouts. The first timed out in the Google oversized-reply approval fixture, which passed in isolation. The second timed out in the Google productivity approval and two Office document tests. All passed on the final default run without changes to those tests or time limits. The exact cause of the intermittent timeouts remains unconfirmed.
+
+The disposable Windows fixture exercised actual button invocations, matching and mismatched display readback, edit replacement, checkbox toggling and list selection. It also tested a changed label during approval, a disabled button, stale runtime identity and a wrong window. Synthetic checks covered malformed requests, code cancellation, approval replay and revocation during execution. Existing checks covered password exclusion, worker timeout and isolation from ordinary chat history. No authenticated interaction or private app testing ran. Live focus, menu expansion, tab behavior and hosted Calculator interaction remain unverified.
+
+### Phase 11B Calculator acceptance
+
+**Passed by the owner.** Seven Calculator invocations entered 172 × 48 = and UI Automation independently verified 8,256. Clear returned the display to zero and the owner revoked both runtime grants. The owner also reports successful approved text entry, focus, selection, toggles and menu interaction. These checks supersede the earlier pending live status.
+
+To repeat, open a single Calculator manually, select Standard mode and start with a clear display at zero. Keep it visible next to a non-elevated PowerShell console with an authenticated ChatGPT profile.
+
+```powershell
+& .\target\phase11b-ui\debug\jarvis.exe assistant --allow-system-details --allow-ui-inspection --allow-ui-control
+```
+
+1. Ask “Use the Calculator buttons to enter 172 × 48 = and verify the result from the display.” Check that the inspection prompt identifies Calculator, including both processes when hosted.
+2. Check the separate action preview for **1, 7, 2, ×, 4, 8, =** in that order and the expected display label. Approve only this sequence. Compare the reported label and Calculator's display with **8256**. The receipt should say “Verified display change”.
+3. Ask “Press Clear in Calculator and verify the display returns to zero.” Confirm the single Clear action and a display check. Expect a verified change to **0**. Use `/revoke-all` when done.
+
+Use `/deny CODE` for any unexpected preview. During an interaction, `/cancel` withdraws the current UI request and `/revoke GRANT_ID` withdraws that window's grant. A call already in progress may finish. A missing display, different locale or grouping, changed references or inaccessible controls can prevent verification. Check the actual display before retrying. A computed answer alone does not pass this test.
+
+## Phase 11C visual intelligence
+
+Windows verification on 14 December 2026 used locked offline dependencies in `target/phase11c-vision`. Formatting and its check, Clippy across all targets with warnings denied and the Windows debug build passed. The CLI listed both vision options. Missing inspection prerequisites, control combined with vision, and a six-second delay each returned an argument error with exit code 2.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Focused `::vision_` tests, included in the total | 7 | 0 | 0 |
+| Routine unit tests | 363 | 0 | 24 |
+| Routine integration tests | 3 | 0 | 8 |
+| **Total routine suite** | **366** | **0** | **32** |
+
+The tests exercised a disposable window, synthetic hosted-content identity and replacement, odd PNG dimensions, invalid buffers, size changes, minimization, a password field, sensitive application and authentication cues, cancellation and revocation. The hosted test used real owned handles and simulated packaged identity. It did not test a live packaged app. A mock ChatGPT conversation verified independent approvals, rejected replay, zero image requests after denial or withdrawal, a single tool-free image request after approval, history isolation, failure handling and rejection of injected tool calls. Other checks distinguished missing model capability metadata from an explicit text-only list, preserved uncertainty and rejected malformed results. These are transport and behavior tests. They do not measure visual accuracy.
+
+### Phase 11C owner acceptance
+
+**Pending.** Use a non-elevated interactive PowerShell console with native ChatGPT sign-in. Open only non-sensitive test content. Keep the chosen window restored and visible. Avoid private tabs, account details, sign-in forms, secrets and notifications.
+
+```powershell
+& .\target\phase11c-model-defaults\debug\jarvis.exe assistant --allow-system-details --allow-ui-inspection --allow-window-vision --window-capture-delay 5
+```
+
+The first inspection approval permits accessibility metadata to go to ChatGPT. For every image check the window alias, process, bounds and dimensions before approving local capture. Check the subsequent OpenAI prompt, model and PNG byte count before authorizing transmission. A permissions prompt alone proves neither delivery nor image understanding.
+
+1. **Scientific Calculator.** Ask “Take one screenshot of Calculator, describe its display and list visible scientific controls. Compare them with the accessibility labels.” Verify the answer against the window. Then ask “Take a fresh screenshot and identify the visible functions in the Trigonometry menu.” After approving capture, switch to Calculator and manually open Trigonometry within five seconds. Leave it open until the second prompt appears. Confirm the functions against the screen. A menu rendered in a separate popup may be missing. Record this as a limitation if it happens.
+2. **Chrome.** Use one clean window with a harmless public page such as Example Domain. Ask “Take one screenshot of this Chrome window. Separate visible page text and layout from the tab title and any guesses.” Confirm the page body is described from the image. No browser attachment, navigation or input should occur.
+3. **Privacy.** Deny capture and check that there is no upload prompt. Request a new capture and deny transmission. Both should report no screenshot sent. Use `/revoke-all` and ask again. Expect fresh inspection and capture approvals. Deny any further access. A denied image request does not reverse an earlier metadata request.
+
+Only an image-based answer that agrees with the screen counts as a live pass. Record blank or partial captures, unsupported model input, inaccurate readings and unresolved uncertainty separately.
+
+## Phase 11C model selection refinement
+
+The Windows startup configuration now persists GPT-6.2 Sol with Medium reasoning for native ChatGPT. The first load of a missing or older preferences file writes the new native defaults while preserving Codex preferences. A subsequent deliberate save is preserved across loads. Assistant session flags apply only to the running process.
+
+The catalog fixture lists Astra before Sol and exercises both exact Sol selection and an error when Sol is unavailable. Mock conversation requests check Sol Medium on text rounds and the separately authorized image round. A catalog entry that excludes image input is tested with a forged image call and receives no capture or transmission request. Authenticated Sol image admission remains pending.
+
+On 14 December 2026, formatting, Clippy across all targets with warnings denied and Windows debug compilation passed. The complete routine suite passed with **369 passed, 0 failed and 32 ignored**, including 366 unit and three integration tests. The focused native filter reported 22 passed, 0 failed and 8 ignored. The focused vision filter reported seven passed, 0 failed and 0 ignored. Dependencies were locked and offline in `target/phase11c-model-defaults`.
+
+The rebuilt assistant's account-free startup check used a temporary preferences file and printed saved Sol Medium, an explicit fixture-model override, and saved Sol Medium again after restart. The old build target returned Windows error 5 while replacing its executable. An initial CLI test also failed because its fixture kept the preferences file open during replacement. The fixture now gives the child a path inside a temporary directory. Reruns passed with the original assertions. No authenticated tests ran.
+
+The owner subsequently confirmed Phase 11C screenshot capture and authenticated Sol vision in FxSound and UniLauncher, and verified menu expansion and SelectionItem selection in UniLauncher.
+
+## Phase 11D.1 desktop routing and navigation
+
+Windows verification on 15 December 2026 used locked offline dependencies in `target/phase11d1-desktop`. Formatting, all-target Clippy with warnings denied, and the Windows debug build passed.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Focused application UI | 12 | 0 | 0 |
+| Focused vision, including combined workflow | 8 | 0 | 0 |
+| Focused exclusive refresh lock | 1 | 0 | 0 |
+| Full routine suite | **372** | **0** | **32** |
+
+The full suite included 369 passing unit tests and three passing integration tests. The focused filters overlap. The combined fixture rejected a delegation, checked independent capture and transmission approvals, and verified two actions and both fresh reads using a disposable window. Direction and no-movement checks for scrolling were synthetic. The CLI accepted both flags together and rejected redirected input at the existing local terminal gate. The owner walkthrough is still needed for native scrolling and sorting in UniLauncher.
+
+### Phase 11D.1 owner acceptance
+
+Open one UniLauncher window with a non-sensitive library and keep it restored and visible. Start the assistant in an interactive, non-elevated Windows console.
+
+```powershell
+& .\target\phase11d1-desktop\debug\jarvis.exe assistant --allow-system-details --allow-ui-inspection --allow-ui-control --allow-window-vision
+```
+
+Ask “In UniLauncher, expand Sort, select Most Time Played and verify that it is selected. Then read the visible entries in this library section and one more section or page. List repeated titles once. If the current section needs visual interpretation, ask to capture and send one screenshot.”
+
+Approve only the selected window and the exact intended action steps. Screenshot capture and transmission have separate prompts when requested. Verify the sort option and compare the reported entries with both views. Expect a local receipt for each verified action. Opening the sort menu alone does not pass. If UniLauncher hides a control or omits the required UI Automation pattern, the reply should say which step could not be verified. Use `/revoke-all` when finished.
+
+The owner confirmed foreground routing, combined control and Sol Medium vision, and expansion. The reported combined run ended at eight rounds and 39,102 input tokens before selection or scrolling. Use the following check for the updated build.
+
+## Phase 11D.2 reliable desktop execution
+
+On 15 December 2026, `cargo fmt --all -- --check`, all-target Clippy with warnings denied, and the Windows x64 MSVC debug build passed. Cargo used locked offline dependencies and `target/phase11d2-desktop`. No ignored or authenticated checks ran.
+
+| Final check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Focused desktop, vision and daily store (subset) | 20 | 0 | 0 |
+| Routine unit tests | 374 | 0 | 24 |
+| Routine integration tests | 3 | 0 | 8 |
+| **Complete routine suite** | **377** | **0** | **32** |
+
+The combined fixture used the same seven scripted model turns before and after the refinement. Summing the serialized bodies of its six non-image requests gave **113,721 bytes before and 57,914 bytes after**, a 49.1% reduction. Both runs included the same isolated image analysis, toggle and selection. The measurement excludes the image request itself. The navigation fixture separately exercises the menu and scrolling. These are synthetic measurements. Live token use, latency and the effect on the owner's earlier 39,102-token workflow remain unmeasured.
+
+The desktop tests use a disposable Windows practice window and scripted Responses turns. Expanding a combo reveals a test-only list in the same window. A separate system popup is outside the authorization boundary. The script proposes completion too early, then requests selection, explicitly reinspects with a fresh call ID, scrolls with independent approvals and checks the collected evidence for all seven cards. A constrained run must instead report expansion as verified and selection and scrolling as outstanding. Other fixtures distinguish a repeated provider ID, an unchanged tree, budget exhaustion, a live exclusive lock, a leftover lock file and corrupt protected data.
+
+The original Phase 11D.1 output directory returned Windows error 5 when Cargo attempted to replace the executable. Verification used a separate `target/phase11d2-desktop` directory. One routine run hit Windows error 5 installing a temporary package in `native_agent_uses_multiple_skills_without_granting_access`. This passed alone and on a full rerun without changing the skill installer or its assertions. The transient cause was not established.
+
+### Phase 11D.2 action validation refinement
+
+The owner reported 13,713 input tokens across six rounds after the earlier 39,102 across eight. Both runs were incomplete. Capture, transmission and expansion succeeded in the retest, then argument validation stopped before selection. No protected-store warning appeared. This observation does not establish live completion cost or prove the lock issue resolved.
+
+The owned fixture reproduced the exact old failure by attaching an expected display name to a selection with a valid fresh element ID. The original diagnostic grouped multiple validation branches, so the actual live field is unknown. The regression checks correction with a new call ID, no replay of the malformed payload, no extra approval, native selection readback and approved scrolling. A second malformed proposal must terminate with both outstanding actions and no selection approval.
+
+On 15 December 2026, formatting, locked offline all-target Clippy with warnings denied, 22 focused checks and the Windows x64 MSVC debug build passed in `target/phase11d2-desktop`. The final complete routine suite passed with **379 passed, 0 failed and 32 ignored** (376 unit and three integration passes). One earlier run had a fixture startup timeout, nine subsequent shared test lock failures and two loopback HTTP failures. The rerun passed without timeout or assertion changes. The combined fixture measured 58,604 serialized non-image bytes, within its 60,000-byte budget. This is a synthetic measurement. Authenticated acceptance of the correction remains pending.
+
+### Phase 11D.2 owner acceptance
+
+Close other assistant sessions normally. Open one restored UniLauncher window with a non-sensitive library long enough to scroll. Start at the top with a different sort selected. Use an interactive PowerShell console.
+
+```powershell
+& .\target\phase11d2-desktop\debug\jarvis.exe assistant --allow-system-details --allow-ui-inspection --allow-ui-control --allow-window-vision
+```
+
+Confirm GPT-6.2 Sol Medium at startup. Ask once “In UniLauncher, inspect the library and use one screenshot to describe the current view. Expand Sort, select Most Time Played and verify it. Read the first sorted page, scroll down one page, then list the titles across both sorted pages without duplicates. Report anything you couldn't verify.”
+
+Approve inspection of that window only, then review capture and transmission separately. Check each exact action preview. Verify the actual sort, changed scroll position, receipts and titles against the two sorted views. Record the reported usage and any precise stop reason. An expansion alone is incomplete. If UniLauncher does not expose the menu items or a scroll pattern inside the approved window, stop and record the limitation. Finish with `/revoke-all`.

@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "J.A.R.V.I.S. paired Chrome",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAmCfULqjIAYT6a34sCjJzBlNOaTjW38rQhFNsqK3nbnFvxt9sVUkvMRRpSoHy+4eTA82wBJ/kyBtFY5TvxNcWI2OFlFP7Mp400LYXsF3KTwkSsgYrsRGxkbH73VNPbOjxuXCCPmMeMYwHOj0DYZCQyt1Rx3LQAPHueqs1TfVyiMVsWb2YNKnf7AGbLvl/JqUI0NcEYEd/mGpZZh1GpKzqoLa3Q1KuSVGdt45jBJGSVVLv0vyVG67zo/ncgeyk7wz97+16uJNo2KifHiQJq4D5eWLBrbXowrzF/9QBowjFlQr6/S3ualA11RD53AtSToqM4gf6uyQ+kmtT9OZXolAPhwIDAQAB",
+  "incognito": "not_allowed",
+  "permissions": ["nativeMessaging", "scripting", "downloads"],
+  "host_permissions": ["https://*/*"],
+  "action": {"default_popup": "pair.html", "default_title": "Pair J.A.R.V.I.S."},
+  "background": {"service_worker": "worker.js"}
+}

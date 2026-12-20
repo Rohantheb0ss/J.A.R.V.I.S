@@ -1,0 +1,13 @@
+# Minimal foreground Workspace preferences for an independently configured test project.
+# Use with --config. OAuth client JSON is supplied separately to google login --client.
+# Run assistant --allow-google for read-only access. The local console owns policies.
+[google]
+time_zone = "America/New_York"
+
+[memory]
+enabled = false
+
+[chatgpt]
+model = "gpt-6.2-sol"
+reasoning_effort = "medium"
+sol_defaults_applied = true

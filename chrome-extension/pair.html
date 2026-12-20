@@ -1,0 +1,14 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Pair J.A.R.V.I.S.</title>
+<style>
+body { width: 310px; padding: 12px; font: 14px system-ui; color: #162539; }
+input { width: 290px; padding: 6px; }
+button { margin: 12px 6px 0 0; padding: 6px 14px; }
+</style>
+<strong>J.A.R.V.I.S. · Chrome</strong>
+<p>Enter the private code from your own assistant console. Review requests in that console. Only pair a profile you trust.</p>
+<form><input type="password" maxlength="32" required pattern="[a-f0-9]{32}" aria-label="Pairing code" autocomplete="off">
+<button>Pair</button><button type="button" id="stop">Disconnect</button></form>
+<p role="status"></p>
+<script src="pair.js"></script>

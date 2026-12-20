@@ -1,0 +1,75 @@
+# Copy to %APPDATA%\Jarvis\config.toml or pass --config with a private copy.
+# Keep this file credential-free. Set API keys in the process environment.
+provider = "codex"  # Provider for Codex-specific commands. The typed assistant uses native ChatGPT.
+request_timeout_secs = 30
+turn_timeout_secs = 180
+
+# Optional. Use the official Codex executable on PATH or set its absolute path.
+# codex_path = 'C:\Tools\codex.exe'
+# Select values reported by jarvis models. Omit both for provider defaults.
+# model = "catalog-model-id"
+# reasoning_effort = "medium"
+
+# Opt in separately to persistent memory, automatic extraction and task experiences.
+[memory]
+enabled = false
+automatic = false
+task_experiences = false
+context_bytes = 1800
+recall_limit = 4
+record_bytes = 480
+experience_days = 90
+# directory = 'C:\Users\Example\AppData\Local\Jarvis\memory'
+
+[automation]
+# directory = 'C:\Users\Example\AppData\Local\Jarvis\automation'
+
+[skills]
+enabled = true
+# Optional parent directory for the private .jarvis-skills folder.
+# directory = 'C:\Users\Example\Documents\Jarvis'
+
+# Enable with assistant --allow-web. Set EXA_API_KEY or BRAVE_SEARCH_API_KEY for the selected provider.
+[web]
+search_provider = "exa"  # "brave" selects Brave explicitly
+exa_mode = "auto"       # "lite" uses Exa's cached highlights
+max_results = 5
+
+# assistant --allow-google stays read-only, including after write consent.
+# Optional OAuth flags: google login --gmail-write --calendar-write
+# Write tools also require assistant --allow-google --allow-google-writes.
+# Draft saves and edits may have their own optional policy. Delivery and deletion require exact local approval.
+# Optional assistant --allow-google --allow-productivity permits reviewed local
+# goal/reminder summaries and disabled reminder staging. Incompatible with --private.
+# Add --memory for explicitly saved productivity preferences. No background Google access.
+# Never put OAuth client secrets, tokens or approval codes here.
+[google]
+# time_zone = "America/New_York"  # Example only. Choose your IANA time zone.
+
+# Per-task execution limits.
+[agent]
+model_turns = 8
+# Up to one extra round per verified navigation stage (expand, select, scroll).
+# Set to 0 to keep model_turns as the absolute foreground limit.
+desktop_progress_turns = 3
+tool_calls = 16
+duration_secs = 180
+tool_secs = 5
+tool_output_bytes = 16384
+context_bytes = 262144
+
+[notifications]
+enabled = true
+approval = true
+attention = true
+failure = true
+completion = false
+completion_min_seconds = 30
+
+[chatgpt]
+history_turns = 12
+# Use a slug from jarvis chatgpt models for an explicit saved override.
+model = "gpt-6.2-sol"
+reasoning_effort = "medium"
+# Current preference format. Keeps deliberate choices on reload.
+sol_defaults_applied = true

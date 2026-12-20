@@ -1,0 +1,172 @@
+// Run with node --test tests/chrome-session.cjs. Only simulated Chrome APIs.
+const test = require("node:test");
+const assert = require("node:assert/strict");
+const vm = require("node:vm");
+const fs = require("node:fs");
+const path = require("node:path");
+const {createHash} = require("node:crypto");
+const folder = path.resolve(__dirname,"../chrome-extension");
+const load = file => fs.readFileSync(path.join(folder,file),"utf8");
+
+function fixture() {
+    const rows = [
+        {id:1, windowId:10, status:"complete", url:"https://example.org/a", title:"First", active:true},
+        {id:2, windowId:20, status:"complete", url:"https://example.org/b?q=private", title:"Second", active:false},
+        {id:3, windowId:30, status:"complete", url:"https://example.org/", title:"Private", incognito:true},
+        {id:4, windowId:40, status:"complete", url:"https://example.org/?token=private", title:"Protected"},
+        {id:5, windowId:10, status:"complete", url:"chrome://settings", title:"Settings"}
+    ];
+    const calls = [];
+    const port = {postMessage:m=>calls.push(m)};
+    const chrome = {
+        runtime:{onMessage:{addListener(){}}},
+        windows:{
+            getLastFocused:async()=>({id:10}),
+            update:async id=>calls.push(["focus",id]),
+            get:async()=>({focused:true})
+        },
+        tabs:{
+            query:async()=>rows,
+            get:async id=>rows.find(t=>t.id===id),
+            update:async(id,patch)=>Object.assign(rows.find(t=>t.id===id),patch),
+            remove:async id=>rows.splice(rows.findIndex(t=>t.id===id),1),
+            create:async options=>{
+                calls.push(options);
+                const tab={...options,status:"complete",id:6,title:"Opened"};
+                rows.push(tab);
+                return tab;
+            }
+        },
+        scripting:{executeScript:async options=>{
+            calls.push(options.target);
+            return [{frameId:0,result:{status:"verified",result:{ready:true}}}];
+        }},
+        downloads:{}
+    };
+    const context=vm.createContext({URL,TextEncoder,chrome,importScripts(){},inspectPage(){},port,
+        setTimeout:fn=>queueMicrotask(fn)});
+    vm.runInContext(load("worker.js") + "\npaired = port;",context);
+    return {context,rows,chrome,calls,port};
+}
+test("manifest key binds the popup, Windows registration and native host",()=>{
+    const manifest=JSON.parse(load("manifest.json"));
+    const hash=createHash("sha256").update(Buffer.from(manifest.key,"base64")).digest("hex");
+    const id=Array.from(hash.slice(0,32),c=>String.fromCharCode(97+parseInt(c,16))).join("");
+    assert.ok(load("register.ps1").includes("chrome-extension://"+id+"/"));
+    assert.ok(load("../src/agent/browser/live/pipe.rs").includes("chrome-extension://"+id+"/"));
+    assert.equal(manifest.incognito,"not_allowed");
+    assert.equal(manifest.content_scripts,undefined);
+    assert.equal(manifest.permissions.includes("debugger"),false);
+});
+test("scoped tab discovery, switching, closed tabs, redirects and stale generations",async()=>{
+    const {context,rows,port,calls}=fixture();
+    const listing=await context.perform({action:"list"},port);
+    const [a,b]=listing.result.tabs;
+    assert.equal(listing.result.tabs.length,2);
+    assert.equal(a.focused,true);
+    assert.equal(listing.result.activeTab,a.tab);
+    assert.equal(listing.result.activeStatus,"identified");
+    assert.ok(!JSON.stringify(listing).includes("private"));
+    assert.equal((await context.perform({action:"focus",target:b},port)).status,"verified");
+    assert.deepEqual(calls[0],["focus",20]);
+    context.changed(1,{status:"loading"});
+    assert.equal((await context.perform({action:"close",target:a,document:"doc"},port)).status,"tab_stale");
+    assert.equal(rows.length,5);
+    assert.equal((await context.perform({action:"close",target:b,document:"doc"},port)).status,"verified");
+    assert.equal((await context.perform({action:"focus",target:b},port)).status,"tab_stale");
+    assert.equal((await context.perform({action:"open",value:"https://example.org/new"},port)).status,"verified");
+    assert.equal((await context.afterNavigation(6,"https://example.org/other",-1,port)).status,"redirect");
+    assert.equal((await context.perform({action:"open",value:"file:///secret"},port)).status,"restricted");
+    assert.equal((await context.perform({action:"list"},{})).status,"restricted");
+});
+test("an excluded active tab reveals neither its title nor its URL",async()=>{
+    const {context,rows,port}=fixture();
+    rows[0].active=false;
+    rows[1].active=true;
+    rows[4].active=true;
+    const listing=await context.perform({action:"list"},port);
+    assert.equal(listing.result.activeTab,null);
+    assert.equal(listing.result.activeStatus,"excluded");
+    assert.equal(listing.result.tabs.find(row=>!row.focused).active,true);
+    assert.doesNotMatch(JSON.stringify(listing),/Settings|chrome:\/\/settings/);
+});
+test("terminal focus does not remove Chrome's last active tab or guess an ambiguous one",async()=>{
+    const {chrome,context,rows,port}=fixture();
+    chrome.windows.getLastFocused=async()=>({id:10,focused:false});
+    const first=(await context.perform({action:"list"},port)).result;
+    assert.equal(first.chromeWindowFocused,false);
+    assert.equal(first.activeTab,first.tabs.find(row=>row.focused && row.active).tab);
+    rows[4].active=true;
+    const ambiguous=(await context.perform({action:"list"},port)).result;
+    assert.equal(ambiguous.activeTab,null);
+    assert.equal(ambiguous.activeStatus,"ambiguous");
+});
+test("dynamic waits use only the top frame and actions bind the document without replay on unload",async()=>{
+    const {chrome,context,port,rows}=fixture();
+    const [target]=(await context.perform({action:"list"},port)).result.tabs;
+    const document="owned-page";
+    let count=0;
+    chrome.scripting.executeScript=async ({target:scope,world,args})=>{
+        count++;
+        assert.equal(scope.tabId,1);
+        assert.equal(world,"ISOLATED");
+        assert.equal(args[0].expectedURL,rows[0].url);
+        if (count<3) {
+            assert.equal(scope.frameIds[0],0);
+            return [{frameId:0,documentId:document,result:count===1 ? {status:"missing"} : {status:"verified",result:{}}}];
+        }
+        assert.equal(scope.documentIds[0],document);
+        rows[0].url="https://example.org/detail";
+        context.changed(1,{status:"loading"});
+        throw new Error("Old document unloaded");
+    };
+    const read=await context.perform({action:"wait",target,value:"details"},port);
+    assert.equal(read.result.document,document);
+    const next=await context.perform({action:"click",target,document,control:{kind:"link",href:"https://example.org/detail"}},port);
+    assert.equal(next.status,"verified");
+    assert.equal(next.result.tabState.tab,target.tab);
+    assert.equal(count,3);
+    assert.equal((await context.perform({action:"close",target,document},port)).status,"tab_stale");
+});
+test("stale-link refresh stays in the approved document and never repeats dispatch",async()=>{
+    const {chrome,context,port}=fixture();
+    const [target]=(await context.perform({action:"list"},port)).result.tabs;
+    const recovery={source:"https://example.org/a",revision:8,elements:[{ref:"fresh",kind:"link",href:"https://example.org/detail"}]};
+    let calls=0;
+    chrome.scripting.executeScript=async ({target:scope})=>{
+        calls++;
+        assert.equal(scope.documentIds[0],"original");
+        return [{frameId:0,documentId:"original",result:{status:"stale",recovery}}];
+    };
+    const result=await context.perform({action:"click",target,document:"original",control:{kind:"link",href:"https://example.org/detail"}},port);
+    assert.equal(result.status,"stale");
+    assert.equal(result.recovery.document,"original");
+    assert.equal(result.recovery.elements[0].ref,"fresh");
+    assert.equal(calls,1);
+});
+test("PDF requires Save As, matching source, completion, actual path and size",async()=>{
+    const {chrome,context,port}=fixture();
+    const url="https://example.org/report.pdf";
+    const request={control:{href:url}};
+    const row={id:9,url,finalUrl:url,filename:"C:\\Owned\\report.pdf",state:"complete",
+        exists:true,danger:"safe",mime:"application/pdf",fileSize:50,bytesReceived:50};
+    let cancelled=0;
+    chrome.downloads={
+        download:async args=>{assert.equal(args.saveAs,true);assert.equal(args.filename,"report.pdf");return 9;},
+        search:async query=>{assert.equal(query.id,9);return [row];},
+        cancel:async()=>cancelled++
+    };
+    const receipt=await context.download(request,port);
+    assert.equal(receipt.status,"verified");
+    assert.equal(receipt.result.bytes,50);
+    assert.equal(receipt.result.path,row.filename);
+    row.bytesReceived=10;
+    assert.equal((await context.download(request,port)).status,"unknown");
+    row.state="interrupted";
+    assert.equal((await context.download(request,port)).status,"interrupted");
+    row.state="in_progress";
+    row.danger="dangerous";
+    assert.equal((await context.download(request,port)).status,"interrupted");
+    assert.equal(cancelled,2);
+    assert.equal((await context.download({control:{href:"https://example.org/x.exe"}},port)).status,"restricted");
+});

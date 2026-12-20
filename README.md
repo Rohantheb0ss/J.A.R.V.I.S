@@ -1,0 +1,196 @@
+# J.A.R.V.I.S.
+
+J.A.R.V.I.S. is a Windows-first assistant written in Rust. Use the terminal for conversation and tool-assisted work, or Gemini Live for push-to-talk. Native ChatGPT handles general reasoning and tool selection. The official Codex CLI can handle separate software-engineering tasks.
+
+The project is in public-release preparation. See [verification](docs/verification.md) for the tested baseline and [distribution requirements](docs/distribution.md) before enabling a provider for other users.
+
+## Capabilities
+
+| Area | Current behavior |
+| --- | --- |
+| Typed assistant | Conversation, task delegation, task status, cancellation and results. |
+| Voice | Push-to-talk audio with Gemini Live. Supported model and account configurations can delegate to native ChatGPT or Codex. |
+| Local tools | Bounded Windows inspection, explicitly approved file and document reads, and optional local memory, skills, goals and reminders. |
+| Application UI | Opt-in accessibility metadata for an approved window, separately confirmed UI actions and separately approved screenshot capture and vision. |
+| Storage and file management | Bounded storage surveys, optional Everything search, approved file plans, Recycle Bin inventory and native notifications. Permanent deletion requires a separate opt-in and exact confirmation. |
+| Public research | Opt-in Exa or Brave Search and bounded page reads. Experimental Chrome research uses an isolated, approved session. |
+| Existing Chrome tabs | Pair an extension in a chosen profile to compare approved pages, follow links, use supported forms and save confirmed PDF links. [Setup and limits](#pair-an-existing-chrome-session). |
+| Google Workspace | Opt-in Gmail and Calendar reads, draft saves and revisions, exact-confirmed delivery and supported owned-event changes. Workspace access is for foreground test setups while distribution review is open. |
+
+Rust owns the task queue, cancellation, tool arguments and permission checks. Providers can propose a tool call. The local registry validates the arguments and the permission broker checks the live grant before execution. Consequential actions use a preview bound to the exact operation and target. See the [architecture](docs/architecture.md) for the provider and tool boundaries.
+
+## Windows setup
+
+Install [stable Rust with rustup](https://rustup.rs/) and [Visual Studio C++ Build Tools](https://visualstudio.microsoft.com/visual-cpp-build-tools/) with the **Desktop development with C++** workload and a Windows SDK. The verified build uses the Windows x64 MSVC toolchain. Use an interactive PowerShell or Windows Terminal session for typing, approvals and audio. A microphone and speakers are required only for voice. The official Codex CLI, Chrome and Python with `pypdf` are optional and needed only for their corresponding workflows.
+
+From the repository root, run the following commands.
+
+```powershell
+rustup show
+cargo build --locked
+$jarvis = (Resolve-Path -LiteralPath '.\target\debug\jarvis.exe').Path
+& $jarvis --help
+```
+
+The first build needs access to the configured Cargo registry. With dependencies already cached, use `cargo build --offline --locked`. Verification uses Windows 11 x64 with the MSVC stable toolchain. Earlier Windows versions and other architectures have yet to be verified.
+
+## Authentication and usage
+
+### Native ChatGPT
+
+Use the system-browser Sign in with ChatGPT flow with an eligible account. The native assistant uses the user's authorized ChatGPT plan and available model catalog. It keeps its own Windows DPAPI-protected credentials.
+
+```powershell
+& $jarvis chatgpt login
+& $jarvis chatgpt models
+& $jarvis assistant
+```
+
+Try “Give me three ways to break down a large refactoring task.” In the assistant, use `/help`, `/status`, `/cancel` or `/exit`. Use `chatgpt logout` to clear the active local tokens and attempt remote revocation. Use ChatGPT settings to disconnect the app. The native provider supports the documented plan-access flow and has no API-key fallback. [Sign in with ChatGPT](https://developers.openai.com/siwc/token-sharing-open-source)
+
+For read-only application inspection, start `& $jarvis assistant --allow-system-details --allow-ui-inspection` and ask about a non-sensitive window. The local prompt identifies the window and explains what control metadata can go to ChatGPT. See [Calculator acceptance](docs/verification.md#phase-11a-owner-acceptance).
+
+Add `--allow-ui-control` for supported native accessibility actions. Review the selected application, controls, order and any replacement text before each local confirmation. Never use this mode for credentials. See the [Calculator interaction walkthrough](docs/verification.md#phase-11b-calculator-acceptance).
+
+For a visual description of one non-sensitive application window, use a separate read-only console session.
+
+```powershell
+& $jarvis assistant --allow-system-details --allow-ui-inspection --allow-window-vision
+```
+
+Ask “Take one screenshot of Scientific Calculator and describe its visible controls and display.” Check the process and window before approving inspection. Control labels may already go to ChatGPT at this stage. Each screenshot requires a local capture decision and a second decision to transmit the captured image to OpenAI. Denying transmission discards the image. Use `/cancel` or `/revoke-all` to stop further work. Already sent data cannot be recalled.
+
+Keep credentials, sensitive tabs and personal information out of the selected window. App and password screening is incomplete. Screenshots stay in memory locally. Image support depends on the selected model and account. The model can misread text and charts. Add `--allow-ui-control` explicitly to use vision alongside separately approved actions in the same foreground workflow. For menus that close when focus moves to the console, add `--window-capture-delay 5` and open the menu manually after capture approval. See the [UniLauncher walkthrough](docs/verification.md#phase-11d2-owner-acceptance).
+
+The default eight model rounds include image analysis. A verified expansion, selection and scroll can each earn one additional round, up to eleven in total by default. Set `desktop_progress_turns = 0` under `[agent]` to disable these extra rounds. Every action still needs its own approval. Check the receipts and any outstanding actions before continuing a partial workflow.
+
+### Codex
+
+Install the [official Codex CLI](https://github.com/openai/codex#quickstart), keep it on PATH or set `JARVIS_CODEX` to its executable path, and sign in through Codex.
+
+```powershell
+codex login
+& $jarvis chat
+```
+
+Codex authentication and model preferences are separate. Delegated Codex tasks use read-only sessions and do not inherit native runtime grants.
+
+### Gemini Live
+
+Use your Gemini API project only where the [Gemini terms](https://aistudio.google.com/docs/terms) permit the deployment. The Live model and account determine availability, quota and billing. Check the current [Live API documentation](https://aistudio.google.com/docs/live-api) before using voice.
+
+```powershell
+& $jarvis voice --check-audio
+$key = Read-Host 'Gemini API key' -AsSecureString
+$env:GEMINI_API_KEY = [System.Net.NetworkCredential]::new('', $key).Password
+Remove-Variable key
+try { & $jarvis voice --no-delegation }
+finally { Remove-Item Env:GEMINI_API_KEY -ErrorAction SilentlyContinue }
+```
+
+When the console displays **Ready**, hold Space to record and release it to send. Esc cancels recording or silences playback. Ctrl+C ends the session. The project sends recorded audio to Google. A compatible audio-output Live model can be selected with `voice --model MODEL_ID` or `GEMINI_LIVE_MODEL`.
+
+### Google Workspace
+
+Use an independently configured Google Cloud project and a test account. Review the [Workspace distribution conditions](docs/distribution.md#google-workspace) first. Enable Gmail and Calendar APIs, set up the consent screen and test users as applicable, and create a **Desktop app** OAuth client. Keep its JSON outside the checkout. Google sign-in is separate from native ChatGPT sign-in.
+
+```powershell
+$client = Read-Host 'Path to your Google Desktop OAuth client JSON'
+& $jarvis google login --client $client
+& $jarvis assistant --allow-google
+```
+
+Ask “Summarize two recent unread messages” or “Find two free 30-minute slots tomorrow afternoon in America/New_York.” For a disposable Gmail draft test, grant Gmail write scope with `google login --client $client --gmail-write` and start `assistant --allow-google --allow-google-writes`. Request a draft, then ask “Make that draft shorter. Keep the recipient and subject. Do not send it.” Calendar writes require their own `--calendar-write` login consent. Use `google logout` to disconnect locally and attempt Google revocation.
+
+### Public web search
+
+Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environment. Set `[web].search_provider` to `"exa"` or `"brave"` and run `& $jarvis assistant --allow-web`. Ask for a public topic and review the exact query before approving. The selected provider receives the query. See [search provider terms](docs/distribution.md#web-search).
+
+### Pair an existing Chrome session
+
+For Phase 12.2, see the [consolidated desktop, storage and Chrome acceptance procedure](docs/verification.md#phase-122-owner-acceptance) for the new executable and registration command.
+
+This optional Windows mode uses a local Manifest V3 extension in one ordinary Chrome profile. The manifest requires Chrome 116 or later. Use an up-to-date Chrome installation where local extensions and native messaging are permitted. The extension requests access to HTTPS sites, scripting, native messaging and downloads. Review the [extension source](chrome-extension/) before loading it. Use only a trusted checkout and binary. For separate public research, the existing `assistant --experimental-browser` still launches a disposable profile.
+
+1. Build and register the host once from the project root in PowerShell as your normal Windows user.
+
+   ```powershell
+   cargo build --locked
+   if ($LASTEXITCODE -eq 0) { & .\chrome-extension\register.ps1 }
+   ```
+
+   The script writes the host manifest to `%LOCALAPPDATA%\Jarvis\ChromeHost` and sets the current user's Chrome native host registration for `org.jarvis.paired`. Register again if you move the executable. Both the terminal and Chrome must use the same executable path. Use `-Executable` to specify another build.
+2. In the chosen profile open `chrome://extensions`. If permitted, enable Developer mode, choose **Load unpacked** and select the repository's `chrome-extension` folder. Pin **J.A.R.V.I.S. paired Chrome**. Leave Chrome security and download protections in place.
+3. Start a local terminal session with your native ChatGPT sign-in.
+
+   ```powershell
+   & .\target\debug\jarvis.exe assistant --private --chrome-session
+   ```
+
+4. Enter the console's private pairing code only in the extension popup and choose **Pair**. Check for the **ON** badge. Never paste the code into a chat or website. Ask for the whole objective in one message. Compare the tab, window, title and origin with the intended page before approving any read.
+
+The first listing can disclose titles, origins and focus state of **all eligible tabs** in that profile to ChatGPT. Keep sensitive pages out of the profile. Page reads and switching or scrolling have separate session grants scoped to a tab, window and origin. Navigation, clicks, edits, downloads and closing a tab each require exact confirmation. After verification, the task result records the exact approval and operation independently of the model's summary. Page scripts can react to an edit before form submission. Avoid sensitive forms. A supported download opens Chrome's **Save As** dialog. You choose the destination and the resulting path and size may go to ChatGPT.
+
+Use `/cancel` to stop the task and `/revoke-all` to withdraw grants and end the pairing. Already dispatched actions or downloads can still have effects. Check Chrome before trying again. Relaunch for a new pairing code. Disconnecting leaves the extension installed. To stop using it, remove the extension in Chrome. See the [owner walkthrough and known limits](docs/verification.md#phase-12-paired-chrome).
+
+### File management and Windows notifications
+
+Start an interactive Windows console with `assistant --experimental-file-changes`. File plans preview up to 48 selected operations and show their effects before applying. Ordinary deletion sends files or selected directories to the Recycle Bin. Add `--allow-permanent-deletion` and use `/permanent-task <exact targets>` for irreversible deletion. The broker always requires exact confirmation for that batch.
+
+- **Ask.** Use task-scoped access or `/access session confirm …`. Approve each immutable batch once.
+- **Session.** Use `/access session routine metadata,create,mkdir,move,recycle ABSOLUTE_FOLDER`. Approve the scope once for eligible operations. Closing the console or revoking the grant ends access.
+- **Trusted folder.** Use `/access trusted routine metadata,move,recycle ABSOLUTE_FOLDER` for a narrow persistent directory. Use `/permissions` to review it and revoke and reissue the operation categories to edit it. `/revoke-all` withdraws the saved policy too. The `permanent` category authorizes the directory only. Separate task opt-in and exact batch confirmation still apply.
+
+Moves validate both ends. Copies and appends still need separate content permission, and copying needs a creation grant at the destination. Parent directories must exist when the batch is previewed. Use `/cancel` to stop further operations. Review an incomplete result before proposing another plan.
+
+Windows attention notices use the notification area with no shortcut or administrator setup. Enter `/notifications test` in a standard or private console to check delivery. Use `/notifications off` for the current console or the `[notifications]` TOML table for saved preferences. Windows can suppress delivery. Use `/automation-inbox` for the separate persistent scheduler inbox. For read-only Recycle Bin totals and inventory, ask the assistant and approve the separate metadata request. [Disposable owner retest](docs/verification.md#phase-11f1-owner-acceptance)
+
+### Storage, hardware and application inventory
+
+Run `& $jarvis assistant --allow-system-details` in an interactive console. Ask “How much space is available on C:? Analyze the drive and rank folders, files and possible cleanup candidates. Report gaps and leave all files alone.” Review the exact root before approving. A drive scan can reveal private names, relative paths, dates, sizes and aggregate statistics to authenticated ChatGPT. Use a narrower directory when possible. Use `/cancel` to stop the task or `/revoke-all` to withdraw runtime grants.
+
+The scanner reads metadata only. It reports sampled duplicates and review candidates without confirming redundancy, usage or safe deletion. Protected paths and time limits can leave significant gaps. For system questions try “Which GPUs are available and which processes are using memory now?” or “Look for UniLauncher in registered apps and possible taskbar shortcuts.” Shortcut names alone cannot be launched.
+
+**Optional Everything search.** J.A.R.V.I.S. uses the installed `es.exe` on `PATH` to query the running Everything instance. If ES lives outside `PATH`, set `$env:JARVIS_EVERYTHING_ES` to its absolute executable path in the PowerShell session that launches J.A.R.V.I.S. Ask for the largest PDFs under a specific folder or a known-folder alias such as Downloads. The storage search approval identifies the resolved root and discloses the local ES query and native fallback. An existing exact metadata grant can be reused for native enumeration. Results identify the actual backend and why it fell back, when applicable. Indexed sizes are checked against live filesystem metadata. [ES documentation](https://www.voidtools.com/support/everything/command_line_interface/) · [Verification and limits](docs/verification.md#phase-122-consolidated-reliability)
+
+The ES adapter requests UTF-8 output for Unicode filenames. Recycle Bin inventory reports unknown volumes and withheld names separately. To try scoped file plans, launch `& $jarvis assistant --private --allow-system-details --experimental-file-changes`. “Task queued” confirms acceptance. Wait for the operation result before requesting another change. [Measurements and disposable walkthrough](docs/verification.md#engineering-refinement)
+
+## Configuration
+
+Settings are optional. The default preferences file is `%APPDATA%\Jarvis\config.toml`. Make a private copy of the [full example](config.example.toml), or use the [minimal Workspace example](examples/workspace.example.toml) to see how to specify a time zone.
+
+Native ChatGPT defaults to **GPT-6.2 Sol with Medium reasoning** for text, screenshots and delegated native requests. J.A.R.V.I.S. creates a missing preferences file and updates older native model and reasoning settings once while preserving Codex preferences. The assistant prints its model, effort and source at startup. Account availability is checked on the first request.
+
+Use `assistant --native-model MODEL --native-reasoning-effort EFFORT` for a session override. Either flag can be supplied separately. Use `chatgpt model MODEL EFFORT` to save a deliberate change or `chatgpt model default` to restore Sol Medium. If the selected model is unavailable or the account rejects image input, choose any alternative explicitly.
+
+```powershell
+& $jarvis --config '.\examples\workspace.example.toml' assistant --allow-google
+```
+
+Keep credentials out of TOML. The [examples](config.example.toml) show model, timeout, search provider and memory settings with no account information.
+
+## Permissions and privacy
+
+- Workspace starts in ask-every-time mode. Use `/workspace-access` to inspect policies. For example, `/workspace-access gmail session` covers eligible Gmail reads until the console closes. `/workspace-access calendar today` covers eligible Calendar reads until local midnight and can survive a restart. The optional draft and local productivity categories are separate. Policies are installed through the local console and bound to the connection. Use `/revoke-all` to withdraw active and saved access.
+- Sending mail, deleting drafts and changing events require exact confirmation. Saving or editing an ordinary draft can use its own policy if the owner enables it. OAuth scopes, command-line opt-ins and current resource checks remain required. Tools cannot grant access and Workspace does not run unattended.
+- Authorized excerpts of messages, events and local files may go to native ChatGPT for reasoning. Workspace evidence stays out of ordinary chat history. Some follow-ups use short-lived references to retrieve a selected item again. `assistant --private` skips persistent memory. The active provider still receives the current request and any evidence approved for it.
+- Credentials and daily grants are kept in Windows-user-protected local records. Optional memory and automation have their own local stores. Review the destination and full preview before approving a read or write.
+
+## Known limitations
+
+- Native Windows support is the current focus. Voice, isolated Chrome and desktop actions depend on installed software, device access and session conditions.
+- Draft and event references expire. When a reference is stale or ambiguous the assistant may need to retrieve it again or ask.
+- Search, documents and mail extraction are bounded. Some attachments, document formats and message bodies yield partial content. Shared-calendar mutation, attendee invitations and unattended Workspace access are outside the supported scope.
+- Provider limits, model availability and account settings vary. See [verified workflows and pending acceptance](docs/verification.md).
+
+## Development roadmap
+
+The current build supports bounded local and browser workflows. Broader application and provider-account acceptance remain open. See the [development roadmap](docs/roadmap.md) and [verification record](docs/verification.md).
+
+## Testing and contributing
+
+Run `cargo test --locked -- --test-threads=1` for routine tests and `node --test tests/chrome-session.cjs` for simulated extension tests. These commands use fixtures and require no provider credentials. See the [contribution guide](CONTRIBUTING.md) and [private security reporting policy](SECURITY.md).
+
+## License
+
+J.A.R.V.I.S. source is licensed under [Apache License 2.0](LICENSE). See the [third-party licensing and provider notes](docs/distribution.md#source-license).

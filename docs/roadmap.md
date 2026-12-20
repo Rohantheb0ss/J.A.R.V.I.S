@@ -49,6 +49,10 @@
 | 12. Paired Chrome | Opt-in existing-profile connection, scoped tab comparison, verified DOM actions and approved PDF downloads. Isolated research remains separate. | Owner verified pairing, comparison and approved navigation. Live PDF transfer remains pending. [Verification](verification.md#phase-121-browser-efficiency-and-execution-awareness) |
 | 12.1. Browser efficiency and execution awareness | Targeted evidence reuse, explicit active-tab status and locally verified approval receipts. | [Verification](verification.md#phase-121-browser-efficiency-and-execution-awareness) |
 | 12.2. Consolidated reliability | Desktop reinspection, scoped ES compatibility, Chrome reference recovery and pairing diagnostics. | [Verification and owner acceptance](verification.md#phase-122-consolidated-reliability) |
+| 13A. Worker foundation | Explicit, bounded sequential plans on the existing task worker, with verified step results and cancellation. | Implemented and verified on Windows. [Local demonstration](verification.md#phase-13a-worker-foundation). |
+| 13B. Native tool integration and typed evidence | Memory, CPU and storage inspection through the native registry, with typed results available to later steps. | Implemented and verified on Windows. [Local demonstration](verification.md#phase-13b-native-inspection-and-typed-evidence). |
+
+Phases 13C–13E remain planned. Phase 13C can add opt-in checkpoints for explicitly approved read-only plans, with fresh scope checks on resume. Model-generated planning and broader workflows need separate design and verification.
 
 Voice uses explicit push-to-talk and half-duplex Windows audio. Future integrations build on the shared task lifecycle and native tool registry with separate authorization and live verification.
 

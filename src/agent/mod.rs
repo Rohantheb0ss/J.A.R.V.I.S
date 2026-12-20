@@ -14,6 +14,7 @@ mod tools;
 pub(crate) mod visual;
 pub(crate) mod web;
 mod windows;
+pub(crate) mod worker;
 
 pub(crate) use cli::{Command, InspectionOptions, cli};
 pub(crate) use executor::{Tasks, file_grants, manifest_attachment};

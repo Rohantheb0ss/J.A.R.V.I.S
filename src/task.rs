@@ -141,6 +141,8 @@ pub(crate) enum Progress {
     #[cfg(windows)]
     GoalStep(usize, usize),
     #[cfg(windows)]
+    WorkerStep(usize, usize),
+    #[cfg(windows)]
     FilesystemScan {
         files: u32,
         directories: u32,
@@ -189,6 +191,8 @@ impl fmt::Display for Progress {
             }
             #[cfg(windows)]
             Self::GoalStep(step, total) => write!(f, "Approved goal step {step} of {total}."),
+            #[cfg(windows)]
+            Self::WorkerStep(step, total) => write!(f, "Local worker step {step} of {total}."),
             #[cfg(windows)]
             Self::FilesystemScan {
                 files,
@@ -294,6 +298,8 @@ pub(crate) enum TaskContext {
     Automation(crate::automation::Run),
     #[cfg(windows)]
     AutomationStage(crate::automation::Mode, Option<crate::automation::Root>),
+    #[cfg(windows)]
+    Worker(crate::agent::worker::Plan),
 }
 
 impl TaskContext {
@@ -305,6 +311,8 @@ impl TaskContext {
             Self::NativeFiles(grants) => grants.describe(),
             #[cfg(windows)]
             Self::Automation(_) | Self::AutomationStage(..) => "Reviewed local goal".into(),
+            #[cfg(windows)]
+            Self::Worker(_) => "Explicit local worker plan".into(),
         }
     }
 }
@@ -348,6 +356,8 @@ pub(crate) struct TaskStatus {
     pub(crate) tool_activity: VecDeque<Progress>,
     pub(crate) usage: Option<TaskUsage>,
     pub(crate) error: Option<TaskError>,
+    #[cfg(windows)]
+    pub(crate) worker: Option<crate::agent::worker::PlanReport>,
 }
 
 #[derive(Clone, Debug)]
@@ -545,7 +555,10 @@ impl TaskManager {
             let state = self.shared.state.lock().unwrap();
             find(&state, Some(id.as_str()))?.work.as_ref().clone()
         };
-        if matches!(work.context, TaskContext::Automation(_)) {
+        if matches!(
+            work.context,
+            TaskContext::Automation(_) | TaskContext::Worker(_)
+        ) {
             return Err(RequestError::InvalidContext);
         }
         work.instruction = instruction;
@@ -576,6 +589,12 @@ impl TaskManager {
             (TaskContext::NativeFiles(_), TaskProvider::ChatGpt) => {}
             #[cfg(windows)]
             (TaskContext::Automation(_), TaskProvider::ChatGpt) => {}
+            #[cfg(windows)]
+            (TaskContext::Worker(plan), TaskProvider::ChatGpt)
+                if work.instruction == plan.objective()
+                    && !work.desktop.enabled()
+                    && !work.permanent_deletion
+                    && work.windows_access != crate::agent::WindowsAccess::WindowTitles => {}
             _ => return Err(RequestError::InvalidContext),
         }
         #[cfg(windows)]
@@ -643,6 +662,11 @@ impl TaskManager {
                 tool_activity: VecDeque::new(),
                 usage: None,
                 error: None,
+                #[cfg(windows)]
+                worker: match &work.context {
+                    TaskContext::Worker(plan) => Some(plan.report()),
+                    _ => None,
+                },
             },
             work: Arc::new(work),
             cancel: watch::channel(false).0,
@@ -905,6 +929,11 @@ impl TaskWorker {
             let result = match goal {
                 Some(outcome) => outcome,
                 None => {
+                    #[cfg(windows)]
+                    if !matches!(work.context, TaskContext::Worker(_)) {
+                        reporter.progress(Progress::Preparing);
+                    }
+                    #[cfg(not(windows))]
                     reporter.progress(Progress::Preparing);
                     executor
                         .execute(provider, permissions, &work, &reporter, cancel)
@@ -930,6 +959,22 @@ pub(crate) struct Reporter {
 }
 
 impl Reporter {
+    #[cfg(windows)]
+    pub(crate) fn worker_step(&self, index: usize, outcome: crate::agent::worker::StepState) {
+        use crate::agent::worker::StepState;
+        let mut progress = None;
+        self.shared.update(&self.id, |record| {
+            let plan = record.status.worker.as_mut().expect("worker task report");
+            if matches!(outcome, StepState::Running) {
+                progress = Some(Progress::WorkerStep(index + 1, plan.steps.len()));
+            }
+            plan.steps[index].outcome = outcome;
+        });
+        if let Some(progress) = progress {
+            self.progress(progress);
+        }
+    }
+
     #[cfg(windows)]
     pub(crate) fn memory(&self) -> Option<&crate::memory::Memory> {
         self.shared.memory.get()

@@ -1,0 +1,192 @@
+use super::Action;
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+
+#[derive(Clone, Debug, PartialEq, Serialize)]
+#[serde(untagged)]
+pub(crate) enum Evidence {
+    Number(f64),
+    Memory(Memory),
+    Cpu(Cpu),
+    Storage(Storage),
+}
+
+impl Evidence {
+    pub(super) fn from_receipt(action: Action, receipt: Value) -> Option<Self> {
+        match action {
+            Action::Calculate { .. } => receipt["result"]
+                .as_f64()
+                .filter(|value| value.is_finite())
+                .map(Self::Number),
+            Action::Memory => {
+                let memory: Memory = serde_json::from_value(receipt).ok()?;
+                (memory.total_physical_bytes > 0
+                    && memory
+                        .used_physical_bytes
+                        .checked_add(memory.available_physical_bytes)
+                        == Some(memory.total_physical_bytes)
+                    && percentage(memory.used_percent))
+                .then_some(Self::Memory(memory))
+            }
+            Action::Cpu => {
+                let cpu: Cpu = serde_json::from_value(receipt).ok()?;
+                (cpu.sample_ms > 0 && percentage(cpu.cpu_percent)).then_some(Self::Cpu(cpu))
+            }
+            Action::Storage { drive_letter } => {
+                let storage: Storage = serde_json::from_value(receipt).ok()?;
+                storage
+                    .valid(drive_letter)
+                    .then_some(Self::Storage(storage))
+            }
+        }
+    }
+
+    pub(super) fn number(&self) -> Option<f64> {
+        match self {
+            Self::Number(value) => Some(*value),
+            Self::Cpu(cpu) => Some(cpu.cpu_percent),
+            Self::Memory(memory) => Some(memory.used_percent),
+            Self::Storage(_) => None,
+        }
+    }
+}
+
+fn percentage(value: f64) -> bool {
+    (0.0..=100.0).contains(&value)
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Memory {
+    total_physical_bytes: u64,
+    available_physical_bytes: u64,
+    used_physical_bytes: u64,
+    used_percent: f64,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Cpu {
+    cpu_percent: f64,
+    sample_ms: u64,
+    counter_scope: CounterScope,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CounterScope {
+    System,
+    PrimaryProcessorGroup,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+pub(crate) struct Storage {
+    drives: Vec<Volume>,
+    requested_drive_mounted: Option<bool>,
+    partial: bool,
+}
+
+impl Storage {
+    fn valid(&self, requested: Option<char>) -> bool {
+        if self.drives.len() > 26
+            || self.requested_drive_mounted != requested.map(|_| !self.drives.is_empty())
+            || self.partial
+                != self
+                    .drives
+                    .iter()
+                    .any(|drive| drive.capacity_status != CapacityStatus::Available)
+        {
+            return false;
+        }
+        let mut seen = 0u32;
+        for drive in &self.drives {
+            let letter = drive.drive_letter;
+            if !letter.is_ascii_uppercase()
+                || requested.is_some_and(|value| !value.eq_ignore_ascii_case(&letter))
+            {
+                return false;
+            }
+            let bit = 1 << (letter as u32 - 'A' as u32);
+            if seen & bit != 0
+                || (drive.capacity_status == CapacityStatus::Available) != drive.capacity.is_some()
+            {
+                return false;
+            }
+            seen |= bit;
+        }
+        true
+    }
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Volume {
+    drive_letter: char,
+    drive_type: DriveType,
+    capacity_status: CapacityStatus,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    capacity: Option<Capacity>,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum DriveType {
+    Fixed,
+    Network,
+    Removable,
+    Optical,
+    RamDisk,
+    Unavailable,
+    Unknown,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum CapacityStatus {
+    Available,
+    Unavailable,
+    NotQueried,
+}
+
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
+struct Capacity {
+    total_bytes: u64,
+    available_bytes: u64,
+    volume_free_bytes: u64,
+    used_bytes: u64,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn storage_evidence_preserves_capacity_and_rejects_a_different_drive() {
+        let receipt = json!({
+            "drives": [{
+                "drive_letter": "D", "drive_type": "fixed", "capacity_status": "available",
+                "capacity": {"total_bytes": 100, "available_bytes": 25, "volume_free_bytes": 30, "used_bytes": 70},
+                "device": {"model": "not retained"}
+            }],
+            "requested_drive_mounted": true,
+            "partial": false,
+        });
+        let observed = Evidence::from_receipt(
+            Action::Storage {
+                drive_letter: Some('d'),
+            },
+            receipt.clone(),
+        )
+        .unwrap();
+        let row = &serde_json::to_value(observed).unwrap()["drives"][0];
+        assert_eq!(row["capacity"]["available_bytes"], 25);
+        assert!(row.get("device").is_none());
+        assert!(
+            Evidence::from_receipt(
+                Action::Storage {
+                    drive_letter: Some('C')
+                },
+                receipt
+            )
+            .is_none()
+        );
+    }
+}

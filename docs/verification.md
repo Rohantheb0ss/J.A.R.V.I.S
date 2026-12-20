@@ -1,5 +1,32 @@
 # Verification status
 
+## Phase 13B native inspection and typed evidence
+
+Windows formatting, all-target Clippy with warnings denied, and locked offline compilation passed. The focused worker and authorization run passed **13 tests** with none ignored, and both assistant demo integration tests passed. The serial routine suite reported **430 passed, 0 failed and 35 ignored** (425 unit tests passed with 27 ignored, and five integration tests passed with eight ignored).
+
+Launch the Windows build from the repository root in PowerShell.
+
+```powershell
+& .\target\release-audit\debug\jarvis.exe assistant --private --allow-system-details
+```
+
+Enter `/worker-system-demo`, wait for the task to finish, then enter `/result`. The ordered report contains the physical memory counters, a CPU sample, mounted-drive capacity and the memory-use fraction. Each completed row carries the tool name, step ID and observation time. For example, a memory sample of 75% produces a final fraction of 0.75 using the first step's evidence. A drive with unavailable or unqueried capacity appears as such and contributes to the report's `partial` flag. No provider login is needed.
+
+Without `--allow-system-details`, the system demo can complete the basic memory and CPU readings, then reports the storage step as blocked and leaves the arithmetic step pending. Earlier evidence is still available through `/result`. Restart the console without the flag to withdraw this launch-time access. Revocation of runtime grants continues through the existing broker.
+
+## Phase 13A worker foundation
+
+Formatting, all-target Clippy with warnings denied, and the locked Windows build passed. The serial routine suite passed **425 tests, 0 failed and 35 ignored**. The binary suite passed 421 tests with 27 ignored, and integration passed four tests with eight ignored. The five focused worker unit tests covered plan bounds, order, evidence retention, failure, blocked and uncertain outcomes, and cancellation before dispatch, during execution and between steps. A separate integration test passed by launching the real assistant with an isolated configuration and checking the completed JSON report.
+
+From the repository root in PowerShell:
+
+```powershell
+cargo build --offline --locked --target-dir target/release-audit
+& .\target\release-audit\debug\jarvis.exe assistant --private
+```
+
+Enter `/worker-demo`. After completion, enter `/result`. The report shows a completed task and steps **1**, **2** and **3**, with verified results **8,256**, **8,300** and **83**. `/status` shows the same plan evidence and current state. The demonstration runs locally without provider authentication or owner file access.
+
 ## Public release audit
 
 The release candidate excludes the private development journal, operator notes, owner acceptance fixtures, build directories, provider stores, local native-host registration and diagnostic artifacts. The audit reviewed candidate paths and text, ignored artifact types and local Git objects. Matched credential-shaped values in the source candidate were confined to synthetic auth, redaction or browser tests. The signed identity test fixture contains a short-lived synthetic identity and a public key. The Chrome manifest contains the public extension identity key. The limited pattern scan did not identify a live credential in the candidate. Keep the staging review in the release procedure even when this scan passes. [Owner checklist](releasing.md)

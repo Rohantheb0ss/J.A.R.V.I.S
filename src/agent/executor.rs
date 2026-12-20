@@ -46,6 +46,16 @@ impl Tasks {
         reporter: &Reporter,
         signal: watch::Receiver<bool>,
     ) -> Outcome {
+        if let TaskContext::Worker(plan) = &work.context {
+            return super::worker::run(
+                plan,
+                work.windows_access,
+                self.config.agent.tool_secs,
+                reporter,
+                signal,
+            )
+            .await;
+        }
         match self.execute_inner(work, reporter, signal).await {
             Ok(outcome) => outcome,
             Err(Error::Cancelled) => Outcome::Cancelled,

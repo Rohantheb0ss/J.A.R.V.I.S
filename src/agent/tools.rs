@@ -1914,9 +1914,9 @@ impl FileCall {
     }
 }
 
-#[derive(Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-enum Operation {
+pub(super) enum Operation {
     Add,
     Subtract,
     Multiply,

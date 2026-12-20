@@ -641,7 +641,7 @@ pub(crate) async fn interactive(
                         "/help" => {
                             println!("/task <instruction>   /permanent-task <instruction>   /codex <instruction>   /status [ID]   /result [ID]   /cancel [ID]   /approve CODE   /deny CODE   /access   /permissions [json]   /revoke ID   /revoke-all   /notifications   /memory   /paste   /exit");
                             #[cfg(windows)]
-                            println!("/goal-run ID   /automation-inbox   /stop-all   /workspace-access");
+                            println!("/worker-demo   /worker-system-demo   /goal-run ID   /automation-inbox   /stop-all   /workspace-access");
                         }
                         #[cfg(windows)]
                         "/goal-run" | "/automation-inbox" | "/stop-all" if console.is_local() => {
@@ -765,6 +765,29 @@ pub(crate) async fn interactive(
                             }
                         }
                         "/cancel" => cancel(manager, id),
+                        #[cfg(windows)]
+                        "/worker-demo" | "/worker-system-demo" if arg.is_empty() => {
+                            let (plan, windows_access) = if command == "/worker-system-demo" {
+                                let access = if options.inspection.access().detailed() {
+                                    crate::agent::WindowsAccess::Detailed
+                                } else {
+                                    crate::agent::WindowsAccess::Basic
+                                };
+                                (crate::agent::worker::system_demo(), access)
+                            } else {
+                                (crate::agent::worker::demo(), crate::agent::WindowsAccess::Basic)
+                            };
+                            if let Err(error) = submit(manager, SubmitTask {
+                                instruction: plan.objective().into(),
+                                context: TaskContext::Worker(plan),
+                                windows_access,
+                                ..Default::default()
+                            }) {
+                                eprintln!("{error}");
+                            }
+                        }
+                        #[cfg(windows)]
+                        "/worker-demo" | "/worker-system-demo" => eprintln!("Use {command} without arguments."),
                         "/exit" => {
                             exiting = true;
                             manager.shutdown();
@@ -1550,6 +1573,11 @@ fn submit(
     let local_goal = false;
     let id = manager.submit_task(request)?;
     let status = manager.get_task_status(Some(id.as_str()))?;
+    #[cfg(windows)]
+    if status.worker.is_some() {
+        eprintln!("Task submitted: {id}\nExecution: local worker");
+        return Ok(id);
+    }
     if local_goal {
         eprintln!("Task submitted: {id}\nExecution: native Windows readings");
     } else {
@@ -1643,6 +1671,15 @@ fn print_status(status: &TaskStatus) {
         #[cfg(windows)]
         TaskPermissions::DesktopControl => "locally granted desktop actions",
     };
+    #[cfg(windows)]
+    if status.worker.is_some() {
+        eprintln!(
+            "Task: {}  State: {:?}\nExecution: local worker  Permissions: {scope}",
+            status.id, status.state
+        );
+        print_worker_report(status);
+        return;
+    }
     eprintln!(
         "Task: {}  State: {:?}\nProvider: {}  Permissions: {scope}",
         status.id, status.state, status.provider,
@@ -1694,6 +1731,14 @@ fn print_selection(status: &TaskStatus) {
 }
 
 fn print_result(manager: &TaskManager, id: Option<&str>) -> Result<()> {
+    #[cfg(windows)]
+    {
+        let status = manager.get_task_status(id).map_err(request_error)?;
+        if status.worker.is_some() {
+            print_worker_report(&status);
+            return Ok(());
+        }
+    }
     let result = manager.get_task_result(id).map_err(request_error)?;
     if let Some(result) = result {
         println!("{}", safe_text(&result.text));
@@ -1708,6 +1753,18 @@ fn print_result(manager: &TaskManager, id: Option<&str>) -> Result<()> {
         );
     }
     Ok(())
+}
+
+#[cfg(windows)]
+fn print_worker_report(status: &TaskStatus) {
+    println!(
+        "{}",
+        serde_json::json!({
+            "task_id": status.id.as_str(),
+            "state": crate::interaction::state_name(status.state),
+            "plan": status.worker,
+        })
+    );
 }
 
 fn request_error(error: RequestError) -> Error {

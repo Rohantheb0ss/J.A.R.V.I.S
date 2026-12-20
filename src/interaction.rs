@@ -579,7 +579,7 @@ fn arguments<T: serde::de::DeserializeOwned>(raw: &str) -> Result<T, Fault> {
     ))
 }
 
-fn state_name(state: TaskState) -> &'static str {
+pub(crate) fn state_name(state: TaskState) -> &'static str {
     match state {
         TaskState::Queued => "queued",
         TaskState::Running => "running",
@@ -593,6 +593,10 @@ fn state_name(state: TaskState) -> &'static str {
 
 fn status_data(status: &TaskStatus) -> Value {
     let mut output = json!({"task_id":status.id.as_str(),"state":state_name(status.state),"provider":status.provider.key()});
+    if let Some(plan) = &status.worker {
+        output["provider"] = json!("local");
+        output["worker_plan"] = json!(plan);
+    }
     if let Some(model) = &status.model {
         output["model"] = json!(model);
         output["reasoning_effort"] = json!(status.effort.as_deref().unwrap_or("model default"));

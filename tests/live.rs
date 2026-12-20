@@ -96,6 +96,111 @@ fn assistant_shortcuts_start_without_gemini_or_codex() {
     assert!(!stderr.contains("executable unavailable") && !stderr.contains("GEMINI_API_KEY"));
 }
 
+#[cfg(windows)]
+#[test]
+fn assistant_worker_demo_reports_three_verified_steps() {
+    let report = assistant_worker_report("/worker-demo", &[]);
+    let steps = report["plan"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 3);
+    for (index, (step, result)) in steps.iter().zip([8256.0, 8300.0, 83.0]).enumerate() {
+        assert_eq!(step["id"], index + 1);
+        assert_eq!(step["state"], "completed");
+        assert_eq!(step["result"], result);
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn assistant_worker_system_demo_reports_typed_native_observations() {
+    let report = assistant_worker_report("/worker-system-demo", &["--allow-system-details"]);
+    let steps = report["plan"]["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), 4);
+    for (step, tool) in steps.iter().zip([
+        "get_memory_usage",
+        "get_cpu_usage",
+        "get_storage_usage",
+        "calculate",
+    ]) {
+        assert_eq!(step["tool"], tool);
+        assert_eq!(step["state"], "completed");
+        assert!(step["observed_unix_ms"].as_u64().is_some());
+    }
+    assert!(steps[0]["result"]["total_physical_bytes"].is_u64());
+    assert!(steps[1]["result"]["sample_ms"].is_u64());
+    assert!(steps[2]["result"]["drives"].is_array());
+    assert_eq!(
+        steps[3]["result"].as_f64(),
+        steps[0]["result"]["used_percent"]
+            .as_f64()
+            .map(|value| value / 100.0)
+    );
+}
+
+#[cfg(windows)]
+fn assistant_worker_report(shortcut: &str, options: &[&str]) -> serde_json::Value {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::Stdio,
+        sync::mpsc,
+        time::{Duration, Instant},
+    };
+    let (_preferences_dir, config) = preferences_fixture();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_jarvis"))
+        .arg("--config")
+        .arg(config)
+        .args(["assistant", "--private"])
+        .args(options)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .unwrap();
+    let stdout = child.stdout.take().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let (sender, receiver) = mpsc::channel();
+    let reader = std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if sender.send(line).is_err() {
+                break;
+            }
+        }
+    });
+    writeln!(stdin, "{shortcut}").unwrap();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut completed = None;
+    while Instant::now() < deadline {
+        if writeln!(stdin, "/result").is_err() {
+            break;
+        }
+        let batch_deadline = Instant::now() + Duration::from_millis(50);
+        while let Ok(line) =
+            receiver.recv_timeout(batch_deadline.saturating_duration_since(Instant::now()))
+        {
+            if let Ok(report) = serde_json::from_str::<serde_json::Value>(line.trim())
+                && report["state"] == "completed"
+            {
+                completed = Some(report);
+                break;
+            }
+        }
+        if completed.is_some() {
+            break;
+        }
+    }
+    if completed.is_some() {
+        let _ = writeln!(stdin, "/exit");
+    } else {
+        let _ = child.kill();
+    }
+    drop(stdin);
+    let status = child.wait().unwrap();
+    reader.join().unwrap();
+    let report = completed.expect("worker demo did not publish a completed report");
+    assert!(status.success());
+    assert!(report["task_id"].as_str().unwrap().starts_with("task-"));
+    report
+}
+
 /// Opt-in. Makes one real request against the user's signed-in Codex account.
 #[test]
 #[ignore = "requires a working Codex ChatGPT login and uses plan allowance"]

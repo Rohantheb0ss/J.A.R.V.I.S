@@ -10,8 +10,11 @@ use std::{
     path::{Path, PathBuf},
 };
 use windows_sys::Win32::Storage::FileSystem::{
-    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT,
+    FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, FILE_SHARE_READ, FILE_SHARE_WRITE,
 };
+
+#[cfg(test)]
+pub(in crate::agent) mod crash;
 
 const VERSION: u32 = 1;
 const LIMIT: usize = 64 * 1024;
@@ -20,6 +23,7 @@ const CORRUPT: &str = "The worker checkpoint is corrupted or unreadable.";
 const UNSUPPORTED: &str = "The worker checkpoint format is unsupported.";
 const IO: &str = "The worker checkpoint store could not be accessed.";
 const LOCKED: &str = "Another J.A.R.V.I.S. task or console is using the worker checkpoint.";
+const PENDING: &str = "checkpoint.pending";
 
 type Result<T> = std::result::Result<T, &'static str>;
 
@@ -145,13 +149,53 @@ impl Record {
                     && issue.len() <= 64
                     && issue.bytes().all(|b| b.is_ascii_lowercase() || b == b'_')
             })
-            && self.completed.iter().zip(plan.steps).all(|(entry, step)| {
-                entry.observed_unix_ms != 0 && entry.result.valid_for(step.action)
-            })
+            && self.valid_prefix(&plan)
+    }
+
+    fn valid_prefix(&self, plan: &Plan) -> bool {
+        let mut previous_time = 0;
+        let mut numbers = [None; super::MAX_STEPS];
+        for (index, (entry, step)) in self.completed.iter().zip(&plan.steps).enumerate() {
+            if entry.observed_unix_ms == 0
+                || entry.observed_unix_ms < previous_time
+                || entry.observed_unix_ms > self.updated_unix_ms
+                || !entry.result.valid_for(step.action)
+            {
+                return false;
+            }
+            let number = entry.result.number();
+            if let super::Action::Calculate {
+                operation,
+                left,
+                right,
+            } = step.action
+            {
+                let Ok(expected) = operation.evaluate(left.resolve(&numbers), right) else {
+                    return false;
+                };
+                // JSON floating point parsing can round a fraction to an adjacent value.
+                if !number.is_some_and(|value| {
+                    (value - expected).abs() <= expected.abs() * (4.0 * f64::EPSILON)
+                }) {
+                    return false;
+                }
+            }
+            numbers[index] = number;
+            previous_time = entry.observed_unix_ms;
+        }
+        true
     }
 
     fn can_resume(&self) -> bool {
         self.phase == Phase::Ready
+    }
+
+    fn check_resumable(&self) -> Result<()> {
+        match self.phase {
+            Phase::Ready => Ok(()),
+            Phase::Running => Err("A worker step was interrupted. This checkpoint cannot resume."),
+            _ => Err("The worker checkpoint is terminal. Use /worker-checkpoint status."),
+        }
     }
 
     fn status(&self) -> Value {
@@ -215,6 +259,7 @@ impl Store {
             .write(true)
             .create(true)
             .truncate(false)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
             .custom_flags(FILE_FLAG_OPEN_REPARSE_POINT)
             .open(root.join("session.lock"))
             .map_err(|_| IO)?;
@@ -255,13 +300,15 @@ impl Store {
         if clear.len() > LIMIT {
             return Err(CORRUPT);
         }
-        let value: Value = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
-        match value["version"].as_u64() {
-            Some(version) if version == u64::from(VERSION) => (),
-            Some(_) => return Err(UNSUPPORTED),
-            None => return Err(CORRUPT),
+        #[derive(Deserialize)]
+        struct Header {
+            version: u64,
         }
-        let record: Record = serde_json::from_value(value).map_err(|_| CORRUPT)?;
+        let header: Header = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
+        if header.version != u64::from(VERSION) {
+            return Err(UNSUPPORTED);
+        }
+        let record: Record = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
         record.valid().then_some(Some(record)).ok_or(CORRUPT)
     }
 
@@ -282,11 +329,26 @@ impl Store {
         if protected.len() > LIMIT {
             return Err(IO);
         }
-        let mut temp =
-            tempfile::NamedTempFile::new_in(self.path.parent().ok_or(IO)?).map_err(|_| IO)?;
+        let root = self.path.parent().ok_or(IO)?;
+        let mut stage = tempfile::Builder::new();
+        stage.prefix(PENDING).rand_bytes(0);
+        let mut temp = match stage.tempfile_in(root) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+                remove_pending(&root.join(PENDING))?;
+                stage.tempfile_in(root)
+            }
+            result => result,
+        }
+        .map_err(|_| IO)?;
+        #[cfg(test)]
+        crash::boundary("preparing");
         temp.write_all(protected).map_err(|_| IO)?;
         temp.as_file().sync_all().map_err(|_| IO)?;
+        #[cfg(test)]
+        crash::boundary("replace");
         temp.persist(&self.path).map_err(|_| IO)?;
+        #[cfg(test)]
+        crash::boundary("replaced");
         Ok(())
     }
 
@@ -302,7 +364,21 @@ impl Store {
                 );
             }
         }
-        fs::remove_file(&self.path).map_err(|_| IO)
+        remove_pending(&self.path.with_file_name(PENDING))?;
+        #[cfg(test)]
+        crash::boundary("before_discard");
+        fs::remove_file(&self.path).map_err(|_| IO)?;
+        #[cfg(test)]
+        crash::boundary("discarded");
+        Ok(())
+    }
+}
+
+fn remove_pending(path: &Path) -> Result<()> {
+    match fs::remove_file(path) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+        Err(_) => Err(IO),
     }
 }
 
@@ -329,10 +405,9 @@ impl Session {
             }
             Entry::Resume { id } => {
                 let record = saved
-                    .filter(|record| {
-                        record.id == *id && record.kind == request.kind && record.can_resume()
-                    })
-                    .ok_or("The worker checkpoint changed or cannot be resumed.")?;
+                    .filter(|record| record.id == *id && record.kind == request.kind)
+                    .ok_or("The worker checkpoint no longer matches the requested plan.")?;
+                record.check_resumable()?;
                 (record, false)
             }
         };
@@ -365,7 +440,7 @@ impl Session {
         last: bool,
     ) -> Result<()> {
         let mut stopped = None;
-        let phase = match state {
+        let mut phase = match state {
             StepState::Completed {
                 result,
                 observed_unix_ms,
@@ -374,13 +449,7 @@ impl Session {
                     result: result.clone(),
                     observed_unix_ms: *observed_unix_ms,
                 });
-                if cancelled {
-                    Phase::Cancelled
-                } else if last {
-                    Phase::Completed
-                } else {
-                    Phase::Ready
-                }
+                if last { Phase::Completed } else { Phase::Ready }
             }
             StepState::Failed { issue } => {
                 stopped = Some(*issue);
@@ -399,6 +468,10 @@ impl Session {
                 unreachable!("only terminal step results are saved")
             }
         };
+        if cancelled && phase != Phase::Uncertain {
+            phase = Phase::Cancelled;
+            stopped = None;
+        }
         self.record.stopped_step = (!matches!(state, StepState::Completed { .. }))
             .then_some(self.record.completed.len() + 1);
         self.record.phase = phase;
@@ -411,7 +484,7 @@ impl Session {
     }
 
     fn save(&mut self) -> Result<()> {
-        self.record.updated_unix_ms = now_ms();
+        self.record.updated_unix_ms = self.record.updated_unix_ms.max(now_ms());
         self.store.save(&self.record)
     }
 }
@@ -460,8 +533,9 @@ pub(crate) fn command(input: &str) -> Result<Command> {
             let record = Store::open(&root, false)?
                 .ok_or("No worker checkpoint is saved.")?
                 .load()?
-                .filter(|record| record.id == *id && record.can_resume())
-                .ok_or("The worker checkpoint does not match or cannot be resumed.")?;
+                .filter(|record| record.id == *id)
+                .ok_or("The worker checkpoint ID does not match.")?;
+            record.check_resumable()?;
             (record.kind, Entry::Resume { id: record.id })
         }
         ["discard", confirmation] => {
@@ -493,7 +567,7 @@ mod tests {
     };
     use std::time::Duration;
 
-    fn start(root: &Path, kind: Kind, pause_after_first: bool) -> Request {
+    pub(super) fn start(root: &Path, kind: Kind, pause_after_first: bool) -> Request {
         Request {
             root: root.into(),
             kind,
@@ -501,7 +575,7 @@ mod tests {
         }
     }
 
-    fn resume(root: &Path, record: &Record) -> Request {
+    pub(super) fn resume(root: &Path, record: &Record) -> Request {
         Request {
             root: root.into(),
             kind: record.kind,
@@ -511,7 +585,7 @@ mod tests {
         }
     }
 
-    fn load(root: &Path) -> Record {
+    pub(super) fn load(root: &Path) -> Record {
         Store::open(root, false)
             .unwrap()
             .unwrap()
@@ -520,8 +594,17 @@ mod tests {
             .unwrap()
     }
 
-    async fn execute(plan: Plan, access: WindowsAccess) -> (TaskStatus, Vec<usize>) {
+    pub(super) async fn execute(plan: Plan, access: WindowsAccess) -> (TaskStatus, Vec<usize>) {
+        execute_with_cancel(plan, access, None).await
+    }
+
+    pub(super) async fn execute_with_cancel(
+        plan: Plan,
+        access: WindowsAccess,
+        cancel: Option<(&'static str, usize)>,
+    ) -> (TaskStatus, Vec<usize>) {
         let (manager, worker) = TaskManager::new();
+        let manager = std::sync::Arc::new(manager);
         assert!(!manager.has_active());
         let mut events = manager.subscribe();
         let id = manager
@@ -532,6 +615,9 @@ mod tests {
                 ..Default::default()
             })
             .unwrap();
+        if let Some((boundary, hit)) = cancel {
+            crash::cancel_at(boundary, hit, manager.clone());
+        }
         let mut starts = Vec::new();
         let owner = async {
             loop {
@@ -592,6 +678,30 @@ mod tests {
     }
 
     #[test]
+    fn checkpoint_failed_replacement_preserves_last_commit() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), true).unwrap().unwrap();
+        let mut record = Record::new(Kind::Arithmetic).unwrap();
+        store.save(&record).unwrap();
+        let before = fs::read(&store.path).unwrap();
+        let pin = OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ | FILE_SHARE_WRITE)
+            .open(&store.path)
+            .unwrap();
+        record.phase = Phase::Running;
+        assert_eq!(store.save(&record), Err(IO));
+        assert_eq!(fs::read(&store.path).unwrap(), before);
+        assert!(!dir.path().join(PENDING).exists());
+        drop(pin);
+        fs::write(dir.path().join(PENDING), b"abandoned staging bytes").unwrap();
+        assert_eq!(store.load().unwrap().unwrap().phase, Phase::Ready);
+        store.save(&record).unwrap();
+        assert_eq!(store.load().unwrap().unwrap().phase, Phase::Running);
+        assert!(!dir.path().join(PENDING).exists());
+    }
+
+    #[test]
     fn checkpoint_rejects_corruption_unsupported_versions_and_oversize() {
         let dir = tempfile::tempdir().unwrap();
         let store = Store::open(dir.path(), true).unwrap().unwrap();
@@ -605,6 +715,79 @@ mod tests {
         assert_eq!(store.load().err(), Some(UNSUPPORTED));
         store.discard("damaged").unwrap();
         assert!(store.load().unwrap().is_none());
+    }
+
+    #[test]
+    fn checkpoint_rejects_inconsistent_records_before_resume() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), true).unwrap().unwrap();
+        let mut record = Record::new(Kind::Arithmetic).unwrap();
+        let timestamp = record.updated_unix_ms;
+        record.completed = vec![
+            Observation {
+                result: Evidence::Number(8256.0),
+                observed_unix_ms: timestamp - 1,
+            },
+            Observation {
+                result: Evidence::Number(8300.0),
+                observed_unix_ms: timestamp,
+            },
+        ];
+        store.save(&record).unwrap();
+        let valid = serde_json::to_value(record).unwrap();
+        let mut invalid = vec![];
+        for (field, value) in [
+            ("kind", json!("unknown_tool")),
+            ("kind", json!("system")),
+            ("phase", json!("completed")),
+            ("stopped_step", json!(4)),
+            ("tool", json!("unexpected_tool")),
+        ] {
+            let mut candidate = valid.clone();
+            candidate[field] = value;
+            invalid.push((field, candidate.to_string()));
+        }
+        let mut candidate = valid.clone();
+        candidate["completed"][0]["observed_unix_ms"] = json!(timestamp + 1);
+        invalid.push(("future observation", candidate.to_string()));
+        let mut candidate = valid.clone();
+        candidate["completed"][0]["observed_unix_ms"] = json!(timestamp);
+        candidate["completed"][1]["observed_unix_ms"] = json!(timestamp - 1);
+        invalid.push(("reversed observations", candidate.to_string()));
+        let mut candidate = valid.clone();
+        candidate["completed"][0]["result"] = json!(8300.0);
+        candidate["completed"][1]["result"] = json!(8256.0);
+        invalid.push(("reordered arithmetic results", candidate.to_string()));
+        invalid.push((
+            "duplicate phase",
+            format!("{{\"phase\":\"running\",{}", &valid.to_string()[1..]),
+        ));
+        invalid.push(("truncated JSON", "{\"version\":1,".into()));
+        for (label, contents) in invalid {
+            let protected = protect_local(&mut contents.into_bytes(), true, Some(PURPOSE)).unwrap();
+            store.replace(&protected).unwrap();
+            assert_eq!(store.load().err(), Some(CORRUPT), "{label}");
+        }
+    }
+
+    #[test]
+    fn checkpoint_fixture_commit_latency() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path(), true).unwrap().unwrap();
+        let record = Record::new(Kind::Arithmetic).unwrap();
+        store.save(&record).unwrap();
+        let mut samples = [0; 40];
+        for sample in &mut samples {
+            let start = std::time::Instant::now();
+            store.save(&record).unwrap();
+            *sample = start.elapsed().as_micros();
+        }
+        samples.sort_unstable();
+        assert_eq!(store.load().unwrap().unwrap().id, record.id);
+        eprintln!(
+            "40 fixture commits: median {} us, p95 {} us",
+            samples[20], samples[37]
+        );
     }
 
     #[test]

@@ -1,10 +1,36 @@
 # Verification status
 
+## Phase 13D crash recovery and reliability
+
+The final Windows run passed formatting, all-target Clippy with warnings denied, and the locked offline `x86_64-pc-windows-msvc` build. The focused run passed **29 tests, 0 failed and 0 ignored**. The full routine suite passed **445 tests, 0 failed and 35 ignored** (440 unit tests passed with 27 ignored, and five integration tests passed with eight ignored).
+
+The Windows test binary launches an owned copy of itself against a disposable checkpoint root. A pipe handshake identifies the selected boundary and the parent terminates that child. Another worker reopens the real DPAPI store and attempts explicit resume through the existing queue. Simulated malformed data, sharing failures and cancellation are separate fixture tests.
+
+```powershell
+cargo test --offline --locked --target-dir target/release-audit --bin jarvis -- agent::worker::checkpoint:: --test-threads=1 --nocapture
+```
+
+| Termination point | Recovered checkpoint |
+| --- | --- |
+| Before admission | No checkpoint |
+| After admission, before the running marker | Ready. All steps are pending |
+| After the running marker, inside a calculation, or after its return before a save | Interrupted. Any earlier committed evidence is retained |
+| During staging, or immediately before replacement | Prior commit. Staging data is ignored |
+| Immediately after replacement or after the first verified step is committed | Ready. Only the remaining steps can run |
+| After the final verified commit | Completed. Resume is refused |
+| Before or after the discard deletion | The original checkpoint or an empty slot |
+
+A second process cannot open or resume the slot while the first owns it. The tests exercise lock release on normal exit and forced termination. A system resume following forced termination still requires the current launch-time storage capability. The built-in plans carry no runtime grants. The separate worker and broker tests cover revoked and expired permissions.
+
+The harness tests execution at the boundaries of the actual Windows rename and delete operations. It cannot pause inside those system calls or simulate power loss. Phase 13C owner acceptance already covered interactive save, relaunch, resume and discard.
+
+The same 40-write temporary-store fixture measured a median of **8.5 ms** and a p95 of **20.7 ms** per commit on the Phase 13C path. The final Phase 13D focused run measured **26.7 ms** median and **49.5 ms** p95. A second run of the final fixture by itself measured **38.9 ms** median and **47.2 ms** p95. These single-host samples include DPAPI and file flush latency. The ordinary worker performs no checkpoint I/O.
+
 ## Phase 13C worker checkpoint recovery
 
 Windows formatting, all-target Clippy with warnings denied, and the locked offline build passed. The focused worker, permission and cancellation run passed **18 tests**. Both existing assistant worker demos passed. The full routine suite reported **436 passed, 0 failed and 35 ignored** (431 unit tests passed with 27 ignored, and five integration tests passed with eight ignored). The compiled assistant advertised the checkpoint command and rejected checkpoint requests in a redirected private session.
 
-The recovery regression used a temporary store and reconstructed the worker from disk. It confirmed step 1 ran once, resumed dispatch was limited to steps 2 and 3, the restored observation retained its timestamp, and the final result was **83**. The interactive two-launch walkthrough below remains available for owner acceptance.
+The recovery regression used a temporary store and reconstructed the worker from disk. It confirmed step 1 ran once, resumed dispatch was limited to steps 2 and 3, the restored observation retained its timestamp, and the final result was **83**. The owner also completed the interactive two-launch walkthrough and explicitly discarded the checkpoint.
 
 From the repository root in an interactive Windows console, launch `& .\target\release-audit\debug\jarvis.exe assistant`. This demo needs no provider sign-in. `/worker-checkpoint list` and `/worker-checkpoint status` show the same single slot. Start with an empty slot.
 

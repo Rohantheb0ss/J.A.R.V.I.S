@@ -29,6 +29,15 @@ pub(super) enum Operand {
     Verified(usize),
 }
 
+impl Operand {
+    fn resolve(self, verified: &[Option<f64>]) -> f64 {
+        match self {
+            Self::Literal(value) => value,
+            Self::Verified(id) => verified[id - 1].expect("verified numeric source"),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
 pub(super) enum Action {
     Calculate {
@@ -79,10 +88,7 @@ impl Action {
                 left,
                 right,
             } => {
-                let value = match left {
-                    Operand::Literal(value) => value,
-                    Operand::Verified(id) => verified[id - 1].expect("verified numeric source"),
-                };
+                let value = left.resolve(verified);
                 json!({ "operation": operation, "left": value, "right": right })
             }
             Self::Storage { drive_letter } => json!({ "drive_letter": drive_letter }),
@@ -271,11 +277,13 @@ pub(super) async fn run(
             if let Err(error) = registry.check_permission(step.action.tool()) {
                 return Outcome::Failed(TaskError::new(
                     TaskErrorKind::ApprovalDenied,
-                    error.to_string(),
+                    format!("Worker recovery blocked. {error}"),
                 ));
             }
         }
     }
+    #[cfg(test)]
+    checkpoint::crash::boundary("admitted");
     let outcome = drive(
         plan,
         reporter,
@@ -368,13 +376,23 @@ async fn drive(
             }
             return Outcome::Cancelled;
         }
-        if let Some(saved) = &mut checkpoint
-            && let Err(message) = saved.before_step()
-        {
-            return checkpoint_failed(message);
+        if let Some(saved) = &mut checkpoint {
+            if let Err(message) = saved.before_step() {
+                return checkpoint_failed(message);
+            }
+            #[cfg(test)]
+            checkpoint::crash::boundary("dispatch_committed");
+            if *cancel.borrow() {
+                return match saved.cancel() {
+                    Ok(()) => Outcome::Cancelled,
+                    Err(message) => checkpoint_failed(message),
+                };
+            }
         }
         reporter.worker_step(index, StepState::Running, false);
         let response = execute(step.action.tool(), step.action.arguments(&verified)).await;
+        #[cfg(test)]
+        checkpoint::crash::boundary("tool_returned");
         let state = step_result(step.action, response);
         if let StepState::Completed { result, .. } = &state {
             verified[index] = result.number();
@@ -400,15 +418,23 @@ async fn drive(
             }
         };
         let cancelled = *cancel.borrow();
-        let saved_result = checkpoint.as_mut().map_or(Ok(()), |saved| {
-            saved.after_step(&state, cancelled, index + 1 == plan.steps.len())
+        let completed = matches!(state, StepState::Completed { .. });
+        let uncertain = matches!(state, StepState::Uncertain { .. });
+        let saved_result = checkpoint.as_mut().map_or(Ok(cancelled), |saved| {
+            saved.after_step(&state, cancelled, index + 1 == plan.steps.len())?;
+            #[cfg(test)]
+            checkpoint::crash::boundary("evidence_committed");
+            if !cancelled && completed && *cancel.borrow() {
+                saved.cancel()?;
+                return Ok(true);
+            }
+            Ok(cancelled && !uncertain)
         });
         reporter.worker_step(index, state, false);
-        if let Err(message) = saved_result {
-            return checkpoint_failed(message);
-        }
-        if cancelled {
-            return Outcome::Cancelled;
+        match saved_result {
+            Ok(true) => return Outcome::Cancelled,
+            Ok(false) => (),
+            Err(message) => return checkpoint_failed(message),
         }
         if let Some(outcome) = outcome {
             return outcome;
@@ -423,6 +449,8 @@ async fn drive(
             return Outcome::Completed;
         }
     }
+    #[cfg(test)]
+    checkpoint::crash::boundary("completed");
     let mut summary = format!("Verified {} worker steps.", plan.steps.len());
     if let Some(number) = verified[plan.steps.len() - 1] {
         use std::fmt::Write as _;

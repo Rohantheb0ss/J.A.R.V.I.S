@@ -1923,6 +1923,24 @@ pub(super) enum Operation {
     Divide,
 }
 
+impl Operation {
+    pub(super) fn evaluate(self, left: f64, right: f64) -> ToolResult<f64> {
+        let value = match self {
+            Self::Add => left + right,
+            Self::Subtract => left - right,
+            Self::Multiply => left * right,
+            Self::Divide if right == 0.0 => return Err(ToolError::Invalid("Division by zero.")),
+            Self::Divide => left / right,
+        };
+        if !value.is_finite() {
+            return Err(ToolError::Invalid(
+                "The arithmetic result is outside the finite numeric range.",
+            ));
+        }
+        Ok(value)
+    }
+}
+
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Arithmetic {
@@ -1932,20 +1950,9 @@ struct Arithmetic {
 }
 
 fn calculate(args: Arithmetic) -> ToolResult<Value> {
-    let value = match args.operation {
-        Operation::Add => args.left + args.right,
-        Operation::Subtract => args.left - args.right,
-        Operation::Multiply => args.left * args.right,
-        Operation::Divide if args.right == 0.0 => {
-            return Err(ToolError::Invalid("Division by zero."));
-        }
-        Operation::Divide => args.left / args.right,
-    };
-    if !value.is_finite() {
-        return Err(ToolError::Invalid(
-            "The arithmetic result is outside the finite numeric range.",
-        ));
-    }
+    #[cfg(test)]
+    super::worker::checkpoint::crash::boundary("in_calculation");
+    let value = args.operation.evaluate(args.left, args.right)?;
     Ok(json!({"result":value}))
 }
 

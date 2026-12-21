@@ -1191,7 +1191,7 @@ impl Registry {
         }
     }
 
-    fn check_permission(&self, tool: Tool) -> ToolResult<()> {
+    pub(super) fn check_permission(&self, tool: Tool) -> ToolResult<()> {
         if self.permitted(tool) {
             Ok(())
         } else if tool.permission() == Permission::SystemDetails {

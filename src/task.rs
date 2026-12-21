@@ -960,7 +960,12 @@ pub(crate) struct Reporter {
 
 impl Reporter {
     #[cfg(windows)]
-    pub(crate) fn worker_step(&self, index: usize, outcome: crate::agent::worker::StepState) {
+    pub(crate) fn worker_step(
+        &self,
+        index: usize,
+        outcome: crate::agent::worker::StepState,
+        historical: bool,
+    ) {
         use crate::agent::worker::StepState;
         let mut progress = None;
         self.shared.update(&self.id, |record| {
@@ -969,6 +974,7 @@ impl Reporter {
                 progress = Some(Progress::WorkerStep(index + 1, plan.steps.len()));
             }
             plan.steps[index].outcome = outcome;
+            plan.steps[index].historical = historical;
         });
         if let Some(progress) = progress {
             self.progress(progress);

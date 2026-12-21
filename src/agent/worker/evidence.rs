@@ -2,7 +2,7 @@ use super::Action;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-#[derive(Clone, Debug, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(untagged)]
 pub(crate) enum Evidence {
     Number(f64),
@@ -13,31 +13,31 @@ pub(crate) enum Evidence {
 
 impl Evidence {
     pub(super) fn from_receipt(action: Action, receipt: Value) -> Option<Self> {
-        match action {
-            Action::Calculate { .. } => receipt["result"]
-                .as_f64()
-                .filter(|value| value.is_finite())
-                .map(Self::Number),
-            Action::Memory => {
-                let memory: Memory = serde_json::from_value(receipt).ok()?;
-                (memory.total_physical_bytes > 0
+        let evidence = match action {
+            Action::Calculate { .. } => Self::Number(receipt["result"].as_f64()?),
+            Action::Memory => Self::Memory(serde_json::from_value(receipt).ok()?),
+            Action::Cpu => Self::Cpu(serde_json::from_value(receipt).ok()?),
+            Action::Storage { .. } => Self::Storage(serde_json::from_value(receipt).ok()?),
+        };
+        evidence.valid_for(action).then_some(evidence)
+    }
+
+    pub(super) fn valid_for(&self, action: Action) -> bool {
+        match (self, action) {
+            (Self::Number(value), Action::Calculate { .. }) => value.is_finite(),
+            (Self::Memory(memory), Action::Memory) => {
+                memory.total_physical_bytes > 0
                     && memory
                         .used_physical_bytes
                         .checked_add(memory.available_physical_bytes)
                         == Some(memory.total_physical_bytes)
-                    && percentage(memory.used_percent))
-                .then_some(Self::Memory(memory))
+                    && percentage(memory.used_percent)
             }
-            Action::Cpu => {
-                let cpu: Cpu = serde_json::from_value(receipt).ok()?;
-                (cpu.sample_ms > 0 && percentage(cpu.cpu_percent)).then_some(Self::Cpu(cpu))
+            (Self::Cpu(cpu), Action::Cpu) => cpu.sample_ms > 0 && percentage(cpu.cpu_percent),
+            (Self::Storage(storage), Action::Storage { drive_letter }) => {
+                storage.valid(drive_letter)
             }
-            Action::Storage { drive_letter } => {
-                let storage: Storage = serde_json::from_value(receipt).ok()?;
-                storage
-                    .valid(drive_letter)
-                    .then_some(Self::Storage(storage))
-            }
+            _ => false,
         }
     }
 

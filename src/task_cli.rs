@@ -641,7 +641,7 @@ pub(crate) async fn interactive(
                         "/help" => {
                             println!("/task <instruction>   /permanent-task <instruction>   /codex <instruction>   /status [ID]   /result [ID]   /cancel [ID]   /approve CODE   /deny CODE   /access   /permissions [json]   /revoke ID   /revoke-all   /notifications   /memory   /paste   /exit");
                             #[cfg(windows)]
-                            println!("/worker-demo   /worker-system-demo   /goal-run ID   /automation-inbox   /stop-all   /workspace-access");
+                            println!("/worker-demo   /worker-system-demo   /worker-checkpoint   /goal-run ID   /automation-inbox   /stop-all   /workspace-access");
                         }
                         #[cfg(windows)]
                         "/goal-run" | "/automation-inbox" | "/stop-all" if console.is_local() => {
@@ -765,6 +765,33 @@ pub(crate) async fn interactive(
                             }
                         }
                         "/cancel" => cancel(manager, id),
+                        #[cfg(windows)]
+                        "/worker-checkpoint" if options.private || !console.is_local() => {
+                            eprintln!("Worker checkpoints require a local console outside private mode.");
+                        }
+                        #[cfg(windows)]
+                        "/worker-checkpoint" => {
+                            use crate::agent::worker::checkpoint::{Command, command};
+                            match command(arg) {
+                                Ok(Command::Show(summary)) => println!("{summary}"),
+                                Ok(Command::Submit(plan)) => {
+                                    let windows_access = if options.inspection.access().detailed() {
+                                        crate::agent::WindowsAccess::Detailed
+                                    } else {
+                                        crate::agent::WindowsAccess::Basic
+                                    };
+                                    if let Err(error) = submit(manager, SubmitTask {
+                                        instruction: plan.objective().into(),
+                                        context: TaskContext::Worker(plan),
+                                        windows_access,
+                                        ..Default::default()
+                                    }) {
+                                        eprintln!("{error}");
+                                    }
+                                }
+                                Err(error) => eprintln!("{error}"),
+                            }
+                        }
                         #[cfg(windows)]
                         "/worker-demo" | "/worker-system-demo" if arg.is_empty() => {
                             let (plan, windows_access) = if command == "/worker-system-demo" {
@@ -1763,6 +1790,7 @@ fn print_worker_report(status: &TaskStatus) {
             "task_id": status.id.as_str(),
             "state": crate::interaction::state_name(status.state),
             "plan": status.worker,
+            "error": status.error.as_ref().map(|error| safe_text(&error.message)),
         })
     );
 }

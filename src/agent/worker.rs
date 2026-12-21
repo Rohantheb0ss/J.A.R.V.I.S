@@ -1,4 +1,5 @@
 //! Bounded sequential plans submitted through the ordinary task manager.
+pub(crate) mod checkpoint;
 mod evidence;
 
 use super::{
@@ -94,6 +95,7 @@ impl Action {
 pub(crate) struct Plan {
     objective: &'static str,
     steps: Vec<Step>,
+    checkpoint: Option<checkpoint::Request>,
 }
 
 impl Plan {
@@ -112,7 +114,11 @@ impl Plan {
         {
             return None;
         }
-        Some(Self { objective, steps })
+        Some(Self {
+            objective,
+            steps,
+            checkpoint: None,
+        })
     }
 
     pub(crate) fn objective(&self) -> &'static str {
@@ -130,6 +136,7 @@ impl Plan {
                     id: index + 1,
                     description: step.description,
                     tool: step.action.tool().name(),
+                    historical: false,
                     outcome: StepState::Pending,
                 })
                 .collect(),
@@ -148,6 +155,7 @@ pub(crate) struct StepReport {
     id: usize,
     description: &'static str,
     tool: &'static str,
+    pub(crate) historical: bool,
     #[serde(flatten)]
     pub(crate) outcome: StepState,
 }
@@ -245,14 +253,43 @@ pub(super) async fn run(
     let registry = Registry::new(Default::default(), windows_access)
         .for_task(cancel.clone())
         .with_reporter(reporter);
-    let outcome = drive(plan, reporter, &cancel, async |tool: Tool, args: Value| {
-        tokio::time::timeout(
-            tool.budget(tool_secs),
-            registry.execute(tool, args.to_string()),
-        )
-        .await
-        .unwrap_or(Err(ToolError::Timeout))
-    })
+    let mut session = match plan
+        .checkpoint
+        .as_ref()
+        .map(checkpoint::Session::open)
+        .transpose()
+    {
+        Ok(session) => session,
+        Err(message) => return checkpoint_failed(message),
+    };
+    if plan
+        .checkpoint
+        .as_ref()
+        .is_some_and(checkpoint::Request::is_resume)
+    {
+        for step in &plan.steps {
+            if let Err(error) = registry.check_permission(step.action.tool()) {
+                return Outcome::Failed(TaskError::new(
+                    TaskErrorKind::ApprovalDenied,
+                    error.to_string(),
+                ));
+            }
+        }
+    }
+    let outcome = drive(
+        plan,
+        reporter,
+        &cancel,
+        session.as_mut(),
+        async |tool: Tool, args: Value| {
+            tokio::time::timeout(
+                tool.budget(tool_secs),
+                registry.execute(tool, args.to_string()),
+            )
+            .await
+            .unwrap_or(Err(ToolError::Timeout))
+        },
+    )
     .await;
     registry.wait_for_idle().await;
     outcome
@@ -263,10 +300,7 @@ fn step_result(action: Action, response: ToolResult<Value>) -> StepState {
         Ok(receipt) => match Evidence::from_receipt(action, receipt) {
             Some(result) => StepState::Completed {
                 result,
-                observed_unix_ms: SystemTime::now()
-                    .duration_since(UNIX_EPOCH)
-                    .unwrap_or_default()
-                    .as_millis() as u64,
+                observed_unix_ms: now_ms(),
             },
             None => StepState::Uncertain {
                 issue: "missing_verified_result",
@@ -290,19 +324,56 @@ fn step_result(action: Action, response: ToolResult<Value>) -> StepState {
     }
 }
 
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn checkpoint_failed(message: &'static str) -> Outcome {
+    Outcome::Failed(TaskError::new(TaskErrorKind::ProviderFailure, message))
+}
+
 async fn drive(
     plan: &Plan,
     reporter: &Reporter,
     cancel: &watch::Receiver<bool>,
+    mut checkpoint: Option<&mut checkpoint::Session>,
     mut execute: impl AsyncFnMut(Tool, Value) -> ToolResult<Value>,
 ) -> Outcome {
     let mut verified = [None; MAX_STEPS];
-    for (index, &step) in plan.steps.iter().enumerate() {
+    let mut start = 0;
+    if let Some(saved) = &checkpoint {
+        start = saved.completed().len();
+        for (index, observation) in saved.completed().iter().enumerate() {
+            verified[index] = observation.result.number();
+            reporter.worker_step(
+                index,
+                StepState::Completed {
+                    result: observation.result.clone(),
+                    observed_unix_ms: observation.observed_unix_ms,
+                },
+                true,
+            );
+        }
+    }
+    for (index, &step) in plan.steps.iter().enumerate().skip(start) {
         tokio::task::yield_now().await;
         if *cancel.borrow() {
+            if let Some(saved) = &mut checkpoint
+                && let Err(message) = saved.cancel()
+            {
+                return checkpoint_failed(message);
+            }
             return Outcome::Cancelled;
         }
-        reporter.worker_step(index, StepState::Running);
+        if let Some(saved) = &mut checkpoint
+            && let Err(message) = saved.before_step()
+        {
+            return checkpoint_failed(message);
+        }
+        reporter.worker_step(index, StepState::Running, false);
         let response = execute(step.action.tool(), step.action.arguments(&verified)).await;
         let state = step_result(step.action, response);
         if let StepState::Completed { result, .. } = &state {
@@ -328,12 +399,28 @@ async fn drive(
                 unreachable!("step_result only emits terminal states")
             }
         };
-        reporter.worker_step(index, state);
-        if *cancel.borrow() {
+        let cancelled = *cancel.borrow();
+        let saved_result = checkpoint.as_mut().map_or(Ok(()), |saved| {
+            saved.after_step(&state, cancelled, index + 1 == plan.steps.len())
+        });
+        reporter.worker_step(index, state, false);
+        if let Err(message) = saved_result {
+            return checkpoint_failed(message);
+        }
+        if cancelled {
             return Outcome::Cancelled;
         }
         if let Some(outcome) = outcome {
             return outcome;
+        }
+        if checkpoint
+            .as_deref()
+            .is_some_and(checkpoint::Session::should_pause)
+        {
+            reporter.answer(
+                "Saved the first verified step. Use /worker-checkpoint status for the recovery ID.",
+            );
+            return Outcome::Completed;
         }
     }
     let mut summary = format!("Verified {} worker steps.", plan.steps.len());
@@ -551,7 +638,7 @@ mod tests {
             let mut attempts = 0;
             let registry =
                 Registry::new(Default::default(), WindowsAccess::Basic).for_task(cancel.clone());
-            drive(plan, reporter, &cancel, async |tool: Tool, args: Value| {
+            drive(plan, reporter, &cancel, None, async |tool: Tool, args: Value| {
                 attempts += 1;
                 assert!(attempts == 1 || matches!(self, Self::SystemReadings), "attempted a retry or subsequent step");
                 match self {

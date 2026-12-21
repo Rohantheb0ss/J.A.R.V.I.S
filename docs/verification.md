@@ -1,5 +1,20 @@
 # Verification status
 
+## Phase 13C worker checkpoint recovery
+
+Windows formatting, all-target Clippy with warnings denied, and the locked offline build passed. The focused worker, permission and cancellation run passed **18 tests**. Both existing assistant worker demos passed. The full routine suite reported **436 passed, 0 failed and 35 ignored** (431 unit tests passed with 27 ignored, and five integration tests passed with eight ignored). The compiled assistant advertised the checkpoint command and rejected checkpoint requests in a redirected private session.
+
+The recovery regression used a temporary store and reconstructed the worker from disk. It confirmed step 1 ran once, resumed dispatch was limited to steps 2 and 3, the restored observation retained its timestamp, and the final result was **83**. The interactive two-launch walkthrough below remains available for owner acceptance.
+
+From the repository root in an interactive Windows console, launch `& .\target\release-audit\debug\jarvis.exe assistant`. This demo needs no provider sign-in. `/worker-checkpoint list` and `/worker-checkpoint status` show the same single slot. Start with an empty slot.
+
+1. Enter `/worker-checkpoint demo`. The task saves the verified first result, **8,256**, and pauses before the next step. The console task reports that the save finished. The checkpoint status reports the plan as resumable.
+2. Enter `/worker-checkpoint status` and copy the ID. Enter `/exit` and relaunch. Status should still show one verified step and step 2 as next.
+3. Enter `/worker-checkpoint resume ID` using the displayed ID. Check `/result` after completion. Step 1 is historical with its original timestamp. Steps 2 and 3 produce **8,300** and **83**. Status now shows a completed, non-resumable checkpoint.
+4. Review the ID before entering `/worker-checkpoint discard ID`. Use `discard damaged` only when status reports a corrupted or unsupported checkpoint.
+
+`/worker-checkpoint start arithmetic` and `start system` run the corresponding predefined plans with checkpointing. The system plan needs `--allow-system-details` for storage. A new start requires an empty slot. Regular worker demos stay in memory. If a disk write fails the task stops and the last durable record governs recovery.
+
 ## Phase 13B native inspection and typed evidence
 
 Windows formatting, all-target Clippy with warnings denied, and locked offline compilation passed. The focused worker and authorization run passed **13 tests** with none ignored, and both assistant demo integration tests passed. The serial routine suite reported **430 passed, 0 failed and 35 ignored** (425 unit tests passed with 27 ignored, and five integration tests passed with eight ignored).

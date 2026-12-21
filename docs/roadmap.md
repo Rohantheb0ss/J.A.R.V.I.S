@@ -51,8 +51,9 @@
 | 12.2. Consolidated reliability | Desktop reinspection, scoped ES compatibility, Chrome reference recovery and pairing diagnostics. | [Verification and owner acceptance](verification.md#phase-122-consolidated-reliability) |
 | 13A. Worker foundation | Explicit, bounded sequential plans on the existing task worker, with verified step results and cancellation. | Implemented and verified on Windows. [Local demonstration](verification.md#phase-13a-worker-foundation). |
 | 13B. Native tool integration and typed evidence | Memory, CPU and storage inspection through the native registry, with typed results available to later steps. | Implemented and verified on Windows. [Local demonstration](verification.md#phase-13b-native-inspection-and-typed-evidence). |
+| 13C. Persistent checkpointing and safe recovery | One opt-in, user-protected checkpoint for predefined read-only plans, with explicit resume, historical evidence and fresh authorization checks. | [Verification and local demonstration](verification.md#phase-13c-worker-checkpoint-recovery). |
 
-Phases 13C–13E remain planned. Phase 13C can add opt-in checkpoints for explicitly approved read-only plans, with fresh scope checks on resume. Model-generated planning and broader workflows need separate design and verification.
+Phases 13D and 13E remain planned. Model-generated planning and broader workflows need separate design and verification.
 
 Voice uses explicit push-to-talk and half-duplex Windows audio. Future integrations build on the shared task lifecycle and native tool registry with separate authorization and live verification.
 

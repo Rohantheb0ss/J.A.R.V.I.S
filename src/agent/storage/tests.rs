@@ -172,6 +172,7 @@ fn partial_survey_reports_budget_denial_and_hardlinks() {
         reporter: None,
         filter: None,
         deadline: Instant::now() + TIME,
+        inventory_only: false,
     };
     walk.visit(Path::new("unavailable"), 1).unwrap();
     assert_eq!(walk.stats.coverage.inaccessible_directories, 1);

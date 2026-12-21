@@ -107,6 +107,10 @@ impl Session {
         self.documents.clear();
     }
 
+    pub(crate) fn arm_workflow_checkpoint(&mut self, pause: Option<bool>) {
+        self.history.workflow_checkpoint = pause;
+    }
+
     pub(crate) fn new(config: &Config) -> Self {
         Self {
             client: None,
@@ -128,6 +132,11 @@ impl Session {
         signal: &mut watch::Receiver<u64>,
     ) -> Result<Answer> {
         let started = Instant::now();
+        let checkpoint = if direct_input {
+            self.history.workflow_checkpoint.take()
+        } else {
+            None
+        };
         validate_message(message)?;
         let turn = actions.begin_turn();
         if self.client.is_none() {
@@ -182,6 +191,9 @@ impl Session {
             workspace.productivity = Some(config);
         }
         let transition = google.as_ref().map(|g| g.transition.clone());
+        if direct_input {
+            self.history.workflow_checkpoint = checkpoint;
+        }
         let response = {
             let response = respond(
                 &mut session,
@@ -216,6 +228,9 @@ impl Session {
                 result = &mut response => result,
             }
         };
+        if direct_input {
+            self.history.workflow_checkpoint = None;
+        }
         if let Some(ui) = &self.application_ui {
             ui.wait_for_idle().await;
         }
@@ -293,6 +308,8 @@ async fn respond(
     mut turn: interaction::Turn,
     mut trace: impl FnMut(String),
 ) -> Result<Answer> {
+    use crate::agent::worker::proposal;
+
     validate_message(request.message)?;
     let scope = actions.capabilities();
     let mut tools = tool_definitions(scope);
@@ -320,6 +337,19 @@ async fn respond(
     let mut reminded = false;
     let mut correction = None;
     let foreground_ui = request.direct_input && request.application_ui.is_some();
+    let checkpoint = request
+        .direct_input
+        .then(|| history.workflow_checkpoint.take())
+        .flatten();
+    let planning = request.direct_input && !foreground_ui && !scope.browser && !scope.visual;
+    let detailed = scope.windows_access.detailed();
+    if planning {
+        tools[0]["tools"]
+            .as_array_mut()
+            .expect("task tools")
+            .push(proposal::definition(detailed, scope.runtime_files));
+        instructions.push_str("\nOn the first response, prefer propose_read_only_workflow for a direct request for supported live resource readings or an exact folder inventory. Make it the sole call. Use only this message's intent and exact path. Ask when the target is ambiguous. If a needed capability is unavailable, explain the limitation. Other task routes remain available. A workflow requires normal local authorization.");
+    }
     if foreground_ui {
         // No conversational delegation is available in this mode. Do not
         // simultaneously ask the model to delegate every multistep request.
@@ -707,6 +737,49 @@ async fn respond(
             trace(format!("[skills] {skill} loaded and returned to model"));
         }
         usage.add(&done);
+        if round == 0
+            && let Some(call) = done
+                .calls
+                .iter()
+                .find(|call| action_name(call) == Some(proposal::TOOL))
+        {
+            let text = if !planning || done.calls.len() != 1 {
+                "Workflow rejected. Use one standalone proposal in a direct local conversation."
+                    .into()
+            } else {
+                let plan = proposal::validate(
+                    &call.arguments,
+                    request.message,
+                    detailed,
+                    scope.runtime_files,
+                )
+                .and_then(|plan| match checkpoint {
+                    Some(pause) => proposal::checkpoint(plan, pause),
+                    None => Ok(plan),
+                });
+                match plan {
+                    Ok(plan) => match actions.submit_workflow(&mut turn, plan) {
+                        Ok(id) => {
+                            history.keep(vec![json!({"role":"assistant","content":format!("Local read-only workflow {id} queued. Check task records for its verified result.")})]);
+                            "Read-only workflow queued.".into()
+                        }
+                        Err(fault) => format!("Workflow could not be queued. {}", fault.1),
+                    },
+                    Err(message) => format!("Workflow rejected. {message}"),
+                }
+            };
+            return Ok(Answer {
+                text,
+                retrieved,
+                usage,
+            });
+        }
+        if round == 0 && planning {
+            tools[0]["tools"]
+                .as_array_mut()
+                .expect("task tools")
+                .retain(|tool| tool["name"] != proposal::TOOL);
+        }
         if done.calls.is_empty() {
             // At most one correction, only with room for an operation and report.
             // Do not replay a mutation or turn a premature answer into a new objective.
@@ -1350,6 +1423,7 @@ struct History {
     // Local-only pointers. context() serializes only ordinary entries.
     references: google::References,
     desktop_continuation: Option<Value>,
+    workflow_checkpoint: Option<bool>,
     entries: VecDeque<(Vec<Value>, usize)>,
     max_entries: usize,
     bytes: usize,
@@ -1360,6 +1434,7 @@ impl History {
         Self {
             references: Default::default(),
             desktop_continuation: None,
+            workflow_checkpoint: None,
             entries: VecDeque::new(),
             max_entries,
             bytes: 0,
@@ -1583,6 +1658,191 @@ mod tests {
             |_| {},
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn workflow_proposal_queues_and_runs_on_the_existing_worker_in_one_model_turn() {
+        use crate::agent::worker::proposal::TOOL;
+        use crate::task::{Executors, Progress, TaskEventKind, TaskState};
+
+        let (manager, worker) = TaskManager::new();
+        let mut events = manager.subscribe();
+        let actions = actions(&manager);
+        let mut history = History::new(4);
+        let mut model = fixture([completion(
+            "",
+            vec![call(
+                "plan",
+                TOOL,
+                json!({
+                    "operations":["get_memory_usage","get_cpu_usage"], "folder":null
+                }),
+            )],
+        )]);
+        let started = Instant::now();
+        let answer = exchange(
+            &mut model,
+            &actions,
+            &mut history,
+            "Check current memory and CPU usage.",
+        )
+        .await
+        .unwrap();
+        let planning_ms = started.elapsed().as_millis();
+        assert_eq!(answer.text, "Read-only workflow queued.");
+        assert_eq!(model.requests.len(), 1);
+        let schema = model.requests[0]["tools"][0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["name"] == TOOL)
+            .unwrap();
+        assert_eq!(schema["strict"], true);
+        assert!(
+            !schema["parameters"]["properties"]["operations"]["items"]["enum"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|name| name == "analyze_storage")
+        );
+
+        let id = manager.get_task_status(None).unwrap().id;
+        let mut order = Vec::new();
+        let execute_started = Instant::now();
+        tokio::time::timeout(std::time::Duration::from_secs(10), async {
+            tokio::select! {
+                () = worker.run(Executors::new(Config::default())) => panic!("worker retired early"),
+                () = async {
+                    loop {
+                        let event = events.recv().await.unwrap();
+                        assert_eq!(event.id, id);
+                        match event.kind {
+                            TaskEventKind::Progress(Progress::WorkerStep(step, _)) => order.push(step),
+                            TaskEventKind::Progress(Progress::TurnStarted) => panic!("unexpected inference during execution"),
+                            TaskEventKind::State(state) if state.terminal() => break,
+                            _ => (),
+                        }
+                    }
+                } => (),
+            }
+        }).await.unwrap();
+        assert_eq!(order, [1, 2]);
+        let status = manager.get_task_status(Some(id.as_str())).unwrap();
+        assert_eq!(status.state, TaskState::Completed);
+        let report = serde_json::to_value(status.worker.unwrap()).unwrap();
+        assert_eq!(report["steps"][0]["tool"], "get_memory_usage");
+        assert_eq!(report["steps"][1]["tool"], "get_cpu_usage");
+        let result = manager.get_task_result(Some(id.as_str())).unwrap().unwrap();
+        assert!(result.text.contains("Memory:") && result.text.contains("CPU:"));
+        println!(
+            "mock workflow: 1 model response, {} schema bytes, {planning_ms} ms proposal and queue, {} ms execution, 2 native tool calls",
+            schema.to_string().len(),
+            execute_started.elapsed().as_millis()
+        );
+        manager.shutdown();
+    }
+
+    #[tokio::test]
+    async fn workflow_proposals_fail_closed_without_retry_or_alternate_dispatch() {
+        use crate::agent::worker::proposal::TOOL;
+        let (manager, _worker) = TaskManager::new();
+        manager.permissions().enable();
+        let actions = actions(&manager);
+        let mut history = History::new(4);
+        let system = call(
+            "plan",
+            TOOL,
+            json!({"operations":["get_memory_usage"],"folder":null}),
+        );
+        let malformed = chatgpt::FunctionCall {
+            arguments: "{".into(),
+            ..call("plan", TOOL, json!({}))
+        };
+        for calls in [
+            vec![
+                system,
+                call(
+                    "side",
+                    "submit_task",
+                    json!({"instruction":"Do something else."}),
+                ),
+            ],
+            vec![malformed],
+            vec![call(
+                "plan",
+                TOOL,
+                json!({"operations":["analyze_storage"],"folder":r"C:\different"}),
+            )],
+        ] {
+            let mut model = fixture([completion("Pretend it worked.", calls)]);
+            let answer = exchange(&mut model, &actions, &mut history, r"Inspect C:\owned.")
+                .await
+                .unwrap();
+            assert!(answer.text.starts_with("Workflow rejected."));
+            assert_eq!(model.requests.len(), 1);
+            assert!(!manager.has_active());
+        }
+
+        let mut refusal = fixture([completion("I need an explicit folder path.", vec![])]);
+        assert_eq!(
+            exchange(&mut refusal, &actions, &mut history, "Inspect that folder.")
+                .await
+                .unwrap()
+                .text,
+            "I need an explicit folder path."
+        );
+        assert_eq!(refusal.requests.len(), 1);
+        let mut unavailable = fixture([Err(Error::Setup("Fixture provider unavailable.".into()))]);
+        assert!(
+            exchange(
+                &mut unavailable,
+                &actions,
+                &mut history,
+                "Check current memory."
+            )
+            .await
+            .is_err()
+        );
+        assert!(!manager.has_active());
+    }
+
+    #[tokio::test]
+    async fn workflow_checked_path_is_queued_without_replaying_it_in_history() {
+        use crate::agent::worker::proposal::TOOL;
+        let (manager, _worker) = TaskManager::new();
+        manager.permissions().enable();
+        let actions = actions(&manager);
+        let mut history = History::new(4);
+        let mut model = fixture([completion(
+            "",
+            vec![call(
+                "plan",
+                TOOL,
+                json!({
+                    "operations":["analyze_storage"], "folder":r"C:\Owned sample"
+                }),
+            )],
+        )]);
+        let answer = exchange(
+            &mut model,
+            &actions,
+            &mut history,
+            r#"Inventory "C:\Owned sample"."#,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer.text, "Read-only workflow queued.");
+        let report =
+            serde_json::to_value(manager.get_task_status(None).unwrap().worker.unwrap()).unwrap();
+        assert_eq!(report["folder_scope"], r"C:\Owned sample");
+        assert_eq!(report["steps"][1]["tool"], "summarize_folder");
+        assert!(
+            !history
+                .context()
+                .0
+                .iter()
+                .any(|item| item.to_string().contains("Owned sample"))
+        );
     }
 
     fn last_output(model: &ModelFixture) -> Value {
@@ -2825,6 +3085,15 @@ mod tests {
                         json!({
                             "task_id":{"type":"string"},
                             "instruction":{"type":"string"}
+                        }),
+                    ),
+                    (
+                        crate::agent::worker::proposal::TOOL,
+                        json!({
+                            "operations":{"type":"array","items":{"type":"string","enum":[
+                                "get_memory_usage","get_cpu_usage","get_storage_usage"
+                            ]}},
+                            "folder":{"type":["string","null"]}
                         }),
                     ),
                 ];

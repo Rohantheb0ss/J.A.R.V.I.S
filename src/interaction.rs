@@ -247,6 +247,26 @@ impl Actions<'_> {
         })
     }
 
+    pub(crate) fn submit_workflow(
+        &self,
+        turn: &mut Turn,
+        plan: agent::worker::Plan,
+    ) -> Result<TaskId, Fault> {
+        turn.allow_change()?;
+        let id = self.manager.submit_task(SubmitTask {
+            instruction: plan.objective().into(),
+            context: TaskContext::Worker(plan),
+            windows_access: if self.windows_access.detailed() {
+                WindowsAccess::Detailed
+            } else {
+                WindowsAccess::Basic
+            },
+            ..Default::default()
+        })?;
+        turn.changed = true;
+        Ok(id)
+    }
+
     pub(crate) fn execute(&self, turn: &mut Turn, name: &str, raw: &str) -> Result<Reply, Fault> {
         match name {
             "get_permissions" if self.manager.permissions().enabled() => {

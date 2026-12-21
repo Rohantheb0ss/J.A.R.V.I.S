@@ -1,4 +1,4 @@
-use super::Action;
+use super::{Action, folder};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -9,15 +9,56 @@ pub(crate) enum Evidence {
     Memory(Memory),
     Cpu(Cpu),
     Storage(Storage),
+    Folder { folder_scan: folder::Observation },
+    FolderSummary { folder_summary: folder::Summary },
 }
 
 impl Evidence {
+    pub(super) fn resource_line(&self) -> Option<String> {
+        Some(match self {
+            Self::Memory(memory) => format!(
+                "Memory: {:.1}% used, {} bytes available.",
+                memory.used_percent, memory.available_physical_bytes
+            ),
+            Self::Cpu(cpu) => format!(
+                "CPU: {:.1}% over a {} ms sample.",
+                cpu.cpu_percent, cpu.sample_ms
+            ),
+            Self::Storage(storage) => {
+                let mut text = String::from("Mounted storage:");
+                if storage.drives.is_empty() {
+                    text.push_str(" No mounted drives reported.");
+                }
+                for drive in &storage.drives {
+                    use std::fmt::Write as _;
+                    if let Some(capacity) = &drive.capacity {
+                        let _ = write!(
+                            text,
+                            " {}: {} bytes available of {}.",
+                            drive.drive_letter, capacity.available_bytes, capacity.total_bytes
+                        );
+                    } else {
+                        let _ = write!(text, " {}: capacity unavailable.", drive.drive_letter);
+                    }
+                }
+                text
+            }
+            _ => return None,
+        })
+    }
+
     pub(super) fn from_receipt(action: Action, receipt: Value) -> Option<Self> {
         let evidence = match action {
             Action::Calculate { .. } => Self::Number(receipt["result"].as_f64()?),
             Action::Memory => Self::Memory(serde_json::from_value(receipt).ok()?),
             Action::Cpu => Self::Cpu(serde_json::from_value(receipt).ok()?),
             Action::Storage { .. } => Self::Storage(serde_json::from_value(receipt).ok()?),
+            Action::InspectFolder => {
+                let folder_scan: folder::Observation = serde_json::from_value(receipt).ok()?;
+                folder_scan.largest_files.as_ref()?;
+                Self::Folder { folder_scan }
+            }
+            Action::SummarizeFolder => return None,
         };
         evidence.valid_for(action).then_some(evidence)
     }
@@ -37,6 +78,8 @@ impl Evidence {
             (Self::Storage(storage), Action::Storage { drive_letter }) => {
                 storage.valid(drive_letter)
             }
+            (Self::Folder { folder_scan }, Action::InspectFolder) => folder_scan.valid(),
+            (Self::FolderSummary { .. }, Action::SummarizeFolder) => true,
             _ => false,
         }
     }
@@ -46,8 +89,16 @@ impl Evidence {
             Self::Number(value) => Some(*value),
             Self::Cpu(cpu) => Some(cpu.cpu_percent),
             Self::Memory(memory) => Some(memory.used_percent),
-            Self::Storage(_) => None,
+            Self::Storage(_) | Self::Folder { .. } | Self::FolderSummary { .. } => None,
         }
+    }
+
+    pub(super) fn checkpoint_copy(&self) -> Self {
+        let mut result = self.clone();
+        if let Self::Folder { folder_scan } = &mut result {
+            folder_scan.largest_files = None;
+        }
+        result
     }
 }
 

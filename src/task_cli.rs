@@ -641,7 +641,7 @@ pub(crate) async fn interactive(
                         "/help" => {
                             println!("/task <instruction>   /permanent-task <instruction>   /codex <instruction>   /status [ID]   /result [ID]   /cancel [ID]   /approve CODE   /deny CODE   /access   /permissions [json]   /revoke ID   /revoke-all   /notifications   /memory   /paste   /exit");
                             #[cfg(windows)]
-                            println!("/worker-demo   /worker-system-demo   /worker-checkpoint   /goal-run ID   /automation-inbox   /stop-all   /workspace-access");
+                            println!("/worker-demo   /worker-system-demo   /worker-folder-summary   /worker-checkpoint   /goal-run ID   /automation-inbox   /stop-all   /workspace-access");
                         }
                         #[cfg(windows)]
                         "/goal-run" | "/automation-inbox" | "/stop-all" if console.is_local() => {
@@ -770,9 +770,33 @@ pub(crate) async fn interactive(
                             eprintln!("Worker checkpoints require a local console outside private mode.");
                         }
                         #[cfg(windows)]
-                        "/worker-checkpoint" => {
-                            use crate::agent::worker::checkpoint::{Command, command};
-                            match command(arg) {
+                        "/worker-folder-summary" if !console.is_local() => {
+                            eprintln!("Folder summaries require local metadata approval in an interactive console.");
+                        }
+                        #[cfg(windows)]
+                        "/worker-checkpoint" if matches!(arg, "arm" | "arm-pause" | "disarm") => {
+                            let pause = match arg {
+                                "arm" => Some(false),
+                                "arm-pause" => Some(true),
+                                _ => None,
+                            };
+                            conversation.arm_workflow_checkpoint(pause);
+                            match pause {
+                                Some(true) => println!("The next typed conversation turn can save one workflow and pause after its first verified step if more steps remain."),
+                                Some(false) => println!("The next typed conversation turn can save one validated workflow."),
+                                None => println!("Workflow checkpoint arming cleared."),
+                            }
+                        }
+                        #[cfg(windows)]
+                        "/worker-checkpoint" | "/worker-folder-summary" => {
+                            use crate::agent::worker::{checkpoint, folder_plan};
+                            use checkpoint::Command;
+                            let request = if command == "/worker-folder-summary" {
+                                folder_plan(arg, options.private).map(Command::Submit)
+                            } else {
+                                checkpoint::command(arg)
+                            };
+                            match request {
                                 Ok(Command::Show(summary)) => println!("{summary}"),
                                 Ok(Command::Submit(plan)) => {
                                     let windows_access = if options.inspection.access().detailed() {
@@ -1684,6 +1708,15 @@ fn announce(
     }
     if let Ok(Some(result)) = manager.get_task_result(Some(status.id.as_str())) {
         println!("{}", safe_text(&result.text));
+        #[cfg(windows)]
+        if let Some(files) = status.worker.as_ref().and_then(|plan| plan.folder_files())
+            && !files.is_empty()
+        {
+            println!("Largest observed files");
+            for file in files {
+                println!("  {} bytes  {}", file.logical, safe_text(&file.path));
+            }
+        }
         if result.truncated {
             eprintln!("Result truncated at the 256 KiB retention limit.");
         }

@@ -1,16 +1,21 @@
 //! Bounded sequential plans submitted through the ordinary task manager.
 pub(crate) mod checkpoint;
 mod evidence;
+mod folder;
+pub(crate) mod proposal;
 
 use super::{
     WindowsAccess,
-    tools::{Operation, Registry, Tool, ToolError, ToolResult},
+    tools::{Operation, Registry, Tool, ToolCancellation, ToolError, ToolResult},
 };
 use crate::task::{Outcome, Reporter, TaskError, TaskErrorKind};
 use evidence::Evidence;
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::{
+    path::PathBuf,
+    time::{SystemTime, UNIX_EPOCH},
+};
 use tokio::sync::watch;
 
 const MAX_STEPS: usize = 8;
@@ -50,16 +55,20 @@ pub(super) enum Action {
     Storage {
         drive_letter: Option<char>,
     },
+    InspectFolder,
+    SummarizeFolder,
 }
 
 impl Action {
-    fn tool(self) -> Tool {
-        match self {
+    fn tool(self) -> Option<Tool> {
+        Some(match self {
             Self::Calculate { .. } => Tool::Calculate,
             Self::Memory => Tool::MemoryUsage,
             Self::Cpu => Tool::CpuUsage,
             Self::Storage { .. } => Tool::StorageUsage,
-        }
+            Self::InspectFolder => Tool::AnalyzeStorage,
+            Self::SummarizeFolder => return None,
+        })
     }
 
     fn valid_after(self, prior: &[Step]) -> bool {
@@ -71,13 +80,22 @@ impl Action {
                         Operand::Verified(id) => id
                             .checked_sub(1)
                             .and_then(|index| prior.get(index))
-                            .is_some_and(|step| !matches!(step.action, Self::Storage { .. })),
+                            .is_some_and(|step| {
+                                matches!(
+                                    step.action,
+                                    Self::Calculate { .. } | Self::Memory | Self::Cpu
+                                )
+                            }),
                     }
             }
             Self::Storage { drive_letter } => {
                 drive_letter.is_none_or(|value| value.is_ascii_alphabetic())
             }
             Self::Memory | Self::Cpu => true,
+            Self::InspectFolder => prior.is_empty(),
+            Self::SummarizeFolder => {
+                matches!(prior, [step] if matches!(step.action, Self::InspectFolder))
+            }
         }
     }
 
@@ -92,7 +110,7 @@ impl Action {
                 json!({ "operation": operation, "left": value, "right": right })
             }
             Self::Storage { drive_letter } => json!({ "drive_letter": drive_letter }),
-            Self::Memory | Self::Cpu => json!({}),
+            Self::Memory | Self::Cpu | Self::InspectFolder | Self::SummarizeFolder => json!({}),
         }
     }
 }
@@ -102,6 +120,7 @@ pub(crate) struct Plan {
     objective: &'static str,
     steps: Vec<Step>,
     checkpoint: Option<checkpoint::Request>,
+    folder_path: Option<PathBuf>,
 }
 
 impl Plan {
@@ -124,6 +143,7 @@ impl Plan {
             objective,
             steps,
             checkpoint: None,
+            folder_path: None,
         })
     }
 
@@ -134,6 +154,7 @@ impl Plan {
     pub(crate) fn report(&self) -> PlanReport {
         PlanReport {
             objective: self.objective,
+            folder_scope: self.folder_path.clone(),
             steps: self
                 .steps
                 .iter()
@@ -141,7 +162,7 @@ impl Plan {
                 .map(|(index, step)| StepReport {
                     id: index + 1,
                     description: step.description,
-                    tool: step.action.tool().name(),
+                    tool: step.action.tool().map_or("summarize_folder", Tool::name),
                     historical: false,
                     outcome: StepState::Pending,
                 })
@@ -153,7 +174,22 @@ impl Plan {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct PlanReport {
     objective: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    folder_scope: Option<PathBuf>,
     pub(crate) steps: Vec<StepReport>,
+}
+
+impl PlanReport {
+    pub(crate) fn folder_files(&self) -> Option<&[folder::FileSize]> {
+        let StepState::Completed {
+            result: Evidence::Folder { folder_scan },
+            ..
+        } = &self.steps.first()?.outcome
+        else {
+            return None;
+        };
+        folder_scan.largest_files.as_deref()
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -249,6 +285,45 @@ pub(crate) fn system_demo() -> Plan {
     .expect("valid built-in system worker plan")
 }
 
+fn folder_template() -> Plan {
+    Plan::new(
+        "Inspect and summarize an approved folder.",
+        vec![
+            Step {
+                description: "Inventory authorized filesystem metadata",
+                action: Action::InspectFolder,
+            },
+            Step {
+                description: "Summarize the verified folder evidence",
+                action: Action::SummarizeFolder,
+            },
+        ],
+    )
+    .expect("valid folder worker template")
+}
+
+pub(crate) fn folder_plan(input: &str, private: bool) -> Result<Plan, &'static str> {
+    let input = input.trim();
+    let (pause, input) = if let Some(path) = input.strip_prefix("--checkpoint-pause ") {
+        (Some(true), path)
+    } else if let Some(path) = input.strip_prefix("--checkpoint ") {
+        (Some(false), path)
+    } else {
+        (None, input)
+    };
+    if private && pause.is_some() {
+        return Err("Worker checkpoints require a local console outside private mode.");
+    }
+    let path = folder::path(input)?;
+    if let Some(pause) = pause {
+        checkpoint::start_folder(path, pause)
+    } else {
+        let mut plan = folder_template();
+        plan.folder_path = Some(path);
+        Ok(plan)
+    }
+}
+
 pub(super) async fn run(
     plan: &Plan,
     windows_access: WindowsAccess,
@@ -259,10 +334,32 @@ pub(super) async fn run(
     let registry = Registry::new(Default::default(), windows_access)
         .for_task(cancel.clone())
         .with_reporter(reporter);
+    let access = if let Some(path) = &plan.folder_path {
+        if !windows_access.detailed() {
+            return folder_authorization_failed(ToolError::DeniedDetails);
+        }
+        match tokio::time::timeout(
+            Tool::AnalyzeStorage.budget(tool_secs),
+            folder::authorize(&registry, reporter, path),
+        )
+        .await
+        .unwrap_or(Err(ToolError::Timeout))
+        {
+            Ok(access) => Some(access),
+            Err(error) => {
+                registry.wait_for_idle().await;
+                return folder_authorization_failed(error);
+            }
+        }
+    } else {
+        None
+    };
     let mut session = match plan
         .checkpoint
         .as_ref()
-        .map(checkpoint::Session::open)
+        .map(|request| {
+            checkpoint::Session::open_bound(request, access.as_ref().map(|(_, binding)| *binding))
+        })
         .transpose()
     {
         Ok(session) => session,
@@ -273,8 +370,8 @@ pub(super) async fn run(
         .as_ref()
         .is_some_and(checkpoint::Request::is_resume)
     {
-        for step in &plan.steps {
-            if let Err(error) = registry.check_permission(step.action.tool()) {
+        for tool in plan.steps.iter().filter_map(|step| step.action.tool()) {
+            if let Err(error) = registry.check_permission(tool) {
                 return Outcome::Failed(TaskError::new(
                     TaskErrorKind::ApprovalDenied,
                     format!("Worker recovery blocked. {error}"),
@@ -289,11 +386,19 @@ pub(super) async fn run(
         reporter,
         &cancel,
         session.as_mut(),
+        access.as_ref().map(|(access, _)| {
+            ToolCancellation::for_task(cancel.clone()).with_lease(access.lease.clone())
+        }),
         async |tool: Tool, args: Value| {
-            tokio::time::timeout(
-                tool.budget(tool_secs),
-                registry.execute(tool, args.to_string()),
-            )
+            tokio::time::timeout(tool.budget(tool_secs), async {
+                if matches!(tool, Tool::AnalyzeStorage)
+                    && let Some((access, _)) = &access
+                {
+                    folder::inspect(&registry, reporter.clone(), access.clone()).await
+                } else {
+                    registry.execute(tool, args.to_string()).await
+                }
+            })
             .await
             .unwrap_or(Err(ToolError::Timeout))
         },
@@ -301,6 +406,20 @@ pub(super) async fn run(
     .await;
     registry.wait_for_idle().await;
     outcome
+}
+
+fn folder_authorization_failed(error: ToolError) -> Outcome {
+    match step_result(Action::InspectFolder, Err(error)) {
+        StepState::Cancelled => Outcome::Cancelled,
+        StepState::Blocked { .. } => Outcome::Failed(TaskError::new(
+            TaskErrorKind::ApprovalDenied,
+            error.to_string(),
+        )),
+        _ => Outcome::Failed(TaskError::new(
+            TaskErrorKind::ProviderFailure,
+            error.to_string(),
+        )),
+    }
 }
 
 fn step_result(action: Action, response: ToolResult<Value>) -> StepState {
@@ -348,14 +467,41 @@ async fn drive(
     reporter: &Reporter,
     cancel: &watch::Receiver<bool>,
     mut checkpoint: Option<&mut checkpoint::Session>,
+    folder_cancel: Option<ToolCancellation>,
     mut execute: impl AsyncFnMut(Tool, Value) -> ToolResult<Value>,
 ) -> Outcome {
     let mut verified = [None; MAX_STEPS];
+    let resource_summary = plan.steps.iter().all(|step| {
+        matches!(
+            step.action,
+            Action::Memory | Action::Cpu | Action::Storage { .. }
+        )
+    });
+    let mut readings = Vec::new();
+    let mut folder_scan = None;
+    let mut folder_summary = None;
+    let check_folder = || {
+        folder_cancel
+            .as_ref()
+            .map_or(Ok(()), ToolCancellation::check)
+    };
+    if let Err(error) = check_folder() {
+        return folder_authorization_failed(error);
+    }
     let mut start = 0;
     if let Some(saved) = &checkpoint {
         start = saved.completed().len();
         for (index, observation) in saved.completed().iter().enumerate() {
             verified[index] = observation.result.number();
+            if resource_summary && let Some(line) = observation.result.resource_line() {
+                readings.push(format!(
+                    "Historical reading (Unix ms {}): {line}",
+                    observation.observed_unix_ms
+                ));
+            }
+            if let Evidence::Folder { folder_scan: hit } = &observation.result {
+                folder_scan = Some(hit.clone());
+            }
             reporter.worker_step(
                 index,
                 StepState::Completed {
@@ -390,12 +536,38 @@ async fn drive(
             }
         }
         reporter.worker_step(index, StepState::Running, false);
-        let response = execute(step.action.tool(), step.action.arguments(&verified)).await;
-        #[cfg(test)]
-        checkpoint::crash::boundary("tool_returned");
-        let state = step_result(step.action, response);
+        let state = match (check_folder(), step.action.tool()) {
+            (Err(error), _) => step_result(step.action, Err(error)),
+            (Ok(()), Some(tool)) => {
+                let response = execute(tool, step.action.arguments(&verified)).await;
+                #[cfg(test)]
+                checkpoint::crash::boundary("tool_returned");
+                step_result(step.action, check_folder().and(response))
+            }
+            (Ok(()), None) => match &folder_scan {
+                Some(scan) => StepState::Completed {
+                    result: Evidence::FolderSummary {
+                        folder_summary: scan.summarize(),
+                    },
+                    observed_unix_ms: now_ms(),
+                },
+                None => StepState::Uncertain {
+                    issue: "missing_verified_result",
+                },
+            },
+        };
         if let StepState::Completed { result, .. } = &state {
             verified[index] = result.number();
+            if resource_summary && let Some(line) = result.resource_line() {
+                readings.push(line);
+            }
+            match result {
+                Evidence::Folder { folder_scan: hit } => folder_scan = Some(hit.clone()),
+                Evidence::FolderSummary {
+                    folder_summary: result,
+                } => folder_summary = Some(result.clone()),
+                _ => (),
+            }
         }
         let outcome = match &state {
             StepState::Completed { .. } => None,
@@ -430,6 +602,11 @@ async fn drive(
             }
             Ok(cancelled && !uncertain)
         });
+        if completed && let Err(error @ (ToolError::Revoked | ToolError::Expired)) = check_folder()
+        {
+            reporter.worker_step(index, step_result(step.action, Err(error)), false);
+            return folder_authorization_failed(error);
+        }
         reporter.worker_step(index, state, false);
         match saved_result {
             Ok(true) => return Outcome::Cancelled,
@@ -451,6 +628,30 @@ async fn drive(
     }
     #[cfg(test)]
     checkpoint::crash::boundary("completed");
+    if let Some(summary) = folder_summary {
+        if let Err(error) = check_folder() {
+            return folder_authorization_failed(error);
+        }
+        let coverage = if summary.partial {
+            "Partial inventory"
+        } else {
+            "Complete inventory within the approved scope"
+        };
+        let mut text = format!(
+            "{coverage}. Measured {} logical bytes across {} eligible files. Read-only.",
+            summary.logical_bytes, summary.files
+        );
+        if let Some((category, bytes)) = &summary.largest_category {
+            use std::fmt::Write as _;
+            let _ = write!(text, " Largest category: {category}, {bytes} bytes.");
+        }
+        reporter.answer(&text);
+        return Outcome::Completed;
+    }
+    if resource_summary {
+        reporter.answer(&readings.join("\n"));
+        return Outcome::Completed;
+    }
     let mut summary = format!("Verified {} worker steps.", plan.steps.len());
     if let Some(number) = verified[plan.steps.len() - 1] {
         use std::fmt::Write as _;
@@ -463,6 +664,41 @@ async fn drive(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn model_plan_rejects_mutations_and_accepts_ordered_inspection() {
+        let validated = proposal::validate(
+            r#"{"operations":["get_memory_usage","get_storage_usage"],"folder":null}"#,
+            "Check my memory and storage.",
+            true,
+            true,
+        )
+        .unwrap();
+        assert!(matches!(validated.steps[0].action, Action::Memory));
+        assert!(matches!(validated.steps[1].action, Action::Storage { .. }));
+        assert!(
+            proposal::validate(
+                r#"{"operations":["apply_file_plan"],"folder":null}"#,
+                "Inspect my folder.",
+                true,
+                true,
+            )
+            .is_err()
+        );
+    }
+    #[test]
+    fn folder_template_requires_one_validated_directory() {
+        assert!(folder_plan(r#""C:\Examples\Folder with spaces""#, false).is_ok());
+        for invalid in [
+            r"C:\",
+            r"relative\folder",
+            r"C:\Examples\..\Other",
+            r"C:\Examples\.ssh",
+            r"\\host\share\folder",
+            r#""C:\Examples" other"#,
+        ] {
+            assert!(folder_plan(invalid, false).is_err(), "{invalid}");
+        }
+    }
     use crate::{
         config::Config,
         task::{
@@ -646,6 +882,7 @@ mod tests {
         Stop(ToolResult<Value>),
         Revoked(crate::permissions::Lease),
         SystemReadings,
+        TimedOutSystem,
         CancelAfterVerified(&'a TaskManager),
         AwaitCancellation,
     }
@@ -666,22 +903,23 @@ mod tests {
             let mut attempts = 0;
             let registry =
                 Registry::new(Default::default(), WindowsAccess::Basic).for_task(cancel.clone());
-            drive(plan, reporter, &cancel, None, async |tool: Tool, args: Value| {
+            drive(plan, reporter, &cancel, None, None, async |tool: Tool, args: Value| {
                 attempts += 1;
-                assert!(attempts == 1 || matches!(self, Self::SystemReadings), "attempted a retry or subsequent step");
+                assert!(attempts == 1 || matches!(self, Self::SystemReadings | Self::TimedOutSystem), "attempted a retry or subsequent step");
                 match self {
                     Self::Stop(outcome) => outcome.clone(),
                     Self::Revoked(lease) => registry.blocking(Some(lease.clone()), |_| panic!("revoked lease dispatched")).await,
-                    Self::SystemReadings => match (attempts, tool) {
+                    Self::SystemReadings | Self::TimedOutSystem => match (attempts, tool) {
                         (1, Tool::MemoryUsage) => Ok(json!({
                             "total_physical_bytes": 2000, "available_physical_bytes": 500,
                             "used_physical_bytes": 1500, "used_percent": 75.0,
                         })),
+                        (2, Tool::CpuUsage) if matches!(self, Self::TimedOutSystem) => Err(ToolError::Timeout),
                         (2, Tool::CpuUsage) => Ok(json!({
                             "cpu_percent": 42.0, "sample_ms": 250, "counter_scope": "system",
                             "processor_0_model": "unneeded metadata",
                         })),
-                        (3, Tool::StorageUsage) => Ok(json!({
+                        (3, Tool::StorageUsage) if matches!(self, Self::SystemReadings) => Ok(json!({
                             "drives": [{"drive_letter":"D","drive_type":"removable","capacity_status":"not_queried"}],
                             "requested_drive_mounted":null,"partial":true,
                         })),
@@ -705,6 +943,40 @@ mod tests {
         }
 
         async fn close(self) {}
+    }
+
+    #[tokio::test]
+    async fn model_plan_timeout_keeps_prior_evidence_and_stops_following_steps() {
+        let plan = proposal::validate(
+            r#"{"operations":["get_memory_usage","get_cpu_usage","get_storage_usage"],"folder":null}"#,
+            "Inspect memory, CPU and storage.",
+            true,
+            false,
+        ).unwrap();
+        let (manager, worker) = TaskManager::new();
+        let states = exercise(
+            &manager,
+            worker,
+            Fixture::TimedOutSystem,
+            plan,
+            None,
+            TaskState::Failed,
+        )
+        .await;
+        assert!(matches!(
+            states[0],
+            StepState::Completed {
+                result: Evidence::Memory(_),
+                ..
+            }
+        ));
+        assert_eq!(
+            states[1],
+            StepState::Failed {
+                issue: ToolError::Timeout.code()
+            }
+        );
+        assert_eq!(states[2], StepState::Pending);
     }
 
     #[tokio::test]

@@ -1,5 +1,88 @@
 # Verification status
 
+## Phase 13F model-directed read-only workflows
+
+The local baseline verification reran Windows formatting, all-target Clippy with warnings denied, the locked offline MSVC build, the focused tests, the complete serial suite and the compiled CLI smoke check. All passed. The focused run reported **47 passed, 0 failed and 0 ignored**. The full routine suite reported **462 passed, 0 failed and 35 ignored** (457 unit tests and five integration tests passed). The CLI rejected checkpoint arming and folder summary requests in a redirected private session. The checks used `target/phase13f` and did not make authenticated model calls.
+
+### Authenticated Windows owner acceptance
+
+The owner tested with GPT-6.2 Sol at Medium reasoning effort.
+
+| Check | Owner-observed result |
+| --- | --- |
+| System inspection | “Check my laptop's memory and storage, then summarize the readings.” One model response, 2,215 input tokens and 35 output tokens. Both native operations were verified and the task completed. |
+| Folder inspection | “Analyze `C:\jarvis-phase13e-test` and tell me what is taking up space.” One model response, 2,503 input tokens and 38 output tokens. The broker requested exact-folder metadata approval. The deterministic summary reported three files, 115 logical bytes and zero skips. |
+| Permission denial | After revocation and denial of the fresh metadata prompt, the task stopped with `ApprovalDenied`. Neither worker step ran. |
+| Checkpoint recovery | The process saved the first verified inventory step. After restart, resume required fresh metadata authorization. The inventory was historical and the summary was current. The task completed with three files and 115 logical bytes, with no second scan. |
+| Fixture integrity | The owner independently checked three files after execution. `file1.txt`, `file2.txt` and `file3.txt` remained 50, 40 and 25 bytes respectively. File counts and sizes were consistent. Byte-for-byte integrity remains unverified because the owner did not compare hashes before and after. |
+
+The typed assistant can propose one bounded workflow on the first response to an ordinary message. The supported operations are memory, CPU, mounted-drive capacity and one exact folder's metadata. The worker uses one model response for a successful proposal, then performs native checks and summarizes them locally. Folder and system results preserve stale and partial coverage. Follow-up reads of task records may send aggregate result text to the provider. Folder filenames remain in the local report. The planner has no access to permission decisions, shell commands, mutations, browser actions or recursive execution.
+
+The deterministic memory and CPU fixture used one mocked model response and 726 serialized schema bytes. Proposal handling and queuing took under 1 ms at the timer's resolution. The two native checks took 251 ms, including the 250 ms CPU sampling interval. The folder recovery fixture performed zero repeat scans and retained the original observation timestamp.
+
+### Owner walkthrough
+
+Use the existing disposable folder. These tests exercise authenticated native ChatGPT planning. Launch a regular interactive session with the following block. Start Test D with an empty checkpoint slot.
+
+```powershell
+# Run from the repository root.
+$fixture = 'C:\jarvis-phase13e-test'
+$before = Get-ChildItem -LiteralPath $fixture -File -Recurse | Get-FileHash
+& .\target\phase13f\debug\jarvis.exe assistant --allow-system-details
+```
+
+1. **System health.** Type `Check my laptop's memory and storage, then summarize the readings.` Wait for completion and enter `/result`. Check that both operations have verified results and no extra model call was needed to produce the summary.
+2. **Folder.** Type `Analyze "C:\jarvis-phase13e-test" and tell me what is taking up space.` Approve metadata only for that exact path. Check `/result` for three files, 115 logical bytes, `read_only: true` and `partial: false`. The fresh local report includes the largest files.
+3. **Denial.** Enter `/revoke-all`, repeat the folder request and deny the prompt. Check that neither worker step ran. The prompt should appear before any inventory.
+4. **Recovery.** Enter `/worker-checkpoint arm-pause` and repeat the natural-language folder request. Approve its metadata prompt, wait for the save, and copy the ID from `/worker-checkpoint status`. Exit and relaunch with the same command. Enter `/worker-checkpoint resume ID "C:\jarvis-phase13e-test"`. Deny the first prompt and check that no evidence was restored while the checkpoint remains resumable. Repeat resume and approve. Check `/result` for the historical inventory and 115-byte summary. The checkpoint omits filenames. Enter `/worker-checkpoint discard ID` when finished.
+5. Exit and run `Compare-Object $before (Get-ChildItem -LiteralPath $fixture -File -Recurse | Get-FileHash) -Property Path,Hash`. Expect no differences in file paths or contents.
+
+Use `/worker-checkpoint arm` to enable a checkpoint without pausing. Use `/worker-checkpoint disarm` to clear the one-shot opt-in. Each command needs a local console outside private mode. A single-step plan can finish at its first checkpoint. A terminated or uncertain step cannot be resumed.
+
+## Phase 13E read-only folder workflow
+
+Windows formatting, all-target Clippy with warnings denied, and the locked offline `x86_64-pc-windows-msvc` build passed. The focused worker, storage and permissions run reported **44 passed, 0 failed and 1 ignored**. The full routine suite reported **453 passed, 0 failed and 35 ignored**. That includes 448 unit tests and five integration tests passing. The compiled assistant advertised the command and rejected redirected input. The owner approved metadata access to the disposable folder and committed the first inventory step with three files and 115 logical bytes. After process restart, resume requested fresh authorization, reused the historical inventory without rescanning and completed the read-only summary.
+
+The workflow performs one native metadata inventory followed by a local summary. It reports logical bytes, eligible file count, category bytes and up to eight largest relative filenames. The coverage record distinguishes inaccessible, excluded, depth-limited, unverified and time- or entry-capped data. A successful partial result describes only the measured subset. A complete result records a traversal that finished without reported omissions. Files may change during or after that traversal. The scan remains inside the selected root and performs zero provider calls.
+
+Disposable tests cover metadata approval and denial, revocation before evidence restoration, cancellation inside enumeration, Unicode, exact totals, excluded entries, empty directories, native fallback for a mocked Everything failure, invalid records, replaced roots and forced process exits before and after the inventory commit.
+
+The native scan uses a 45-second traversal budget, with caps of 2,000,000 entries and 48 nested levels. The Windows three-file fixture measured **6 ms** for the native inventory and **1,061 bytes** for the serialized worker report. The paused aggregate record was **693 JSON bytes**. Resume took **71 ms**, including the fixture's approval and checkpoint commits, and produced a **1,134-byte** DPAPI file. The first run made one native scan and the resume made zero. Both made zero model calls. These are fixture measurements from the final focused run.
+
+From the repo root in an interactive PowerShell window, create the fixture and launch the assistant. Use an empty checkpoint slot for this exercise.
+
+```powershell
+$fixture = Join-Path (Resolve-Path -LiteralPath '.\target') ("jarvis-folder-" + [guid]::NewGuid().ToString("N"))
+New-Item -ItemType Directory -Path "$fixture\nested\empty" -Force | Out-Null
+[IO.File]::WriteAllBytes("$fixture\note.txt", (New-Object byte[] 5))
+[IO.File]::WriteAllBytes("$fixture\nested\sample.mp4", (New-Object byte[] 80))
+[IO.File]::WriteAllBytes("$fixture\archive.zip", (New-Object byte[] 30))
+$before = Get-ChildItem -LiteralPath $fixture -File -Recurse | Get-FileHash
+Write-Host "/worker-folder-summary --checkpoint-pause `"$fixture`""
+& .\target\release-audit\debug\jarvis.exe assistant --allow-system-details
+```
+
+1. Paste the displayed command and approve the exact metadata-only folder prompt. The task saves step 1 and pauses. `/worker-folder-summary "PATH"` runs in memory, and `--checkpoint` commits the entire workflow without a pause.
+2. Enter `/worker-checkpoint status`, copy the ID, and enter `/exit`. Rerun the launch command, then enter `/worker-checkpoint resume ID "PATH"` with the original folder path. Deny one request to confirm the checkpoint stays resumable and its historical evidence stays withheld. Repeat and approve.
+3. Enter `/result`. Expect step 1 to be historical and step 2 to report **115 logical bytes over three files**, with category totals of 80 media, 30 archives and 5 other. The saved aggregate omits filenames. A fresh run can show the largest-file list.
+4. Enter `/worker-checkpoint discard ID`, then `/revoke-all`. Request a fresh folder summary and deny the new permission prompt. Confirm it stops before inspection. Exit and run `Compare-Object $before (Get-ChildItem -LiteralPath $fixture -File -Recurse | Get-FileHash) -Property Path,Hash`. An empty comparison confirms the file paths and contents are unchanged.
+
+## Phase 13G.1 profiling baseline
+
+| Source | Measured baseline |
+| --- | --- |
+| Phase 13F authenticated owner system workflow | 1 model response, 2,215 input tokens, 35 output tokens, 2 native operations |
+| Phase 13F authenticated owner folder workflow | 1 model response, 2,503 input tokens, 38 output tokens, 3 files and 115 logical bytes |
+| Phase 13F mocked planner, native memory and CPU | 1 mocked response, 726 schema bytes, under 1 ms local proposal handling and queueing, 251 ms for the two native checks |
+| Phase 13E disposable three-file fixture | 6 ms native scan, 1,061-byte worker report, zero model calls |
+| Phase 13E disposable checkpoint resume | 71 ms including fixture approval and commits, 1,134-byte protected checkpoint, zero repeat scans |
+| Phase 13F focused storage regression | 12,045 native entries in 6,006 ms in the temporary fixture |
+| Earlier engineering refinement, redirected private assistant | 180 ms median startup over five runs, 0 ms observed CPU over a three-second idle window and 17.31 MiB working set |
+
+The earlier redirected measurement is historical. The Phase 13E and 13F interactive idle CPU and memory, peak working set and live stage latencies remain unmeasured. The 250 ms CPU sampling interval measures the resource being inspected. It does not measure the assistant's own CPU use. The owner confirmed live memory and mounted-drive readings without supplying numerical values for this baseline.
+
+Phase 13G.1 should measure startup and sustained idle CPU, working set and private bytes in normal interactive mode, with redirected mode as a control. Separate provider round-trip, validation, queueing, approval wait and worker time on the same system and folder workloads. Repeat controlled scans at multiple sizes and separate checkpoint write and flush time from restart, reauthorization and recovery. Report distributions and the fixture, build and host conditions.
+
 ## Phase 13D crash recovery and reliability
 
 The final Windows run passed formatting, all-target Clippy with warnings denied, and the locked offline `x86_64-pc-windows-msvc` build. The focused run passed **29 tests, 0 failed and 0 ignored**. The full routine suite passed **445 tests, 0 failed and 35 ignored** (440 unit tests passed with 27 ignored, and five integration tests passed with eight ignored).

@@ -385,7 +385,13 @@ fn row(path: &Path, meta: &fs::Metadata, allocated: Option<u64>) -> Row {
     }
 }
 impl Summary {
-    fn file(&mut self, path: &Path, meta: &fs::Metadata, allocated: Option<u64>) -> Size {
+    fn file(
+        &mut self,
+        path: &Path,
+        meta: &fs::Metadata,
+        allocated: Option<u64>,
+        inventory_only: bool,
+    ) -> Size {
         let mut item = row(path, meta, allocated);
         let size = Size {
             logical: item.logical,
@@ -405,6 +411,10 @@ impl Summary {
             .as_secs();
         let (kind, candidate) = category(path, &ext, item.logical, age);
         self.categories.entry(kind).or_default().add(&size);
+        if inventory_only {
+            rank(&mut self.largest, item, "largest");
+            return size;
+        }
         let key = if ext.len() > 16
             || (self.extensions.len() >= 128 && !self.extensions.contains_key(&ext))
         {
@@ -454,6 +464,7 @@ struct Walk<'a> {
     reporter: Option<&'a Reporter>,
     filter: Option<&'a Filter>,
     deadline: Instant,
+    inventory_only: bool,
 }
 impl Walk<'_> {
     fn progress(&self, total: u64) {
@@ -491,6 +502,11 @@ impl Walk<'_> {
                 break;
             }
             c.entries += 1;
+            #[cfg(test)]
+            if self.inventory_only {
+                super::worker::checkpoint::crash::boundary("folder_entry");
+                self.cancel.check()?;
+            }
             if c.entries.is_multiple_of(2048) {
                 self.progress(
                     self.stats
@@ -567,6 +583,10 @@ impl Walk<'_> {
                 if self.filter.is_some() {
                     continue;
                 }
+                if self.inventory_only {
+                    total.add(&size);
+                    continue;
+                }
                 let mut folder = row(
                     &child,
                     &meta,
@@ -587,11 +607,54 @@ impl Walk<'_> {
                 );
                 total.add(&size);
             } else if self.filter.is_none() {
-                total.add(&self.stats.file(&child, &meta, allocation(&handle)));
+                let allocated = (!self.inventory_only)
+                    .then(|| allocation(&handle))
+                    .flatten();
+                total.add(
+                    &self
+                        .stats
+                        .file(&child, &meta, allocated, self.inventory_only),
+                );
             }
         }
         Ok(total)
     }
+}
+
+pub(super) fn folder_inventory(
+    pinned: &files::Opened,
+    cancel: &ToolCancellation,
+    reporter: &Reporter,
+) -> ToolResult<Value> {
+    #[cfg(test)]
+    super::worker::checkpoint::crash::boundary("folder_scanning");
+    let mut walk = Walk {
+        stats: Summary::default(),
+        root: &pinned.path,
+        cancel,
+        reporter: Some(reporter),
+        filter: None,
+        deadline: Instant::now() + TIME,
+        inventory_only: true,
+    };
+    let size = walk.visit(Path::new(""), 0)?;
+    cancel.check()?;
+    if walk.stats.coverage.directories == 0 {
+        return Err(ToolError::Io);
+    }
+    walk.progress(size.logical);
+    let s = walk.stats;
+    let mut coverage = serde_json::to_value(s.coverage).map_err(|_| ToolError::Io)?;
+    coverage
+        .as_object_mut()
+        .ok_or(ToolError::Io)?
+        .remove("examples");
+    Ok(json!({
+        "logical_bytes":size.logical,
+        "coverage":coverage,
+        "categories":s.categories.into_iter().map(|(key, bytes)| (key, bytes.logical)).collect::<BTreeMap<_, _>>(),
+        "largest_files":s.largest.into_iter().map(|row| json!({"path":row.path,"logical":row.logical})).collect::<Vec<_>>(),
+    }))
 }
 
 fn indexed_relative(root: &Path, candidate: &Path) -> Option<PathBuf> {
@@ -630,6 +693,7 @@ fn survey(
         reporter,
         filter,
         deadline: start + time,
+        inventory_only: false,
     };
     let mut status = "native";
     if let Some(f) = filter {

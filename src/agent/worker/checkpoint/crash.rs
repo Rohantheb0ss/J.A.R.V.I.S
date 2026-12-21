@@ -27,6 +27,7 @@ struct Cancellation {
     boundary: &'static str,
     remaining: usize,
     manager: Arc<TaskManager>,
+    revoke: bool,
 }
 
 thread_local! {
@@ -34,13 +35,34 @@ thread_local! {
 }
 
 pub(super) fn cancel_at(boundary: &'static str, hit: usize, manager: Arc<TaskManager>) {
+    stop_at(boundary, hit, manager, false);
+}
+
+pub(super) fn revoke_at(boundary: &'static str, manager: Arc<TaskManager>) {
+    stop_at(boundary, 1, manager, true);
+}
+
+fn stop_at(boundary: &'static str, hit: usize, manager: Arc<TaskManager>, revoke: bool) {
     CANCELLATION.with(|entry| {
         *entry.borrow_mut() = Some(Cancellation {
             boundary,
             remaining: hit,
             manager,
+            revoke,
         });
     });
+}
+
+pub(in crate::agent) fn transfer_stop(name: &str) -> impl FnOnce() + Send + 'static {
+    let stop = CANCELLATION.with(|slot| {
+        let mut slot = slot.borrow_mut();
+        if slot.as_ref().is_some_and(|stop| stop.boundary == name) {
+            slot.take()
+        } else {
+            None
+        }
+    });
+    move || CANCELLATION.with(|slot| *slot.borrow_mut() = stop)
 }
 
 pub(in crate::agent) fn boundary(name: &str) {
@@ -49,7 +71,12 @@ pub(in crate::agent) fn boundary(name: &str) {
         if let Some(cancel) = entry.as_mut().filter(|cancel| cancel.boundary == name) {
             cancel.remaining -= 1;
             if cancel.remaining == 0 {
-                entry.take().unwrap().manager.cancel_task(None).unwrap();
+                let stop = entry.take().unwrap();
+                if stop.revoke {
+                    assert_eq!(stop.manager.permissions().revoke(None).0, 1);
+                } else {
+                    stop.manager.cancel_task(None).unwrap();
+                }
             }
         }
     });
@@ -85,6 +112,17 @@ async fn owned_process() {
             .unwrap();
         return;
     }
+    if mode == "folder" {
+        let folder = root.parent().unwrap().join("approved-folder");
+        let run = super::folder_tests::run(
+            super::folder_tests::start(&root, &folder, false),
+            super::folder_tests::Decision::Approve,
+            WindowsAccess::Detailed,
+        )
+        .await;
+        assert_eq!(run.status.state, TaskState::Completed);
+        return;
+    }
     boundary("before_admission");
     let request = if mode == "resume" {
         resume(&root, &load(&root))
@@ -99,6 +137,48 @@ async fn owned_process() {
             .state,
         TaskState::Completed
     );
+}
+
+#[tokio::test]
+async fn folder_process_crash_preserves_only_committed_inventory() {
+    for (boundary, phase, count) in [
+        ("folder_scanning", Phase::Running, 0),
+        ("evidence_committed", Phase::Ready, 1),
+    ] {
+        let dir = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+        let root = dir.path().join("worker");
+        let folder = dir.path().join("approved-folder");
+        fs::create_dir(&folder).unwrap();
+        fs::write(folder.join("media.mp4"), [0; 28]).unwrap();
+        OwnedProcess::at(&root, "folder", boundary, 1).terminate();
+        let record = load(&root);
+        assert_eq!(record.phase, phase);
+        assert_eq!(record.completed.len(), count);
+        let resume = command_at(
+            root,
+            &format!("resume {} \"{}\"", record.id, folder.display()),
+        );
+        if phase == Phase::Ready {
+            let Command::Submit(plan) = resume.unwrap() else {
+                panic!("expected a folder resume plan")
+            };
+            let run = super::folder_tests::run(
+                plan,
+                super::folder_tests::Decision::Approve,
+                WindowsAccess::Detailed,
+            )
+            .await;
+            assert_eq!(run.status.state, TaskState::Completed);
+            assert_eq!(run.started, [2]);
+            let report = serde_json::to_value(run.status.worker.unwrap()).unwrap();
+            assert_eq!(
+                report["steps"][1]["result"]["folder_summary"]["logical_bytes"],
+                28
+            );
+        } else {
+            assert!(resume.is_err());
+        }
+    }
 }
 
 struct OwnedProcess {

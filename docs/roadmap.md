@@ -53,8 +53,10 @@
 | 13B. Native tool integration and typed evidence | Memory, CPU and storage inspection through the native registry, with typed results available to later steps. | Implemented and verified on Windows. [Local demonstration](verification.md#phase-13b-native-inspection-and-typed-evidence). |
 | 13C. Persistent checkpointing and safe recovery | One opt-in, user-protected checkpoint for predefined read-only plans, with explicit resume, historical evidence and fresh authorization checks. | [Verification and local demonstration](verification.md#phase-13c-worker-checkpoint-recovery). |
 | 13D. Crash recovery and reliability | Process crash tests, stronger record validation, bounded staging cleanup and cancellation checks around commits. | [Verification](verification.md#phase-13d-crash-recovery-and-reliability). |
+| 13E. End-to-end read-only workflow | Approved folder inventory, deterministic summary and opt-in recovery of aggregate evidence. | [Windows owner acceptance and automated verification](verification.md#phase-13e-read-only-folder-workflow). |
+| 13F. Model-directed read-only planning | First-response proposals for local system readings or a scoped folder inventory. Rust validates and runs them using the existing worker. | [Authenticated Windows owner acceptance and automated verification](verification.md#phase-13f-model-directed-read-only-workflows). |
 
-Phase 13E remains planned. Model-generated planning and broader workflows need separate design and verification.
+Phase 13G.1 starts with [baseline profiling](verification.md#phase-13g1-profiling-baseline). Broader workflow capabilities need separate design and verification.
 
 Voice uses explicit push-to-talk and half-duplex Windows audio. Future integrations build on the shared task lifecycle and native tool registry with separate authorization and live verification.
 

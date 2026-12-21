@@ -15,8 +15,12 @@ use windows_sys::Win32::Storage::FileSystem::{
 
 #[cfg(test)]
 pub(in crate::agent) mod crash;
+#[cfg(test)]
+mod folder_tests;
 
 const VERSION: u32 = 1;
+const FOLDER_VERSION: u32 = 2;
+const PLANNED_VERSION: u32 = 3;
 const LIMIT: usize = 64 * 1024;
 const PURPOSE: &[u8] = b"JARVIS worker checkpoint";
 const CORRUPT: &str = "The worker checkpoint is corrupted or unreadable.";
@@ -27,19 +31,31 @@ const PENDING: &str = "checkpoint.pending";
 
 type Result<T> = std::result::Result<T, &'static str>;
 
-#[derive(Clone, Copy, Debug, Deserialize, PartialEq, Serialize)]
+#[derive(Clone, Debug, Deserialize, PartialEq, Serialize)]
 #[serde(rename_all = "snake_case")]
 enum Kind {
     Arithmetic,
     System,
+    Folder,
+    PlannedSystem(Vec<super::proposal::Inspection>),
 }
 
 impl Kind {
-    fn plan(self) -> Plan {
+    fn version(&self) -> u32 {
         match self {
+            Self::Arithmetic | Self::System => VERSION,
+            Self::Folder => FOLDER_VERSION,
+            Self::PlannedSystem(_) => PLANNED_VERSION,
+        }
+    }
+
+    fn plan(&self) -> Option<Plan> {
+        Some(match self {
             Self::Arithmetic => super::demo(),
             Self::System => super::system_demo(),
-        }
+            Self::Folder => super::folder_template(),
+            Self::PlannedSystem(operations) => return super::proposal::system(operations),
+        })
     }
 }
 
@@ -48,6 +64,7 @@ pub(super) struct Request {
     root: PathBuf,
     kind: Kind,
     entry: Entry,
+    folder_path: Option<PathBuf>,
 }
 
 #[derive(Clone)]
@@ -62,7 +79,8 @@ impl Request {
     }
 
     fn plan(self) -> Plan {
-        let mut plan = self.kind.plan();
+        let mut plan = self.kind.plan().expect("validated checkpoint plan");
+        plan.folder_path = self.folder_path.clone();
         plan.checkpoint = Some(self);
         plan
     }
@@ -99,13 +117,15 @@ struct Record {
     completed: Vec<Observation>,
     stopped_step: Option<usize>,
     issue: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    folder_scope: Option<super::folder::Binding>,
 }
 
 impl Record {
     fn new(kind: Kind) -> Result<Self> {
         let id = crate::permissions::random::<8>().ok_or(IO)?;
         Ok(Self {
-            version: VERSION,
+            version: kind.version(),
             id: format!("{:016x}", u64::from_le_bytes(id)),
             kind,
             phase: Phase::Ready,
@@ -113,11 +133,14 @@ impl Record {
             completed: Vec::new(),
             stopped_step: None,
             issue: None,
+            folder_scope: None,
         })
     }
 
     fn valid(&self) -> bool {
-        let plan = self.kind.plan();
+        let Some(plan) = self.kind.plan() else {
+            return false;
+        };
         let count = self.completed.len();
         let step = count + 1;
         let status_valid = match self.phase {
@@ -137,7 +160,8 @@ impl Record {
             self.phase,
             Phase::Failed | Phase::Blocked | Phase::Uncertain
         );
-        self.version == VERSION
+        self.version == self.kind.version()
+            && self.folder_scope.is_some() == (self.kind == Kind::Folder)
             && self.id.len() == 16
             && self.id.bytes().all(|b| b.is_ascii_hexdigit())
             && self.updated_unix_ms != 0
@@ -155,6 +179,7 @@ impl Record {
     fn valid_prefix(&self, plan: &Plan) -> bool {
         let mut previous_time = 0;
         let mut numbers = [None; super::MAX_STEPS];
+        let mut folder_scan = None;
         for (index, (entry, step)) in self.completed.iter().zip(&plan.steps).enumerate() {
             if entry.observed_unix_ms == 0
                 || entry.observed_unix_ms < previous_time
@@ -179,6 +204,22 @@ impl Record {
                 }) {
                     return false;
                 }
+            }
+            match &entry.result {
+                Evidence::Folder {
+                    folder_scan: observed,
+                } => {
+                    if observed.largest_files.is_some() {
+                        return false;
+                    }
+                    folder_scan = Some(observed);
+                }
+                Evidence::FolderSummary { folder_summary }
+                    if folder_scan.is_none_or(|scan| &scan.summarize() != folder_summary) =>
+                {
+                    return false;
+                }
+                _ => (),
             }
             numbers[index] = number;
             previous_time = entry.observed_unix_ms;
@@ -212,7 +253,7 @@ impl Record {
         json!({
             "id": self.id, "plan": self.kind, "state": state,
             "resumable": self.can_resume(), "verified_steps": self.completed.len(),
-            "total_steps": self.kind.plan().steps.len(),
+            "total_steps": self.kind.plan().expect("validated checkpoint plan").steps.len(),
             "next_step": (self.phase == Phase::Ready).then_some(next_step),
             "interrupted_step": (self.phase == Phase::Running).then_some(next_step),
             "stopped_step": self.stopped_step, "issue": self.issue,
@@ -305,7 +346,10 @@ impl Store {
             version: u64,
         }
         let header: Header = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
-        if header.version != u64::from(VERSION) {
+        if ![VERSION, FOLDER_VERSION, PLANNED_VERSION]
+            .iter()
+            .any(|version| u64::from(*version) == header.version)
+        {
             return Err(UNSUPPORTED);
         }
         let record: Record = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
@@ -389,7 +433,18 @@ pub(super) struct Session {
 }
 
 impl Session {
+    #[cfg(test)]
     pub(super) fn open(request: &Request) -> Result<Self> {
+        Self::open_bound(request, None)
+    }
+
+    pub(super) fn open_bound(
+        request: &Request,
+        folder_scope: Option<super::folder::Binding>,
+    ) -> Result<Self> {
+        if folder_scope.is_some() != (request.kind == Kind::Folder) {
+            return Err("Folder checkpoint access is unavailable.");
+        }
         let starting = matches!(request.entry, Entry::Start { .. });
         let store =
             Store::open(&request.root, starting)?.ok_or("No worker checkpoint is saved.")?;
@@ -399,7 +454,8 @@ impl Session {
                 if saved.is_some() {
                     return Err("A checkpoint is already saved. Inspect or discard it first.");
                 }
-                let record = Record::new(request.kind)?;
+                let mut record = Record::new(request.kind.clone())?;
+                record.folder_scope = folder_scope;
                 store.save(&record)?;
                 (record, *pause_after_first)
             }
@@ -407,6 +463,9 @@ impl Session {
                 let record = saved
                     .filter(|record| record.id == *id && record.kind == request.kind)
                     .ok_or("The worker checkpoint no longer matches the requested plan.")?;
+                if record.folder_scope != folder_scope {
+                    return Err("The approved folder no longer matches the checkpoint scope.");
+                }
                 record.check_resumable()?;
                 (record, false)
             }
@@ -446,7 +505,7 @@ impl Session {
                 observed_unix_ms,
             } => {
                 self.record.completed.push(Observation {
-                    result: result.clone(),
+                    result: result.checkpoint_copy(),
                     observed_unix_ms: *observed_unix_ms,
                 });
                 if last { Phase::Completed } else { Phase::Ready }
@@ -480,7 +539,9 @@ impl Session {
     }
 
     pub(super) fn should_pause(&self) -> bool {
-        self.pause_after_first && self.record.completed.len() == 1
+        self.pause_after_first
+            && self.record.phase == Phase::Ready
+            && self.record.completed.len() == 1
     }
 
     fn save(&mut self) -> Result<()> {
@@ -495,10 +556,76 @@ pub(crate) enum Command {
 }
 
 pub(crate) fn command(input: &str) -> Result<Command> {
-    let root = dirs::data_local_dir()
+    command_at(directory()?, input)
+}
+
+fn directory() -> Result<PathBuf> {
+    Ok(dirs::data_local_dir()
         .ok_or(IO)?
         .join("Jarvis")
-        .join("worker");
+        .join("worker"))
+}
+
+pub(super) fn start_folder(path: PathBuf, pause_after_first: bool) -> Result<Plan> {
+    Ok(Request {
+        root: directory()?,
+        kind: Kind::Folder,
+        entry: Entry::Start { pause_after_first },
+        folder_path: Some(path),
+    }
+    .plan())
+}
+
+pub(super) fn start_system(
+    operations: Vec<super::proposal::Inspection>,
+    pause_after_first: bool,
+) -> Result<Plan> {
+    Ok(Request {
+        root: directory()?,
+        kind: Kind::PlannedSystem(operations),
+        entry: Entry::Start { pause_after_first },
+        folder_path: None,
+    }
+    .plan())
+}
+
+fn command_at(root: PathBuf, input: &str) -> Result<Command> {
+    if let Some(("resume", rest)) = input.trim().split_once(char::is_whitespace) {
+        let rest = rest.trim();
+        let (id, supplied_path) = rest.split_once(char::is_whitespace).unwrap_or((rest, ""));
+        let record = Store::open(&root, false)?
+            .ok_or("No worker checkpoint is saved.")?
+            .load()?
+            .filter(|record| record.id == id)
+            .ok_or("The worker checkpoint ID does not match.")?;
+        record.check_resumable()?;
+        let folder_path = if let Some(scope) = record.folder_scope {
+            if supplied_path.trim().is_empty() {
+                return Err(
+                    "Use /worker-checkpoint resume ID with the original quoted folder path.",
+                );
+            }
+            let path = super::folder::path(supplied_path)?;
+            if !scope.path_matches(&path) {
+                return Err("Supply the original folder path for this checkpoint.");
+            }
+            Some(path)
+        } else {
+            if !supplied_path.is_empty() {
+                return Err("Use /worker-checkpoint resume ID.");
+            }
+            None
+        };
+        return Ok(Command::Submit(
+            Request {
+                root,
+                kind: record.kind,
+                entry: Entry::Resume { id: record.id },
+                folder_path,
+            }
+            .plan(),
+        ));
+    }
     let parts: Vec<_> = input.split_ascii_whitespace().take(3).collect();
     let (kind, entry) = match parts.as_slice() {
         ["start", "arithmetic"] => (
@@ -529,15 +656,6 @@ pub(crate) fn command(input: &str) -> Result<Command> {
                 |record| record.status().to_string(),
             )));
         }
-        ["resume", id] => {
-            let record = Store::open(&root, false)?
-                .ok_or("No worker checkpoint is saved.")?
-                .load()?
-                .filter(|record| record.id == *id)
-                .ok_or("The worker checkpoint ID does not match.")?;
-            record.check_resumable()?;
-            (record.kind, Entry::Resume { id: record.id })
-        }
         ["discard", confirmation] => {
             Store::open(&root, false)?
                 .ok_or("No worker checkpoint is saved.")?
@@ -546,11 +664,19 @@ pub(crate) fn command(input: &str) -> Result<Command> {
         }
         _ => {
             return Err(
-                "Use /worker-checkpoint start arithmetic|system, demo, status, resume ID, or discard ID. Use discard damaged only for a corrupted or unsupported record.",
+                "Use /worker-checkpoint start arithmetic|system, demo, status, resume ID [folder path], or discard ID. Use arm, arm-pause, or disarm for the next typed workflow. Use discard damaged only for a corrupted or unsupported record.",
             );
         }
     };
-    Ok(Command::Submit(Request { root, kind, entry }.plan()))
+    Ok(Command::Submit(
+        Request {
+            root,
+            kind,
+            entry,
+            folder_path: None,
+        }
+        .plan(),
+    ))
 }
 
 #[cfg(test)]
@@ -572,16 +698,18 @@ mod tests {
             root: root.into(),
             kind,
             entry: Entry::Start { pause_after_first },
+            folder_path: None,
         }
     }
 
     pub(super) fn resume(root: &Path, record: &Record) -> Request {
         Request {
             root: root.into(),
-            kind: record.kind,
+            kind: record.kind.clone(),
             entry: Entry::Resume {
                 id: record.id.clone(),
             },
+            folder_path: None,
         }
     }
 
@@ -596,6 +724,79 @@ mod tests {
 
     pub(super) async fn execute(plan: Plan, access: WindowsAccess) -> (TaskStatus, Vec<usize>) {
         execute_with_cancel(plan, access, None).await
+    }
+
+    #[tokio::test]
+    async fn model_system_checkpoint_revalidates_gates_and_never_repeats_committed_steps() {
+        use super::super::proposal::{self, Inspection};
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("worker");
+        let model_plan = proposal::validate(
+            r#"{"operations":["get_memory_usage","get_storage_usage"],"folder":null}"#,
+            "Check memory and storage.",
+            true,
+            false,
+        )
+        .unwrap();
+        let planned = start(
+            &root,
+            Kind::PlannedSystem(vec![Inspection::Memory, Inspection::Storage]),
+            true,
+        );
+        assert_eq!(model_plan.objective(), planned.clone().plan().objective());
+        let (first, order) = execute(planned.plan(), WindowsAccess::Detailed).await;
+        assert_eq!(first.state, TaskState::Completed);
+        assert_eq!(order, [1]);
+
+        let saved = load(&root);
+        assert_eq!(saved.version, PLANNED_VERSION);
+        assert_eq!(saved.phase, Phase::Ready);
+        let (blocked, starts) = execute(resume(&root, &saved).plan(), WindowsAccess::Basic).await;
+        assert_eq!(blocked.state, TaskState::Failed);
+        assert!(starts.is_empty());
+        assert!(
+            blocked
+                .worker
+                .unwrap()
+                .steps
+                .iter()
+                .all(|step| matches!(step.outcome, StepState::Pending))
+        );
+
+        let Command::Submit(plan) =
+            command_at(root.clone(), &format!("resume {}", saved.id)).unwrap()
+        else {
+            panic!("expected a resume plan")
+        };
+        let (finished, starts) = execute(plan, WindowsAccess::Detailed).await;
+        assert_eq!(finished.state, TaskState::Completed);
+        assert_eq!(starts, [2]);
+        let report = serde_json::to_value(finished.worker.unwrap()).unwrap();
+        assert_eq!(
+            report["steps"][0]["observed_unix_ms"],
+            saved.completed[0].observed_unix_ms
+        );
+        assert_eq!(report["steps"][0]["historical"], true);
+        assert_eq!(report["steps"][1]["historical"], false);
+        assert_eq!(load(&root).phase, Phase::Completed);
+
+        let store = Store::open(&root, false).unwrap().unwrap();
+        let mut corrupted = serde_json::to_value(&saved).unwrap();
+        for ops in [
+            json!(["get_memory_usage", "get_memory_usage"]),
+            json!(["get_memory_usage", "apply_file_plan"]),
+            json!(["get_cpu_usage", "get_storage_usage"]),
+        ] {
+            corrupted["kind"] = json!({"planned_system":ops});
+            let bytes = protect_local(
+                &mut serde_json::to_vec(&corrupted).unwrap(),
+                true,
+                Some(PURPOSE),
+            )
+            .unwrap();
+            store.replace(&bytes).unwrap();
+            assert_eq!(store.load().err(), Some(CORRUPT));
+        }
     }
 
     pub(super) async fn execute_with_cancel(

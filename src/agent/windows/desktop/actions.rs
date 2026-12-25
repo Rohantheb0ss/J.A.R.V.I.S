@@ -137,6 +137,10 @@ pub(super) fn process_creation(pid: u32) -> Option<u64> {
     if !limited_token(unsafe { GetCurrentProcess() }) || !limited_token(process.raw()) {
         return None;
     }
+    creation_time(&process)
+}
+
+pub(super) fn creation_time(process: &Handle) -> Option<u64> {
     let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
     let mut exit_code = 0;
     (unsafe {

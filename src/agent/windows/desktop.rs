@@ -75,7 +75,7 @@ impl Inspection {
         let hwnd = fixture.identity.window().unwrap();
         let identity = identity(hwnd).unwrap();
         let cancel = ToolCancellation::default();
-        let target = InspectionTarget::discover(identity, None, &cancel);
+        let target = Some(InspectionTarget::fixture(fixture));
         self.alias(hwnd, identity, target, &cancel).unwrap()
     }
 
@@ -149,21 +149,54 @@ pub(in crate::agent) struct PinnedWindow {
     identity: WindowIdentity,
     created: u64,
     class: u32,
+    #[cfg(test)]
+    fixture: Option<crate::agent::visual::FixtureIdentity>,
 }
 
 impl PinnedWindow {
     fn new(expected: WindowIdentity) -> Option<Self> {
+        Self::pin(expected, actions::process_creation(expected.process_id)?)
+    }
+
+    fn pin(expected: WindowIdentity, created: u64) -> Option<Self> {
         let hwnd = expected.handle as HWND;
-        let created = actions::process_creation(expected.process_id)?;
         let class = unsafe { GetClassLongW(hwnd, GCW_ATOM) };
         (class != 0 && is_current(hwnd, expected) && is_application(hwnd, false)).then_some(Self {
             identity: expected,
             created,
             class,
+            #[cfg(test)]
+            fixture: None,
         })
     }
 
+    // GitHub's Windows runner is elevated. Only an owned practice window or one
+    // of its children may use fixture identity in place of application discovery.
+    #[cfg(test)]
+    fn fixture(owner: crate::agent::visual::FixtureIdentity, hwnd: HWND) -> Option<Self> {
+        if owner.window().ok()? != hwnd && !owner.covers(hwnd).ok()? {
+            return None;
+        }
+        let expected = identity(hwnd)?;
+        if expected.process_id != std::process::id() {
+            return None;
+        }
+        if let Some(pin) = Self::new(expected) {
+            return Some(pin);
+        }
+        let process = processes::open(expected.process_id)?;
+        let mut pin = Self::pin(expected, actions::creation_time(&process)?)?;
+        pin.fixture = Some(owner);
+        Some(pin)
+    }
+
     pub fn window(self) -> ToolResult<HWND> {
+        #[cfg(test)]
+        if let Some(owner) = self.fixture {
+            return (Self::fixture(owner, self.identity.handle as HWND) == Some(self))
+                .then_some(self.identity.handle as HWND)
+                .ok_or(ToolError::StaleTarget);
+        }
         if Self::new(self.identity) != Some(self) {
             return Err(ToolError::StaleTarget);
         }

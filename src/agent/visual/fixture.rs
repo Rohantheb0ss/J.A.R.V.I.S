@@ -44,6 +44,7 @@ const RESULT: i32 = 104;
 const CONFIRMATION: i32 = 105;
 
 #[derive(Clone, Copy)]
+#[cfg_attr(test, derive(PartialEq, Eq, Hash))]
 pub(in crate::agent) struct Identity {
     address: usize,
     owner: u32,
@@ -68,7 +69,7 @@ impl Identity {
         }
     }
 
-    pub(super) fn covers(self, child: HWND) -> ToolResult<bool> {
+    pub(in crate::agent) fn covers(self, child: HWND) -> ToolResult<bool> {
         let root = self.window()?;
         let mut pid = 0;
         let thread = unsafe { GetWindowThreadProcessId(child, &mut pid) };

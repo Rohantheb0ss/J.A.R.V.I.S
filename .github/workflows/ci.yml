@@ -21,6 +21,11 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
+      - name: Initialize Windows PowerShell for Office parser tests
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.IO.Compression
+          ConvertTo-Json -InputObject @{ready = $true} -Compress
       - name: Run routine tests
         run: |
           $panic = $null

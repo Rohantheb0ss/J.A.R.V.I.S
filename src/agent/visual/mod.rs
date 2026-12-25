@@ -3,7 +3,7 @@ mod fixture;
 pub(super) use fixture::render_client;
 pub(super) mod uia;
 #[cfg(test)]
-pub(super) use fixture::Fixture as TestFixture;
+pub(super) use fixture::{Fixture as TestFixture, Identity as FixtureIdentity};
 // Keep native desktop fixture tests on the same single-operation footing as the UI worker.
 #[cfg(test)]
 pub(crate) static TEST_DESKTOP: std::sync::Mutex<()> = std::sync::Mutex::new(());

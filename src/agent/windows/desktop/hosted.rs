@@ -42,6 +42,16 @@ pub(super) struct Summary {
 }
 
 impl InspectionTarget {
+    #[cfg(test)]
+    pub(super) fn fixture(owned: &crate::agent::visual::TestFixture) -> Self {
+        let hwnd = owned.identity.window().unwrap();
+        let frame = PinnedWindow::fixture(owned.identity, hwnd).unwrap();
+        Self {
+            frame,
+            hosted: Hosted::Standard,
+        }
+    }
+
     pub(super) fn discover(
         expected: WindowIdentity,
         app_name: Option<&str>,
@@ -265,7 +275,7 @@ mod tests {
         let owned = TestFixture::start(&cancel).unwrap();
         let frame = owned.identity.window().unwrap();
         let child = unsafe { GetDlgItem(frame, 100) };
-        let pin = |handle| PinnedWindow::new(identity(handle).unwrap()).unwrap();
+        let pin = |handle| PinnedWindow::fixture(owned.identity, handle).unwrap();
         // Stand in for packaged process discovery using only our two native handles.
         let content = |id: &str| Hosted::Content {
             window: pin(child),
@@ -309,6 +319,8 @@ mod tests {
         let unrelated = unsafe { GetDlgItem(other, 100) };
         assert!(attached(frame, child));
         assert!(!attached(frame, unrelated));
+        assert!(PinnedWindow::fixture(first.identity, unrelated).is_none());
+        let pin = PinnedWindow::fixture(first.identity, child).unwrap();
         assert!(!attached(frame, frame));
         assert!(child_windows(std::ptr::null_mut(), &cancel).is_none());
         let children = child_windows(frame, &cancel).unwrap();
@@ -317,5 +329,7 @@ mod tests {
         let (tx, rx) = tokio::sync::watch::channel(false);
         tx.send(true).unwrap();
         assert!(child_windows(frame, &ToolCancellation::for_task(rx)).is_none());
+        drop(first);
+        assert!(pin.window().is_err());
     }
 }

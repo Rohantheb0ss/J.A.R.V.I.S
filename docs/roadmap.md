@@ -56,7 +56,11 @@
 | 13E. End-to-end read-only workflow | Approved folder inventory, deterministic summary and opt-in recovery of aggregate evidence. | [Windows owner acceptance and automated verification](verification.md#phase-13e-read-only-folder-workflow). |
 | 13F. Model-directed read-only planning | First-response proposals for local system readings or a scoped folder inventory. Rust validates and runs them using the existing worker. | [Authenticated Windows owner acceptance and automated verification](verification.md#phase-13f-model-directed-read-only-workflows). |
 
-Phase 13G.1 starts with [baseline profiling](verification.md#phase-13g1-profiling-baseline). Broader workflow capabilities need separate design and verification.
+Phase 13G.1 [local profiling and verification](verification.md#part-1-local-results) covers request sizing, history trimming, task snapshots and worker timings. Live token and response-quality comparisons remain pending. Broader workflow capabilities need separate design and verification.
+
+Phase 13G.2 [integration profiling](verification.md#phase-13g-part-2) covers Windows inventory, scoped Chrome transport, checkpoint classification, release startup, resource stability and failure recovery. The owner subsequently verified two Sol Medium workflows.
+
+Phase 14 [desktop preview](verification.md#phase-14-desktop-preview) adds an optional Tauri workspace, floating orb, Activity Console, chat, voice controls and read-only worker cards. Live GUI provider acceptance, extended resource profiling and physical multi-monitor checks remain open.
 
 Voice uses explicit push-to-talk and half-duplex Windows audio. Future integrations build on the shared task lifecycle and native tool registry with separate authorization and live verification.
 

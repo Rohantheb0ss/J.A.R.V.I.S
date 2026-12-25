@@ -223,6 +223,8 @@ pub(crate) enum TaskErrorKind {
     Timeout,
     #[cfg(windows)]
     ExecutionLimit,
+    #[cfg(windows)]
+    Checkpoint,
     Disconnected,
     Protocol,
     ApprovalDenied,
@@ -719,20 +721,40 @@ impl TaskManager {
 
     #[cfg(windows)]
     pub(crate) fn recent_tasks(&self, limit: usize) -> Vec<(TaskStatus, String)> {
+        self.task_references(limit, |status, excerpt| {
+            (status.clone(), excerpt.to_owned())
+        })
+        .1
+    }
+
+    // Snapshot the current ID and recent references under the same lock.
+    // Keep projections small: full statuses can contain entire worker reports.
+    #[cfg(windows)]
+    pub(crate) fn task_references<T>(
+        &self,
+        limit: usize,
+        project: impl Fn(&TaskStatus, &str) -> T,
+    ) -> (Option<TaskId>, Vec<T>) {
         let state = self.shared.state.lock().unwrap();
-        state
+        let current = state
+            .tasks
+            .iter()
+            .find(|r| !r.status.state.terminal())
+            .map(|r| r.status.id.clone());
+        let recent = state
             .tasks
             .iter()
             .rev()
             .take(limit)
             .map(|r| {
                 let instruction = &r.work.instruction;
-                (
-                    r.status.clone(),
-                    instruction[..instruction.floor_char_boundary(400)].to_owned(),
+                project(
+                    &r.status,
+                    &instruction[..instruction.floor_char_boundary(400)],
                 )
             })
-            .collect()
+            .collect();
+        (current, recent)
     }
 
     #[cfg(windows)]
@@ -1376,6 +1398,47 @@ mod tests {
             assert!(!terminal.allows(Running));
             assert!(!terminal.allows(Cancelling));
         }
+    }
+
+    #[tokio::test]
+    async fn bounded_queue_stress_recovers_and_rejects_overlap() {
+        timeout(Duration::from_secs(10), async {
+            let (manager, worker) = TaskManager::new();
+            let executor = Mock::new((0..128).map(|i| {
+                if i % 4 == 0 {
+                    Step::Failure
+                } else {
+                    Step::Success
+                }
+            }));
+            let closed = executor.closed.clone();
+            let client = async move {
+                for i in 0..128 {
+                    let id = manager.submit_task(request("fixture")).unwrap();
+                    assert!(matches!(
+                        manager.submit_task(request("overlap")),
+                        Err(RequestError::Busy)
+                    ));
+                    let status = wait_until(&manager, &id, TaskState::terminal).await;
+                    assert_eq!(
+                        status.state,
+                        if i % 4 == 0 {
+                            TaskState::Failed
+                        } else {
+                            TaskState::Completed
+                        }
+                    );
+                }
+                assert_eq!(
+                    manager.shared.state.lock().unwrap().tasks.len(),
+                    HISTORY_LIMIT
+                );
+            };
+            tokio::join!(client, worker.run(executor));
+            assert!(closed.load(Ordering::Relaxed));
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

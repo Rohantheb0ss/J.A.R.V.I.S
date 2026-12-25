@@ -94,6 +94,11 @@ impl Vault {
         Self::open_for("google")
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn open_gemini() -> Result<Self> {
+        Self::open_for("gemini")
+    }
+
     fn open_for(provider: &str) -> Result<Self> {
         let root = dirs::data_local_dir()
             .ok_or_else(|| fail("Cannot locate Windows local app data."))?
@@ -188,6 +193,15 @@ impl VaultLock<'_> {
 
     pub(crate) fn load_value<T: Default + serde::de::DeserializeOwned>(&self) -> Result<T> {
         self.vault.load_value()
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn clear_value(&self) -> Result<()> {
+        match fs::remove_file(self.vault.root.join("credentials.dpapi")) {
+            Ok(()) => Ok(()),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
+            Err(_) => Err(fail("Cannot remove the protected credential file.")),
+        }
     }
 
     pub(crate) fn save_value<T: Serialize>(&self, state: &T) -> Result<()> {

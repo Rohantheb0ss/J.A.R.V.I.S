@@ -181,6 +181,8 @@ async fn voice_session(
         .filter(|bridge| bridge.permissions().enabled())
         .map(|bridge| bridge.permissions().notices());
     let mut terminal = Terminal {
+        #[cfg(feature = "desktop")]
+        graphical: None,
         console: console_input()?,
         keys: Keys::default(),
         input: Microphone::open()?,
@@ -207,6 +209,8 @@ async fn voice_session(
 }
 
 struct Terminal<'a> {
+    #[cfg(feature = "desktop")]
+    graphical: Option<(std::rc::Rc<std::cell::Cell<Option<Key>>>, Phase)>,
     console: HANDLE,
     keys: Keys,
     input: Microphone,
@@ -217,6 +221,136 @@ struct Terminal<'a> {
     task_events: Option<broadcast::Receiver<TaskEvent>>,
     permission_notices: Option<watch::Receiver<Option<ApprovalNotice>>>,
     permission_line: Option<String>,
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) enum Control {
+    Talk,
+    Interrupt,
+    Stop,
+}
+
+#[cfg(feature = "desktop")]
+#[derive(serde::Deserialize, serde::Serialize)]
+pub(crate) struct GeminiKey(String);
+
+#[cfg(feature = "desktop")]
+impl GeminiKey {
+    pub(crate) fn saved() -> Result<Option<Self>> {
+        Self::load_from(&crate::chatgpt::vault::Vault::open_gemini()?)
+    }
+
+    fn load_from(vault: &crate::chatgpt::vault::Vault) -> Result<Option<Self>> {
+        let key: Option<Self> = vault.load_value()?;
+        if key.as_ref().is_some_and(|key| !key.valid()) {
+            return Err(Error::Setup(
+                "The saved Gemini key is invalid. Save a replacement in Settings.".into(),
+            ));
+        }
+        Ok(key)
+    }
+
+    pub(crate) fn save(&self) -> Result<()> {
+        self.save_to(&crate::chatgpt::vault::Vault::open_gemini()?)
+    }
+
+    fn save_to(&self, vault: &crate::chatgpt::vault::Vault) -> Result<()> {
+        if !self.valid() {
+            return Err(Error::Turn("Enter a valid Gemini API key."));
+        }
+        vault.lock()?.save_value(self)
+    }
+
+    pub(crate) fn forget() -> Result<()> {
+        crate::chatgpt::vault::Vault::open_gemini()?
+            .lock()?
+            .clear_value()
+    }
+
+    pub(crate) fn configured() -> bool {
+        std::env::var("GEMINI_API_KEY").is_ok_and(|key| !key.trim().is_empty())
+    }
+
+    pub(crate) fn valid(&self) -> bool {
+        let key = self.0.trim();
+        !key.is_empty() && key.len() <= 512 && key.bytes().all(|byte| byte.is_ascii_graphic())
+    }
+}
+
+#[cfg(feature = "desktop")]
+impl Drop for GeminiKey {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.0).into_bytes().fill(0);
+    }
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn desktop(
+    manager: &TaskManager,
+    config: &Config,
+    access: crate::agent::WindowsAccess,
+    commands: &mut mpsc::Receiver<Control>,
+    session_key: Option<&GeminiKey>,
+) -> Result<()> {
+    let stored = if session_key.is_none() {
+        GeminiKey::saved()?
+    } else {
+        None
+    };
+    let inherited;
+    let key = if let Some(key) = session_key.or(stored.as_ref()) {
+        key
+    } else {
+        inherited = GeminiKey(std::env::var("GEMINI_API_KEY").unwrap_or_default());
+        if !inherited.valid() {
+            return Err(Error::Turn(
+                "Gemini Live needs an API key. Open Settings → Gemini Live to save one.",
+            ));
+        }
+        &inherited
+    };
+    let model = std::env::var("GEMINI_LIVE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
+    let model = model.strip_prefix("models/").unwrap_or(&model);
+    if model.is_empty()
+        || !model
+            .bytes()
+            .all(|c| c.is_ascii_alphanumeric() || b"-_.".contains(&c))
+    {
+        return Err(Error::Setup(
+            "The GEMINI_LIVE_MODEL setting is invalid. Check the Gemini Live model ID.".into(),
+        ));
+    }
+    let keys = std::rc::Rc::new(std::cell::Cell::new(None));
+    let mut terminal = Terminal {
+        graphical: Some((keys.clone(), Phase::Connecting)),
+        console: std::ptr::null_mut(),
+        keys: Keys::default(),
+        input: Microphone::open()?,
+        output: Speakers::open()?,
+        conversation: Conversation::new(Phase::Connecting),
+        recovery: Recovery::default(),
+        bridge: gemini::supports_delegation(model).then(|| {
+            Bridge::new(manager, None)
+                .with_config(config)
+                .with_windows_access(access)
+        }),
+        task_events: Some(manager.subscribe()),
+        permission_notices: None,
+        permission_line: None,
+    };
+    crate::desktop::voice("connecting");
+    let run = terminal.run(key.0.trim(), model);
+    tokio::pin!(run);
+    loop {
+        tokio::select! {
+            result=&mut run=>return result,
+            command=commands.recv()=>match command{
+                Some(Control::Talk)=>keys.set(Some(Key::Press(Trigger::Enter))),
+                Some(Control::Interrupt)=>keys.set(Some(Key::Escape)),
+                _=>return Ok(()),
+            }
+        }
+    }
 }
 
 #[derive(Default)]
@@ -316,6 +450,26 @@ enum Attempt {
 }
 
 impl Terminal<'_> {
+    fn next_key(&mut self) -> Result<Option<Key>> {
+        #[cfg(feature = "desktop")]
+        if let Some((keys, last)) = &mut self.graphical {
+            let phase = self.conversation.phase;
+            if phase != *last {
+                *last = phase;
+                crate::desktop::voice(match phase {
+                    Phase::Listening(_) => "listening",
+                    Phase::Ready => "ready",
+                    Phase::Speaking | Phase::Draining => "speaking",
+                    Phase::Processing => "processing",
+                    Phase::Reconnecting | Phase::Connecting => "connecting",
+                    Phase::Interrupted => "interrupted",
+                    Phase::Disconnected | Phase::Exiting => "disconnected",
+                });
+            }
+            return Ok(keys.take());
+        }
+        self.keys.next(self.console)
+    }
     async fn run(&mut self, key: &str, model: &str) -> Result<()> {
         let mut previously_connected = false;
         loop {
@@ -395,7 +549,7 @@ impl Terminal<'_> {
                 _ = poll.tick() => {
                     self.print_task_progress();
                     for _ in 0..64 {
-                        let Some(key) = self.keys.next(self.console)? else { break };
+                        let Some(key) = self.next_key()? else { break };
                         self.permission_key(&key);
                     }
                 },
@@ -700,7 +854,7 @@ impl Terminal<'_> {
         connection: &mut Connection,
     ) -> Result<Option<Attempt>> {
         for _ in 0..64 {
-            let Some(key) = self.keys.next(self.console)? else {
+            let Some(key) = self.next_key()? else {
                 break;
             };
             if self.permission_key(&key) {
@@ -1077,6 +1231,39 @@ impl Keys {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn desktop_gemini_vault_encrypts_reloads_replaces_and_forgets() {
+        use crate::chatgpt::vault::Vault;
+        let dir = tempfile::tempdir().unwrap();
+        let vault = Vault::at(dir.path().into());
+        assert!(GeminiKey::load_from(&vault).unwrap().is_none());
+        let first = GeminiKey("fixture-first-key".into());
+        first.save_to(&vault).unwrap();
+        let path = dir.path().join("credentials.dpapi");
+        let encrypted = std::fs::read(&path).unwrap();
+        assert!(
+            !encrypted
+                .windows(first.0.len())
+                .any(|chunk| chunk == first.0.as_bytes())
+        );
+        let reopened = Vault::at(dir.path().into());
+        assert_eq!(GeminiKey::load_from(&reopened).unwrap().unwrap().0, first.0);
+        let next = GeminiKey("fixture-replacement-key".into());
+        let held = vault.lock().unwrap();
+        assert!(next.save_to(&reopened).is_err());
+        drop(held);
+        assert!(GeminiKey("invalid key".into()).save_to(&vault).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), encrypted);
+        next.save_to(&reopened).unwrap();
+        assert_eq!(GeminiKey::load_from(&vault).unwrap().unwrap().0, next.0);
+        vault.lock().unwrap().clear_value().unwrap();
+        assert!(!path.exists());
+        assert!(GeminiKey::load_from(&reopened).unwrap().is_none());
+        std::fs::write(&path, b"invalid record").unwrap();
+        assert!(GeminiKey::load_from(&vault).is_err());
+    }
 
     fn accepted_notice(manager: &TaskManager, connection: &mut Connection) -> Notice {
         let mut bridge = Bridge::new(manager, None);

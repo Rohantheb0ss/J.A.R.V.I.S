@@ -161,6 +161,7 @@ async fn skill_turn_discovers_metadata_and_loads_only_selected_text_within_budge
     );
     let turn = SkillTurn::open(&config).await.unwrap();
     let catalogue = turn.catalogue(4096).unwrap();
+    eprintln!("two skill catalogue {} bytes", catalogue.to_string().len());
     assert_eq!(catalogue["role"], "assistant");
     assert!(catalogue.to_string().contains("Help with unselected"));
     assert!(!catalogue.to_string().contains("UNSELECTED BODY"));

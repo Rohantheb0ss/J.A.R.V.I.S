@@ -5,6 +5,12 @@ edition = "2024"
 license = "Apache-2.0"
 publish = false
 
+[features]
+desktop = ["dep:tauri", "dep:tauri-build", "dep:base64", "dep:image", "tauri/custom-protocol", "windows-sys/Win32_UI_Controls_Dialogs"]
+
+[build-dependencies]
+tauri-build = { version = "2", optional = true }
+
 [dependencies]
 clap = { version = "4", features = ["derive"] }
 dirs = "6"
@@ -16,6 +22,9 @@ tokio = { version = "1", features = ["rt", "macros", "time", "process", "io-util
 toml = "0.8"
 
 [target.'cfg(windows)'.dependencies]
+base64 = { version = "0.22", optional = true }
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp"], optional = true }
+tauri = { version = "2", optional = true }
 windows-sys = { version = "0.61.2", features = [
     "Wdk_Storage_FileSystem",
     "Win32_Media_Audio",

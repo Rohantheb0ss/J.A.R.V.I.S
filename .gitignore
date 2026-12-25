@@ -67,3 +67,6 @@ jarvis-automation.*
 *.swp
 .vs/
 .idea/
+/desktop/node_modules/
+/desktop/dist/
+/gen/schemas/

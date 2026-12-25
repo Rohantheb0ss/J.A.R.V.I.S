@@ -20,6 +20,7 @@ pub(super) enum Decision {
     Revoke,
     CancelBeforeAdmission,
     CancelDuringScan,
+    CancelAtApproval,
 }
 
 pub(super) struct Run {
@@ -73,7 +74,13 @@ pub(super) async fn run(plan: Plan, decision: Decision, access: WindowsAccess) -
                         assert_eq!(prompt.capability, Capability::FilesystemMetadata);
                         assert_eq!(prompt.lifetime, Lifetime::Task);
                         assert!(prompt.directory && prompt.related.is_empty());
+                        if matches!(decision, Decision::CancelAtApproval) {
+                            manager.cancel_task(Some(task.as_str())).unwrap();
+                            continue;
+                        }
+                        let decision_start = Instant::now();
                         assert!(broker.decide(notice.code, !matches!(decision, Decision::Deny)));
+                        eprintln!("fixture broker decision {} us", decision_start.elapsed().as_micros());
                     }
                 }
                 event = events.recv() => {
@@ -105,6 +112,15 @@ pub(super) async fn run(plan: Plan, decision: Decision, access: WindowsAccess) -
         }
     }).await.unwrap();
     let status = manager.get_task_status(Some(task.as_str())).unwrap();
+    if let Some(start) = status.started_at {
+        eprintln!(
+            "fixture queued {} us",
+            start
+                .duration_since(status.created_at)
+                .unwrap_or_default()
+                .as_micros()
+        );
+    }
     manager.shutdown();
     Run {
         status,
@@ -356,6 +372,25 @@ async fn folder_checkpoint_restores_only_aggregates_after_live_reapproval() {
     assert!(!saved_json.contains("archive.zip"));
     assert!(!saved_json.contains("largest_files"));
     assert_eq!(saved.version, FOLDER_VERSION);
+    let Evidence::Folder { folder_scan } = &saved.completed[0].result else {
+        panic!("expected inventory")
+    };
+    let timer = Instant::now();
+    for _ in 0..1000 {
+        std::hint::black_box(folder_scan.summarize());
+    }
+    eprintln!("1000 summaries {} us", timer.elapsed().as_micros());
+    let timer = Instant::now();
+    for _ in 0..100 {
+        std::hint::black_box(serde_json::to_vec(&saved).unwrap());
+    }
+    eprintln!("100 serializations {} us", timer.elapsed().as_micros());
+    let scratch = Store::open(&root.path().join("scratch"), true)
+        .unwrap()
+        .unwrap();
+    let timer = Instant::now();
+    scratch.save(&saved).unwrap();
+    eprintln!("protected save {} us", timer.elapsed().as_micros());
     assert_eq!(saved.phase, Phase::Ready);
     assert!(command_at(slot.clone(), &format!("resume {}", saved.id)).is_err());
     assert!(
@@ -449,6 +484,40 @@ async fn folder_checkpoint_denies_replaced_root_and_validates_commit() {
 }
 
 #[tokio::test]
+async fn checkpoint_cycles_reauthorize_and_never_repeat_committed_inventory() {
+    let (root, folder) = fixture();
+    let cancelled = run(
+        memory_plan(&folder),
+        Decision::CancelAtApproval,
+        WindowsAccess::Detailed,
+    )
+    .await;
+    assert_eq!(cancelled.status.state, TaskState::Cancelled);
+    assert!(cancelled.started.is_empty());
+    for i in 0..5 {
+        let slot = root.path().join(format!("cycle-{i}"));
+        let paused = run(
+            start(&slot, &folder, true),
+            Decision::Approve,
+            WindowsAccess::Detailed,
+        )
+        .await;
+        assert_eq!(paused.started, [1]);
+        let saved = super::tests::load(&slot);
+        let restored = run(
+            resume_plan(&slot, &saved.id, &folder),
+            Decision::Approve,
+            WindowsAccess::Detailed,
+        )
+        .await;
+        assert_eq!(restored.status.state, TaskState::Completed);
+        assert_eq!((restored.approvals, restored.scans), (1, 0));
+        assert_eq!(restored.started, [2]);
+        assert_eq!(report(&restored)["steps"][0]["historical"], true);
+    }
+}
+
+#[tokio::test]
 async fn folder_checkpoint_failed_write_prevents_dispatch() {
     let (root, folder) = fixture();
     let slot = root.path().join("worker");
@@ -460,6 +529,10 @@ async fn folder_checkpoint_failed_write_prevents_dispatch() {
     )
     .await;
     assert_eq!(failed.status.state, TaskState::Failed);
+    assert_eq!(
+        failed.status.error.unwrap().kind,
+        crate::task::TaskErrorKind::Checkpoint
+    );
     assert!(failed.started.is_empty());
     assert!(!slot.join("checkpoint.dpapi").exists());
 }

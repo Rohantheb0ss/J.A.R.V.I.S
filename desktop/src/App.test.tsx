@@ -1,0 +1,551 @@
+// @vitest-environment jsdom
+import { it, expect, vi, beforeEach, afterEach } from "vitest";
+import { act } from "react";
+import { createRoot, type Root } from "react-dom/client";
+import { App, type Update } from "./App";
+const mock = vi.hoisted(() => ({
+  invoke: vi.fn(async () => [10, 20]),
+  hooks: new Map<string, (event: { payload: Update }) => void>(),
+}));
+vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke }));
+vi.mock("@tauri-apps/api/event", () => ({
+  listen: async (name: string, f: (evt: { payload: Update }) => void) => {
+    mock.hooks.set(name, f);
+    return () => mock.hooks.delete(name);
+  },
+}));
+let root: Root;
+it("keeps the Gemini key out of conversation, display preferences and visible errors", async () => {
+  update({ kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: false });
+  await click("Start voice");
+  const field = document.querySelector<HTMLInputElement>('[aria-label="Gemini API key"]')!;
+  expect(field.type).toBe("password");
+  field.value = "fixture-only-key";
+  await click("Use for session");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "set_gemini_key", key: "fixture-only-key", remember: false } });
+  expect(field.value).toBe("");
+  expect(localStorage.display).not.toContain("fixture-only-key");
+  update({kind: "gemini_configured", configured: true, saved: false});
+  await click("Start voice");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "voice" } });
+  update({kind: "voice_error", message: "Check the Gemini API key and project access."});
+  expect(document.body.textContent).toContain("Check the Gemini API key and project access.");
+  expect(document.body.textContent).not.toContain("fixture-only-key");
+});
+it("requests protected storage explicitly and offers removal after a fresh launch", async () => {
+  await click("Settings");
+  const field = document.querySelector<HTMLInputElement>('[aria-label="Gemini API key"]')!;
+  field.value = "fixture-persistent-key";
+  await click("Save securely");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "set_gemini_key", key: "fixture-persistent-key", remember: true } });
+  expect(field.value).toBe("");
+  expect(button("Forget saved key")).toBeUndefined();
+  update({kind: "gemini_configured", configured: true, saved: true});
+  expect(button("Forget saved key")).toBeTruthy();
+  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: true, gemini_saved: true});
+  expect(document.body.textContent).toContain("Key saved securely");
+  expect(localStorage.display).not.toContain("fixture-persistent-key");
+  await click("Forget saved key");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "forget_gemini_key" } });
+  update({kind: "gemini_configured", configured: false, saved: false});
+  expect(button("Forget saved key")).toBeUndefined();
+  expect(button("Save securely")).toBeTruthy();
+});
+it("keeps Files gated and opens the narrow navigation menu", async () => {
+  update({ kind: "ready", model: "test", effort: "medium", details: false, folders: false });
+  expect(button("Files").disabled).toBe(true);
+  await click("Open navigation");
+  const menu = document.querySelector<HTMLDialogElement>(".sidebar-dialog")!;
+  expect(menu.open).toBe(true);
+  expect(menu.querySelector<HTMLButtonElement>('[aria-label="Files"]')?.disabled).toBe(true);
+  await act(async () => menu.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!.click());
+  expect(button("Experimental Effects")).toBeTruthy();
+  expect(button("Open navigation").getAttribute("aria-expanded")).toBe("false");
+});
+it("starts Google consent locally and refreshes Calendar without restarting", async () => {
+  const calendar = { message: "Google is signed out.", action: "Connect Google" };
+  update({ kind: "ready", model: "test", effort: "medium", details: false, folders: false, calendar });
+  await click("Settings");
+  await click("Connect Google");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "connect_google" } });
+  update({ kind: "calendar", calendar, connecting: true, error: null });
+  expect(button("Connect Google")).toBeUndefined();
+  update({ kind: "google_waiting", seconds: 300 });
+  expect(document.querySelector("[role=timer]")?.textContent).toBe("5:00");
+  await click("Cancel sign-in");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "cancel_google" } });
+  update({ kind: "calendar", calendar, connecting: false, error: "Sign-in cancelled." });
+  expect(document.querySelector("[role=timer]")).toBeNull();
+  expect(document.querySelector(".calendar-access [role=alert]")?.textContent).toBe("Sign-in cancelled.");
+  await click("Connect Google");
+  update({ kind: "calendar", calendar, connecting: true, error: null });
+  update({ kind: "calendar", calendar: { message: "Calendar write consent is on file.", action: null }, connecting: false, error: null });
+  expect(button("Connect Google")).toBeUndefined();
+  expect(document.querySelector(".calendar-access [role=status]")?.textContent).toContain("write consent");
+  expect(document.querySelector(".calendar-access [role=alert]")).toBeNull();
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", { input: { kind: "ask" } });
+});
+it("shows Calendar setup and confirms a literal Google preview by its exact ID", async () => {
+  update({
+    kind: "ready",
+    model: "test",
+    effort: "medium",
+    details: false,
+    folders: false,
+    calendar: { message: "Sign in to allow event changes.", action: "Connect Google" },
+  });
+  await click("Settings");
+  expect(document.body.textContent).toContain("Sign in to allow event changes.");
+  const preview =
+    "EXTERNAL ACTION calendar_create_event\nTitle: <b>Reminder</b>\nTime zone: Asia/Dubai";
+  update({
+    kind: "google_approval",
+    id: "action",
+    preview,
+    seconds: 120,
+    write: true,
+  });
+  const dialog = document.querySelector("dialog")!;
+  const heading = document.getElementById(
+    dialog.getAttribute("aria-labelledby")!,
+  );
+  expect(heading?.textContent).toContain("Confirm exact");
+  const review = dialog.querySelector("code")!;
+  expect(review.tabIndex).toBe(0);
+  expect(review.textContent).toBe(preview);
+  expect(document.querySelector("dialog code b")).toBeNull();
+  await click("Approve once");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "decide", id: "action", allow: true },
+  });
+});
+it("expires a dialog once and ignores its stale approval button", () => {
+  vi.useFakeTimers();
+  try {
+    update({ kind: "permission", id: "short", path: "fixture", seconds: 2 });
+    const stale = button("Approve once");
+    act(() => vi.advanceTimersByTime(3000));
+    act(() => stale.click());
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+      input: { kind: "decide", id: "short", allow: false },
+    });
+    expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", {
+      input: { kind: "decide", id: "short", allow: true },
+    });
+  } finally {
+    vi.useRealTimers();
+  }
+});
+it("uses reported voice phases and sends stop through the bridge", async () => {
+  await click("Start voice");
+  update({ kind: "voice", state: "listening" });
+  expect(document.querySelector(".orb.listening")).toBeTruthy();
+  await click("Finish");
+  update({ kind: "voice", state: "speaking" });
+  expect(document.querySelector(".orb.speaking")).toBeTruthy();
+  await click("Interrupt");
+  await click("Stop voice");
+  for (const kind of ["voice", "talk", "interrupt", "stop_voice"]) {
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind } });
+  }
+  update({ kind: "voice", state: "off" });
+  expect(button("Start voice")).toBeTruthy();
+});
+it("withdraws the current prompt on close without accepting a replaced prompt", () => {
+  update({ kind: "permission", id: "old", path: "first", seconds: 30 });
+  update({ kind: "permission", id: "current", path: "second", seconds: 30 });
+  act(() => mock.hooks.get("closing")!({ payload: { kind: "dismiss" } }));
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "decide", id: "current", allow: false },
+  });
+  expect(button("Quit")).toBeTruthy();
+});
+function update(e: Update) {
+  act(() => mock.hooks.get("assistant")!({ payload: e }));
+}
+function button(label: string) {
+  return [...document.querySelectorAll("button")].find(
+    (b) => b.textContent === label || b.ariaLabel === label,
+  )!;
+}
+async function click(label: string) {
+  await act(async () => button(label).click());
+}
+beforeEach(async () => {
+  Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+  Object.assign(window, { matchMedia: () => ({
+    matches: false,
+    addEventListener() {},
+    removeEventListener() {},
+  }) });
+  Object.assign(HTMLDialogElement.prototype, {
+    showModal(this: HTMLDialogElement) {
+      this.open = true;
+    },
+  });
+  vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(null);
+  localStorage.clear();
+  mock.invoke.mockClear();
+  document.body.innerHTML = '<div id="root"></div>';
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<App />));
+  update({
+    kind: "ready",
+    model: "test",
+    effort: "medium",
+    details: true,
+    folders: true,
+  });
+});
+afterEach(() => {
+  act(() => root.unmount());
+  vi.restoreAllMocks();
+});
+it("keeps the cobalt orb in floating mode and restores the particle option", async () => {
+  expect(document.querySelector(".glass-orb")).toBeTruthy();
+  await click("Floating orb");
+  expect(document.querySelector(".mini .glass-orb")).toBeTruthy();
+  await click("Expand workspace");
+  await click("Settings");
+  const style = document.querySelector<HTMLSelectElement>('option[value="glass"]')!.parentElement as HTMLSelectElement;
+  act(() => {
+    style.value = "particles";
+    style.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(document.querySelector(".glass-orb")).toBeNull();
+  expect(document.body.textContent).toContain("Particle density");
+  expect(JSON.parse(localStorage.display).particles).toBe(true);
+});
+it("switches pages, theme, motion and floating layout with fallback rendering", async () => {
+  expect(document.querySelector("canvas")?.dataset.fallback).toBe("true");
+  await click("Settings");
+  await click("Blue / Tangerine");
+  expect(document.querySelector("main")?.dataset.theme).toBe("1");
+  act(() =>
+    document.querySelector<HTMLInputElement>("input[type=checkbox]")!.click(),
+  );
+  expect(JSON.parse(localStorage.display).reduced).toBe(true);
+  await click("Home");
+  await click("Floating orb");
+  await click("Expand workspace");
+  expect(mock.invoke).toHaveBeenCalledWith(
+    "layout",
+    expect.objectContaining({ mode: "expand" }),
+  );
+});
+it("defaults to the ASCII reveal and isolates previews from Home", async () => {
+  expect(document.querySelector(".experimental-background")?.parentElement).toBe(
+    document.querySelector(".body"),
+  );
+  expect(document.querySelector(".experimental-background")?.getAttribute("data-effect")).toBe("ascii");
+  await click("Settings");
+  await click("Experimental Effects");
+  expect(document.querySelectorAll(".experimental-preview")).toHaveLength(2);
+  expect(document.querySelectorAll(".experimental-canvas")).toHaveLength(0);
+  const toggles = document.querySelectorAll<HTMLInputElement>(
+    ".experimental-card input",
+  );
+  act(() => toggles[0].click());
+  expect(
+    document.querySelectorAll(".experimental-canvas[data-fallback]"),
+  ).toHaveLength(1);
+  act(() => toggles[1].click());
+  expect(document.querySelectorAll(".experimental-canvas")).toHaveLength(2);
+  const palette = document.querySelector<HTMLSelectElement>(
+    ".experimental-effects select",
+  )!;
+  act(() => {
+    palette.value = "2";
+    palette.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(
+    document.querySelector(".experimental-effects")?.getAttribute("data-theme"),
+  ).toBe("2");
+  expect(document.querySelector("main")?.dataset.theme).toBe("0");
+  act(() =>
+    document
+      .querySelectorAll<HTMLInputElement>(".experimental-card input")[1]
+      .click(),
+  );
+  expect(document.querySelectorAll(".experimental-canvas")).toHaveLength(1);
+  await click("Home");
+  expect(document.querySelector(".experimental-background")?.getAttribute("data-effect")).toBe("ascii");
+  expect(document.querySelector(".orb")).not.toBeNull();
+  await click("Settings");
+  await click("Experimental Effects");
+  expect(document.querySelectorAll(".experimental-canvas")).toHaveLength(0);
+});
+it("shows only the selected opt-in background and switches it off from Settings", async () => {
+  await click("Settings");
+  await click("Experimental Effects");
+  function chooseBackground(value: string) {
+    const select = [...document.querySelectorAll("label")]
+      .find((label) => label.textContent?.startsWith("App background"))
+      ?.querySelector("select")!;
+    act(() => {
+      select.value = value;
+      select.dispatchEvent(new Event("change", { bubbles: true }));
+    });
+  }
+  chooseBackground("waves");
+  expect(document.querySelector(".experimental-background")).toBeNull();
+  await click("Home");
+  expect(
+    document
+      .querySelector(".experimental-background")
+      ?.getAttribute("data-effect"),
+  ).toBe("waves");
+  expect(document.querySelector(".orb")).not.toBeNull();
+  expect(JSON.parse(localStorage.display).appBackground).toBe("waves");
+  await click("Settings");
+  await click("Experimental Effects");
+  chooseBackground("rings");
+  await click("Home");
+  expect(document.querySelectorAll(".experimental-background")).toHaveLength(1);
+  expect(
+    document
+      .querySelector(".experimental-background")
+      ?.getAttribute("data-effect"),
+  ).toBe("rings");
+  await click("Settings");
+  await click("Experimental Effects");
+  chooseBackground("off");
+  await click("Home");
+  expect(document.querySelector(".experimental-background")).toBeNull();
+});
+it("submits and replaces provisional output with the completed answer", async () => {
+  const input = document.querySelector<HTMLInputElement>(
+    "[aria-label=Command]",
+  )!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "hello");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Send");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "ask", text: "hello" },
+  });
+  update({ kind: "delta", text: "provisional" });
+  expect(document.body.textContent).toContain("provisional");
+  update({ kind: "answer", text: "finished", usage: "mock" });
+  expect(document.body.textContent).not.toContain("provisional");
+  expect(document.body.textContent).toContain("finished");
+});
+it("keeps user text literal and unknown code languages readable", async () => {
+  const input = document.querySelector<HTMLInputElement>(
+    "[aria-label=Command]",
+  )!;
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      "value",
+    )!.set!.call(input, "**literal**");
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await click("Send");
+  update({ kind: "answer", text: "```unknown\n<a>\n```", usage: "" });
+  expect(document.querySelector(".message p")?.textContent).toBe("**literal**");
+  expect(document.querySelector("pre code")?.textContent).toBe("<a>");
+  expect(document.querySelector("pre a")).toBeNull();
+});
+it("renders assistant Markdown and wraps wide GFM tables", async () => {
+  await click("Tasks");
+  update({
+    kind: "answer",
+    usage: "",
+    text: "## Report\n\n**Ready** and *verified*\n\n- one\n- two\n\n> Notes\n\n| Drive | Size |\n| --- | ---: |\n| C | 115 |",
+  });
+  const reply = document.querySelector(".message")!;
+  expect(reply.querySelector("h2")?.textContent).toBe("Report");
+  expect(reply.querySelector("strong")?.textContent).toBe("Ready");
+  expect(reply.querySelector("em")?.textContent).toBe("verified");
+  expect(reply.querySelectorAll("li")).toHaveLength(2);
+  expect(reply.querySelector("blockquote p")?.textContent).toBe("Notes");
+  expect(
+    reply.querySelector(".table-scroll table td:last-child")?.textContent,
+  ).toBe("115");
+});
+it("streams incomplete syntax and copies the final highlighted source", async () => {
+  await click("Tasks");
+  update({ kind: "delta", text: "**Draft" });
+  update({ kind: "delta", text: "**\n\n```rust\nlet x" });
+  expect(document.querySelector(".message strong")?.textContent).toBe("Draft");
+  expect(document.querySelector("pre code")?.textContent).toContain("let x");
+  const source = 'let x = "<script>";';
+  update({ kind: "answer", text: "```rust\n" + source + "\n```", usage: "" });
+  expect(document.querySelector("pre .keyword")?.textContent).toBe("let");
+  expect(document.querySelector("script")).toBeNull();
+  const writeText = vi.fn().mockResolvedValue(undefined);
+  Object.defineProperty(navigator, "clipboard", {
+    configurable: true,
+    value: { writeText },
+  });
+  await click("Copy code");
+  expect(writeText).toHaveBeenCalledWith(source);
+});
+it("blocks raw HTML, remote images and unsafe destinations in both paths", async () => {
+  await click("Tasks");
+  const text =
+    "<script>alert(1)</script>\n\n<img src=x onerror=alert(1)>\n\n![pixel](https://example.org/pixel) [safe](https://example.org/) [bad](JaVaScRiPt:alert) [data](data:text/html,abc) [file](file:///C:/x) [relative](//example.org/) [ipc](ipc://localhost)";
+  for (const kind of ["delta", "answer"] as const) {
+    update({ kind, text, usage: "" });
+    const reply = document.querySelector(".message")!;
+    expect(reply.querySelector("img,script,iframe,[onerror]")).toBeNull();
+    expect(reply.querySelectorAll("a")).toHaveLength(1);
+    expect(reply.querySelector("a")?.href).toBe("https://example.org/");
+    expect(reply.querySelector("a")?.rel).toContain("noreferrer");
+  }
+});
+function imageFile(name: string, type = "image/png") {
+  return new File(["fixture"], name, { type });
+}
+function mockImageRead() {
+  return vi
+    .spyOn(FileReader.prototype, "readAsDataURL")
+    .mockImplementation(function (this: FileReader, file) {
+      Object.defineProperty(this, "result", {
+        value: `data:${file.type};base64,Zml4dHVyZQ==`,
+      });
+      this.onload?.call(
+        this,
+        new ProgressEvent("load") as ProgressEvent<FileReader>,
+      );
+    });
+}
+function transfer(target: Element, kind: "drop" | "paste", files: File[]) {
+  const event = new Event(kind, { bubbles: true, cancelable: true });
+  Object.defineProperty(
+    event,
+    kind === "drop" ? "dataTransfer" : "clipboardData",
+    {
+      value: { files, types: ["Files"], getData: () => "" },
+    },
+  );
+  target.dispatchEvent(event);
+  return event;
+}
+it("previews picked, dropped and pasted files and sends only the images left in the draft", async () => {
+  mockImageRead();
+  const picker = document.querySelector<HTMLInputElement>(
+    '[aria-label="Select images"]',
+  )!;
+  const openPicker = vi.spyOn(picker, "click").mockImplementation(() => {});
+  await click("Attach images");
+  expect(openPicker).toHaveBeenCalledOnce();
+  Object.defineProperty(picker, "files", { value: [imageFile("picked.png")] });
+  await act(async () =>
+    picker.dispatchEvent(new Event("change", { bubbles: true })),
+  );
+  await act(async () =>
+    transfer(document.querySelector("main")!, "drop", [
+      imageFile("drop.jpg", "image/jpeg"),
+    ]),
+  );
+  await act(async () =>
+    transfer(document.querySelector('[aria-label="Command"]')!, "paste", [
+      imageFile("paste.webp", "image/webp"),
+    ]),
+  );
+  expect(
+    [...document.querySelectorAll(".attachment-draft img")].map((img) =>
+      img.getAttribute("alt"),
+    ),
+  ).toEqual(["picked.png", "drop.jpg", "paste.webp"]);
+  expect(
+    mock.invoke.mock.calls.some((args) =>
+      JSON.stringify(args).includes('"ask"'),
+    ),
+  ).toBe(false);
+  await click("Remove image 1");
+  await click("Send images to ChatGPT");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "ask", text: "", images: ["Zml4dHVyZQ==", "Zml4dHVyZQ=="] },
+  });
+  expect(document.querySelectorAll(".message img")).toHaveLength(2);
+  expect(document.querySelector(".attachment-draft")).toBeNull();
+  await click("Cancel");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "cancel" },
+  });
+  update({ kind: "error", message: "Image analysis failed" });
+  update({ kind: "busy", active: false });
+  const reuse = document.querySelector<HTMLButtonElement>(
+    'button[title="Attach drop.jpg again"]',
+  )!;
+  await act(async () => reuse.click());
+  expect(
+    document.querySelector(".attachment-draft img")?.getAttribute("alt"),
+  ).toBe("drop.jpg");
+});
+it("rejects unsupported and oversized files before reading and recovers on valid input", async () => {
+  const read = mockImageRead();
+  const main = document.querySelector("main")!;
+  await act(async () =>
+    transfer(main, "drop", [imageFile("unsupported.gif", "image/gif")]),
+  );
+  expect(document.querySelector("[role=alert]")?.textContent).toContain("PNG");
+  const tooLarge = new File(
+    [new Uint8Array(2 * 1024 * 1024 + 1)],
+    "large.png",
+    { type: "image/png" },
+  );
+  await act(async () => transfer(main, "drop", [tooLarge]));
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "2 MiB",
+  );
+  expect(read).not.toHaveBeenCalled();
+  await act(async () => transfer(main, "drop", [imageFile("valid.png")]));
+  expect(read).toHaveBeenCalledOnce();
+  expect(document.querySelector("[role=alert]")).toBeNull();
+});
+it("separates task status, activity filtering and errors", async () => {
+  await click("Tasks");
+  update({ kind: "task", id: "task1", state: "running", steps: [] });
+  await click("Cancel");
+  update({
+    kind: "task",
+    id: "task1",
+    state: "completed",
+    steps: [],
+    result: "verified fixture",
+  });
+  expect(document.body.textContent).toContain("verified fixture");
+  update({ kind: "activity", area: "model", text: "request started" });
+  update({ kind: "activity", area: "skill", text: "guide loaded" });
+  await click("Activity Console");
+  const select = document.querySelector("select")!;
+  act(() => {
+    select.value = "skill";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  expect(document.body.textContent).not.toContain("request started");
+  expect(document.body.textContent).toContain("guide loaded");
+  update({ kind: "error", message: "disconnected" });
+  expect(document.querySelector("[role=alert]")?.textContent).toContain(
+    "disconnected",
+  );
+});
+it("dismisses withdrawn notices and sends one identity-bound decision", () => {
+  update({ kind: "permission", id: "old", path: "fixture", seconds: 30 });
+  update({ kind: "dismiss" });
+  expect(document.querySelector("dialog")).toBeNull();
+  update({ kind: "permission", id: "new", path: "fixture", seconds: 30 });
+  const b = button("Approve once");
+  act(() => {
+    b.click();
+    b.click();
+  });
+  expect(
+    mock.invoke.mock.calls.filter((args) =>
+      JSON.stringify(args).includes('"decide"'),
+    ),
+  ).toHaveLength(1);
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "decide", id: "new", allow: true },
+  });
+});

@@ -1,5 +1,87 @@
 # Verification status
 
+## Phase 14 desktop preview
+
+### Experimental Effects
+
+Open Settings → Experimental Effects to try the two isolated previews. Both start off each time the page opens. The preview theme selector applies only to this page. A canvas observes pointers inside its own preview without receiving click or scroll events. A reduced-motion preference leaves a static frame. Hidden or offscreen previews stop drawing. Disabling a preview or leaving the page releases its backing canvas, frame requests, timers and observers. The effects use Canvas 2D, including on machines without WebGL. If Canvas 2D cannot initialize, a static fallback is shown. The WebGL orb is independent of both previews.
+
+The App background selector applies one effect behind the workspace using the current app theme. It defaults to Off and saves only the selected display preference. It pauses while the preview page, floating orb or a confirmation dialog is visible. Character Waves uses heavier glyphs, brighter wave crests and a more pronounced pointer ripple. The earlier performance samples below cover the original preview renderers only.
+
+Cursor Ring Field and Character Waves are independently written from the descriptions on the [Cursor Ring Field](https://www.originkit.dev/components/cursor-ring-field?preset=base) and [Character Waves](https://www.originkit.dev/components/character-waves?preset=base) pages. No Originkit component code or assets are included. Originkit documents authenticated source retrieval. The plugin repository's MIT license is separate from the provider's [component terms](https://www.originkit.dev/docs/licensing). Review any future official exports and their dependencies before integrating them.
+
+The offline Windows debug build was measured twice with an isolated WebView2 profile. The native automation script opened Settings, maximized the preview page and enabled each effect separately. It measured approximately three seconds per state across the Rust process and its six WebView2 descendants. The table shows the warmed run. FPS counts canvas draws. CPU is expressed as a fraction of one logical core. GPU reports the busiest matching engine in one sample.
+
+| Preview | FPS | CPU time / wall time | Busiest GPU engine | Total working set | Private memory |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Both off | — | 188 / 3,016 ms (6.2%) | 1% | 494.9 MiB | 246.0 MiB |
+| Cursor Ring Field | 30 | 578 / 3,016 ms (19.2%) | 3% | 488.6 MiB | 233.4 MiB |
+| Character Waves | 31 | 422 / 3,009 ms (14.0%) | 3% | 486.4 MiB | 230.3 MiB |
+
+The first run reported 31 FPS for both effects. Browser memory decreased over the test sequence even while rendering. The short sequential samples do not resolve incremental renderer memory cost. Summed working sets can include shared pages more than once. Both runs verified the toggles, navigation and clean exit. Frontend regressions exercise pointer-dependent drawing, theme isolation, disabled defaults, reduced motion, Canvas fallback and observer cleanup.
+
+All 17 frontend tests, TypeScript/Vite, Rust formatting, desktop all-target Clippy with warnings denied and the Windows debug build passed. The first Rust run hit Windows error 5 during installation of an unrelated temporary skill fixture. The fixture passed alone, and the complete serial rerun reported 476 passed, zero failed and 35 ignored. No Rust code was changed for the effects.
+
+### Image attachments
+
+The GUI uses the saved native ChatGPT model and effort for one streamed Responses request per image turn. This request carries the prompt and the approved attachments, has no tools and sets `store: false`. A model catalog that excludes images blocks dispatch. If the catalog omits modalities, the provider can admit or reject the selected model. There is no fallback. Later turns can use the retained text interpretation. Reattach a thumbnail to request details that need the original pixels. Only the two most recent image-bearing messages retain thumbnails in the GUI, within the existing message history limit.
+
+For authenticated owner acceptance, launch `target\phase13f\debug\jarvis.exe gui` after `chatgpt login` if needed. Attach a disposable screenshot and ask the model to name two visible details. Add a second PNG, JPEG or WebP and ask it to compare the two in order. Confirm they appear in the conversation, then request a follow-up detail using the interpretation or reattach an image. Verify drag-and-drop and clipboard paste in the native window. Avoid screenshots containing secrets or personal data. The automated tests use synthetic images and mock responses.
+
+The desktop-enabled suite passed 476 tests with zero failures and 35 ignored. The attachment filter passed five cases. All 14 frontend tests passed. Rust formatting, desktop all-target Clippy with warnings denied, TypeScript/Vite and the Windows debug build passed. The native offline probe found the attachment button and completed startup and shutdown. Authenticated image interpretation remains an owner acceptance check.
+
+### Google Calendar follow-up
+
+The original GUI launch path left the Google broker gates off and accepted only folder approval notices. The GUI now accepts the existing Google read and write launch flags, displays a local Calendar setup status without showing credentials or the account address, and presents the original Workspace preview through the existing broker. Calendar creation was previously owner-verified in the CLI. The GUI uses that same implementation and the native provider's configured model. The current local Google status reported signed out during diagnosis. No live Calendar request was made. The existing event schema does not expose custom reminder offsets.
+
+The offline fixture exercised capability and scope filtering, the Calendar availability prompt, stale-identity rejection, denial before dispatch and one approved write to the mock transport. The desktop-enabled suite passed 472 tests with zero failures and 35 ignored. All 12 frontend tests, formatting, TypeScript, Vite, desktop all-target Clippy and the Windows debug build passed. The rebuilt executable rejected the write flag alone and passed the offline GUI startup and shutdown probe with both Google flags. Authenticated Calendar acceptance in the GUI remains open.
+
+The owner verified the earlier Phase 13G CLI workflows on authenticated GPT-6.2 Sol Medium. System took 2,127 input and 35 output tokens. Folder took 2,134 input and 38 output tokens. Each used one planning response and verified native operations. These measurements predate the GUI.
+
+### Reproduce on Windows
+
+Follow the [desktop build instructions](../README.md#windows-desktop-preview) through the build step. Use a fresh debug session without other user activity for the optional profile. The profile runs the built-in arithmetic demo, switches window layouts, minimizes, restores and quits. It makes no model calls. Only debug builds accept the sample with the explicit environment opt-in.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --locked --features desktop --target-dir target/phase13f --all-targets -- -D warnings
+npm --prefix desktop test
+node --test tests/chrome-session.cjs
+cargo test --locked --features desktop --target-dir target/phase13f -- --quiet --test-threads=1
+$env:JARVIS_GUI_PROFILE = '1'
+try { & .\target\phase13f\debug\jarvis.exe gui }
+finally { Remove-Item Env:JARVIS_GUI_PROFILE }
+```
+
+### Offline Windows observations
+
+The desktop-enabled serial suite passed **471 tests, 0 failed, 35 ignored** (466 unit and five integration passes). The four focused Rust cases passed, including the disposable 115-byte directory through the real worker and broker. Approval, mismatched IDs, denial, cancellation, revocation and quit with a pending prompt were exercised. Seven jsdom frontend tests passed with mocked IPC, including voice phases, expiry, prompt replacement on close and duplicate decision suppression. All seven Chrome regressions passed. Formatting, all-target desktop Clippy with warnings denied, the MSVC debug desktop build, compiled GUI help and the TypeScript/Vite production build passed. Default-feature all-target Clippy also passed. Windows denied replacement of the older CLI release binary in target/phase13f twice. A fresh offline locked release CLI build in target/phase14-cli and its assistant help check passed. The desktop build was debug only. No ignored provider tests ran.
+
+Rust 1.100.1, x86_64-pc-windows-msvc, debug executable with production Vite assets. The first WebView opened but stayed at Connecting. Configured Tauri windows did not exist when the bridge tried to start. Switching to the app handle fixed the readiness handshake.
+
+| Observation | Result |
+| --- | --- |
+| Three successful probes, navigation start to UI ready effect | 397, 209 and 289 ms. Excludes native startup before navigation. |
+| Idle WebGL draws per second over the last approximately two seconds | 18.5, 18.0 and 17.9. Active 60 FPS remains a target. |
+| Floating and expanded viewport widths | 164 and 1,080 CSS pixels, visible again after restore, exit code 0 |
+| Last two probes, arithmetic dispatch to completed task event with a result | 43 and 14 ms for three local steps per run, zero inference calls |
+| Rust working set | 33 MiB first sample, 38.8 MiB early idle, 40 MiB after layout changes |
+| Host plus six owned WebView2 processes | 417.4 to 440.4 MiB summed working sets, potentially counting shared pages more than once |
+| Early idle CPU and GPU | 641 ms combined CPU over 2,170 ms wall time. Peak among 13 matching GPU engine counters was 3% in one Windows sample. |
+
+A separate startup observation timed the desktop from process launch to the accessible Ready for a task label at 1,864 ms, including accessibility polling. The same debug binary in private CLI mode reached the first greeting at 106 ms and stayed at 18.8 MiB with 0 ms recorded CPU over 2,170 ms. These are different readiness milestones and single samples. The desktop host alone held at 40.6 MiB for three seconds during that accessibility run.
+
+The short sample overlaps startup and other build activity. It cannot establish long-term stability, exclusive GPU cost, sustained frame rate or a regression against the CLI. The roughly 12-second profile includes deliberate waits. Profile output is numeric. Process measurements used a stopwatch, process working sets and CPU times, descendant PID filtering and Windows GPU counters. No authenticated streaming or audio latency was measured.
+
+### Owner walkthrough
+
+1. Launch with both flags from the README. Open Activity Console, choose Analyze system and compare steps with the final result. Switch Home and Tasks while it runs.
+2. In Files, enter a disposable directory. Deny the first prompt. Repeat, confirm the exact folder, approve and compare file counts and logical bytes. Use Settings to revoke, then confirm a fresh prompt. Close during a prompt and choose Stay. No approval should survive.
+3. Change all three palettes, density and reduced motion. Collapse, drag near a monitor edge, expand and check minimize, restore and Quit. Test mixed DPI on physical monitors where available.
+4. With existing provider setup, ask for a memory and storage summary, then a follow-up. Check streaming, cancellation and verified results. Start Gemini Live, use Talk and Finish, interrupt playback and stop. Verify disconnect handling with the owner present.
+
+Authenticated GUI chat, Calendar, voice and reconnects, real mixed-DPI dragging, sustained GPU/memory behavior and visual quality await owner acceptance. The preview has one resizable window and a compact mode. There is no tray service or single-instance guard. Provider editing, notification preferences, persistent recovery controls, browser, app control and local file mutations remain outside the GUI. Voice uses default Windows devices. No microphone-level or playback-level synchronization is claimed.
+
 ## Phase 13F model-directed read-only workflows
 
 The local baseline verification reran Windows formatting, all-target Clippy with warnings denied, the locked offline MSVC build, the focused tests, the complete serial suite and the compiled CLI smoke check. All passed. The focused run reported **47 passed, 0 failed and 0 ignored**. The full routine suite reported **462 passed, 0 failed and 35 ignored** (457 unit tests and five integration tests passed). The CLI rejected checkpoint arming and folder summary requests in a redirected private session. The checks used `target/phase13f` and did not make authenticated model calls.
@@ -67,6 +149,77 @@ Write-Host "/worker-folder-summary --checkpoint-pause `"$fixture`""
 3. Enter `/result`. Expect step 1 to be historical and step 2 to report **115 logical bytes over three files**, with category totals of 80 media, 30 archives and 5 other. The saved aggregate omits filenames. A fresh run can show the largest-file list.
 4. Enter `/worker-checkpoint discard ID`, then `/revoke-all`. Request a fresh folder summary and deny the new permission prompt. Confirm it stops before inspection. Exit and run `Compare-Object $before (Get-ChildItem -LiteralPath $fixture -File -Recurse | Get-FileHash) -Property Path,Hash`. An empty comparison confirms the file paths and contents are unchanged.
 
+## Phase 13G Part 2
+
+Windows build 26300, PowerShell 7.7, Rust 1.100.1 MSVC x64, locked offline dependencies. Local synthetic inputs only. Baseline source came from a Git archive of `5de7bb8`. Both release builds used the same Cargo profile, target directory and working directory at launch. The baseline binary was copied aside before rebuilding. Debug/test numbers below are separate from release startup. No private Chrome session, authenticated provider, real approval or personal folder was used for benchmarking.
+
+### Release process measurements
+
+For two prebuilt binaries in baseline/final order, run the following from the repository root. The benchmark only sends local status and exit commands.
+
+```powershell
+./tests/runtime-profile.ps1 -Executable @('target/phase13g-baseline/jarvis.exe','target/phase13f/release/jarvis.exe')
+```
+
+One initial observation per binary followed by ten alternating warm starts. A .NET Stopwatch measures process start to the first stdout greeting with redirected private input. The greeting precedes the console input loop. An earlier exploratory run saw 1,360 ms on the first launch of the new executable, then 68–87 ms on subsequent launches. The initial harness expected status on stdout and stopped at the first status check. The corrected harness drains diagnostics from stderr. Filesystem cache and Windows first-execution effects were not isolated. No evidence ties the Part 1 debug difference to configuration, skills or provider initialization. The typed session constructs its inference client lazily.
+
+| Release observation | 13F | 13G |
+| --- | ---: | ---: |
+| First corrected run, warm median (range) | 55.5 ms (48–77) | 50 ms (45–57) |
+| Working set after each 100 status commands | 15,245,312 B | 15,282,176 B |
+| Private bytes after each 100 commands | 2,887,680 | 2,904,064 |
+| Threads / handles in all five batches | 6 / 179 | 6 / 179 |
+| Interactive CPU time over 30 seconds | 140.625 ms | 78.125 ms |
+| Interactive working set, first → last | 24,854,528 → 24,817,664 B | 24,829,952 → 24,772,608 B |
+| Interactive private bytes, first → last | 2,916,352 → 2,854,912 | 2,850,816 → 2,752,512 |
+| Interactive threads, first → last / handles | 6 → 4 / 180 | 6 → 3 / 180 |
+
+Interactive private PTY with inherited stdin and stdout, seven refreshes of the owned process at five-second intervals per build. CPU time corresponds to 0.47% and 0.26% of one core. Scheduling and machine load varied. Each run showed stable handles and no sustained growth. One short window per build cannot establish a CPU gain or exclude long-term leaks. The console targets 50 input checks/s and the notification receiver a 250 ms timeout. Actual kernel wakeups were not traced. The existing timer allows the same runtime to service approvals, cancellation and task events. Keeping the 20 ms interval avoids adding a reader thread or increasing worst-case input delay.
+
+### Integration and worker measurements
+
+* The paired Chrome fixture reuses one local pipe for 32 sequential, ID-checked simulated tab-list replies. Three test-profile batches before and after the wait change took **500.18–503.00 ms → 52.57–58.85 ms**, medians **501.79 → 56.65 ms** (88.7% lower). The wait backs off from 1 to 15 ms on empty reads. A slow response may incur a few more early checks. No new connection, repeated dispatch or change to authorization, stop checks, timeouts, peer validation or cleanup. This excludes Chrome rendering, extension execution and network latency. The isolated browser retains its separate owned-process lifetime and private transport.
+* Window queries now read geometry and show state only for matches, still verifying the identity before issuing a reference. No live desktop speedup was measured. Process snapshots already release the snapshot before CPU sampling. Existing process handles, COM cleanup, app launch, positioning, audio readback, battery and foreground checks were retained. No permission or discovery cache was added.
+* A fresh final test-profile batch of 21 mocked exchanges per condition measured empty history **1,047 µs** (723–1,239) and constrained history **3,698 µs** (2,172–4,616). Relative to 13F medians these are +36.7% and −70.0%. Part 1 isolated medians were lower. Empty history showed no consistent latency win. The same serialized sizes held at 7,052 and 11,198 bytes (−457 B each). A two-skill synthetic catalogue contributed 221 B of escaped metadata, excluding the guide and loading schema. The test confirmed no unselected body. Preserve selective loading. No measured token, first-token, cached-input, live quality or provider latency change.
+* One mocked proposal and two native CPU/memory calls took under 1 ms for proposal plus submission and 252 ms execution including intentional CPU sampling. The three-file worker measured 3 ms, 1,061 report bytes and zero inference. A separate paused run produced 699 B aggregate JSON and a 1,134 B protected file. Recovery took 32 ms with simulated approval and no second scan. One mock cancellation took 51 µs. These single observations are descriptive only.
+* 100 serializations took 2.542 ms. One protected folder save took 3.839 ms. Forty protected arithmetic commits following warmup measured median 3.917 ms and reported p95 5.310 ms. These include validation, DPAPI, staging, flush and replacement. Flush time alone was not isolated. Durable writes dominate encoding. Keep the lock, validated reread after authorization, size limit and atomic replacement. Checkpoint failures now surface as `Checkpoint` instead of `ProviderFailure`.
+
+The final script rerun after bounding startup-banner handling measured 71 ms (61–83) versus 69 ms (60–96) for ten warm launches each. Initial observations were 149 and 86 ms. Five batches again held steady at six threads and 179 handles. The second run's working set/private bytes were 15,298,560/2,924,544 versus 15,278,080/2,854,912. The ranges overlap. No cold-start or sustained startup improvement is claimed.
+
+### Alternating native fixtures
+
+To separate run-to-run variation from code changes, the archived 13F test build received the same storage fixture and test-only resource instrumentation. Both binaries ran `bounded_inventory_profile` and `windows_reports_live_resource` serially in order A B B A A B, each in a fresh process. Each inventory followed a reference survey of the same disposable nested directory, with ZIP, MP3, TXT and uppercase MSI names and lengths cycling from 0 to 30. Times exclude fixture setup. Both implementations matched the reference logical total and all eight ranked paths including ties. Private process bytes and handle counts were sampled every 50 ms across both tests, including setup and teardown. These are sampled process peaks, not allocator counts.
+
+| Median (range) | 13F | 13G | Median change |
+| --- | ---: | ---: | ---: |
+| 256 files, ms | 41.21 (35.38–61.09) | 38.51 (35.64–43.07) | −6.6% |
+| 2,048 files, ms | 330.52 (320.12–348.19) | 335.74 (271.76–345.86) | +1.6% |
+| 10,000 small-file aggregation updates, six samples, ms | 20.60 (15.73–26.59) | 15.88 (11.89–22.52) | −22.9% |
+| 1,000 memory/uptime pairs, ms | 2.802 (1.909–3.079) | 3.837 (2.959–3.936) | +36.9% |
+| Mounted capacity, µs | 291 (245–360) | 350 (240–550) | +20.3% |
+| Sampled peak private bytes | 2,826,240 (2,777,088–2,838,528) | 2,801,664 (2,764,800–2,822,144) | −0.9% |
+| Sampled peak handles | 188 (188–189) | 187 (186–187) | −1 |
+
+Median inventory throughput was approximately 6,212 → 6,647 files/s at 256 and 6,196 → 6,100 files/s at 2,048. The resource functions were unchanged. Timings vary with system load. Earlier non-interleaved 2,048-file medians were 213 and 309 ms. The alternating check did not reproduce such a large difference. A trial replacing metadata retrieval with a special Windows branch added complexity without a reliable win and was removed. The retained optimization only skips file age calculation and below-cutoff owned ranking rows for inventories. The existing 12,045-entry full survey took 2,073 ms (about 5,810 entries/s) with a 3,272-byte summary. Verification of 128 simulated indexed candidates took 182 ms. Neither measurement establishes an improvement over historical runs. Hardlink skipping, excluded names, inaccessible records, depth, time, cancellation, reparse checks and partial reporting remain enforced.
+
+### Verification and limitations
+
+Windows formatting, all-target Clippy with warnings denied, debug and release MSVC builds and redirected private smoke passed. The release assistant retained Sol Medium and rejected checkpoint arming and folder inspection without the local console. Focused Rust subsystems **255 passed, 0 failed, 14 ignored**. Full routine suite **467 passed, 0 failed, 35 ignored** (462 unit and five integration passed). Node Chrome fixtures **7/7 passed**. Repeated test counts are excluded from the routine total.
+
+The stress fixture runs 128 sequential submissions covering 32 simulated failures, 96 successes, 128 rejected overlaps, bounded history and shutdown. Five independent checkpoint cycles each restored committed inventory with a fresh decision and zero repeated scans. Cancellation at the approval prompt prevents dispatch. Existing owned-process termination, checkpoint-write cancellation, timeout, protected-store, denied access, lease revocation, missing-window, native API failure and browser disconnect regressions ran in the suite. Twelve provider, queue, planning, cancellation and pipe failures/recovery cases passed five additional serial runs. To reproduce after the Part 1 build steps, use the following in PowerShell.
+
+```powershell
+cargo build --release --offline --locked --target-dir target/phase13f
+cargo test --offline --locked --target-dir target/phase13f --bin jarvis -- bounded_inventory_profile repeated_local_pipe windows_reports_live_resource skill_turn_discovers checkpoint_cycles checkpoint_fixture_commit_latency survey_crosses_old --test-threads=1 --nocapture
+1..5 | ForEach-Object {
+    cargo test --offline --locked --target-dir target/phase13f --bin jarvis -- partial_or_done_sentinel incomplete_response_never malformed_wire_calls absent_header_still cancellation_drops_active provider_disconnect_is_reported workflow_proposals_fail_closed chrome_cancellation_and_revocation chrome_closed_extension_pipe worker_cancellation_before model_plan_timeout bounded_queue_stress --test-threads=1 --quiet
+    if ($LASTEXITCODE) { throw 'Stress run failed' }
+}
+node --test tests/chrome-session.cjs
+```
+
+Optional owner comparison only: use the Phase 13F walkthrough above with `target/phase13f/release/jarvis.exe`, one fresh session per prompt, identical fixture and enabled skills, and `$env:JARVIS_BENCHMARK='1'` in a dedicated PowerShell window. Record model, effort, calls, selected operations, output correctness, usage and provider-round timings separately from approval waits. Missing cached tokens are unknown. First-text timing requires separate instrumentation. The existing Phase 13F live results remain historical. No paid calls or personal browser tests ran. Real Chrome, interactive voice, desktop and live provider performance remain unmeasured in Part 2. See [backend readiness](architecture.md#phase-13g-integration-and-gui-readiness).
+
 ## Phase 13G.1 profiling baseline
 
 | Source | Measured baseline |
@@ -81,7 +234,44 @@ Write-Host "/worker-folder-summary --checkpoint-pause `"$fixture`""
 
 The earlier redirected measurement is historical. The Phase 13E and 13F interactive idle CPU and memory, peak working set and live stage latencies remain unmeasured. The 250 ms CPU sampling interval measures the resource being inspected. It does not measure the assistant's own CPU use. The owner confirmed live memory and mounted-drive readings without supplying numerical values for this baseline.
 
-Phase 13G.1 should measure startup and sustained idle CPU, working set and private bytes in normal interactive mode, with redirected mode as a control. Separate provider round-trip, validation, queueing, approval wait and worker time on the same system and folder workloads. Repeat controlled scans at multiple sizes and separate checkpoint write and flush time from restart, reauthorization and recovery. Report distributions and the fixture, build and host conditions.
+### Part 1 local results
+
+Compared local baseline `5de7bb8` with the working tree on Windows build 26300, Rust 1.100.1 x86_64-pc-windows-msvc, PowerShell 7.7 and unoptimized Cargo test/dev profiles in `target/phase13f`. No authenticated calls. Run these sequentially from the project root to avoid Windows executable locks.
+
+```powershell
+cargo fmt --all -- --check
+cargo clippy --offline --locked --target-dir target/phase13f --all-targets -- -D warnings
+cargo build --offline --locked --target-dir target/phase13f
+cargo test --offline --locked --target-dir target/phase13f --bin jarvis -- conversation:: agent::worker:: permissions:: task:: --test-threads=1 --quiet
+cargo test --offline --locked --target-dir target/phase13f -- --test-threads=1 --quiet
+cargo test --offline --locked --target-dir target/phase13f --bin jarvis -- core_request_profile workflow_proposal_queues folder_fixture_reports folder_checkpoint_restores worker_cancellation_before --nocapture --test-threads=1
+```
+
+Formatting, Clippy with warnings denied and MSVC build passed. **111 focused passed**. **463 routine passed, 0 failed, 35 ignored** (458 unit and five integration passed). The initial full run overlapped a CLI smoke check and Cargo could not replace jarvis.exe. The sequential rerun passed. The redirected private executable displayed Sol Medium and refused checkpoint arming and folder access. All five benchmark tests passed on each repeat.
+
+| Local fixture | Before | After |
+| --- | ---: | ---: |
+| Empty history, serialized request | 7,509 B | 7,052 B |
+| Instructions / all tool schemas | 3,200 / 4,018 B | 2,926 / 3,835 B |
+| Proposal schema alone (included above) | 726 B | 543 B |
+| Empty history, median mock exchange | 766 µs | 475–548 µs |
+| Constrained history, serialized request | 11,655 B | 11,198 B |
+| Constrained history, median mock exchange | 12,326 µs | 2,178–2,414 µs |
+| Mock proposal including queue submission | 1 ms | 0–1 ms |
+| Memory + CPU execution, two native calls | 252 ms | 252 ms |
+| Three-file inventory / resume including fixture approval | 2 / 34 ms | 1–2 / 34–38 ms |
+| Private redirected start to greeting, median (range) | 52 (47–70) ms | 63 (56–90) ms |
+| Redirected working set / private bytes, sampled range in bytes | 18,948,096–18,952,192 / 3,543,040–3,624,960 | 18,948,096–18,968,576 / 3,600,384–3,612,672 |
+
+One baseline batch and three isolated repeat batches after the change. Each request batch measures 21 independent typed greetings per case through response handling, including mock JSON decoding and strict schema checks. No skills, memory or external integrations enabled. One mock response per exchange. Empty-history individual samples ranged from 491–1,715 µs before and 434–1,043 µs after. Constrained samples ranged from 11,416–13,656 µs before and 1,789–3,382 µs after. A separate first post-change check during build activity had medians of 1,059 and 3,817 µs. Short timings are load-sensitive. No timing thresholds in tests.
+
+The constrained case sets a 12,288-byte budget with 16 two-message turns including escaped quotes and Unicode. Both versions kept the newest two turns. The default budget is 262,144 bytes. Previously, dropping 14 groups meant 15 full serializations. Rust now uses existing encoded lengths plus array commas to trim the oldest complete groups together, then serializes again to enforce the hard limit. Optional context still drops first. The ordinary request saves 457 serialized bytes by consolidating repeated routing guidance and schema prose. Later rounds lose the first-response guide along with its tool. Tool names, argument restrictions and Rust checks remain unchanged. Turn selection and snapshots now project IDs or compact excerpts under one lock per snapshot, avoiding full task and worker evidence clones. No change to tool availability, checkpoint format, scheduling or approval logic.
+
+Worker timings use one pre-change and three post-change samples per workflow. Recovery restored the original inventory without rescanning. The report remained 1,061 bytes and post-change DPAPI files ranged from 1,118 to 1,134 bytes. Additional post-change instrumentation measured 27–193 µs from task creation to start and 3–11 µs per synthetic broker decision across 12 submissions. Human approval time is excluded. Across three runs, 1,000 summaries took 199–481 µs, 100 record serializations took 2,696–4,667 µs, a fresh protected save took 5,937–10,607 µs including validation, encryption and durable replacement, and cancellation of the waiting mock step to terminal event took 26–30 µs. No claim of faster checkpointing or cancellation. The CPU tool intentionally samples for 250 ms.
+
+For startup, time five fresh `assistant --private` processes with a .NET Stopwatch from Process.Start to the first stdout greeting with stdin/stdout redirected. Keep stdin open, refresh Process counters every second for four samples on the first three launches, then send `/exit`. Both builds showed six threads, 178 handles and 0 ms observed CPU delta per three-second window, with no within-window memory growth. One additional post-change interactive private Windows PTY run reached the prompt, used six threads, 180 handles, 19,492,864 working-set bytes and 3,604,480 private bytes, stable across four samples. CPU increased 31.25 ms over three seconds. These short samples cannot establish sustained idle behavior or a startup regression. Interactive greeting latency was not timed. The local console checks input every 20 ms and the notification receiver uses a 250 ms timeout. The worker waits on its queue. No new pollers or caches.
+
+**Part 2 priorities.** Repeat interleaved release-build startup and longer interactive idle measurements before changing console or notification timing. Profile large trees and separate flush time from DPAPI. Compare equivalent authenticated prompts for response quality, provider latency, time to first text delta and actual input, output and cached tokens. Existing benchmark mode reports round time and usage where returned. Mock byte counts cannot establish token savings or provider cache hits. The optional skill catalogue is bounded to one sixth of the context and omitted on overflow. Measure enabled catalogue sizes separately before changing discovery. No caching hints or provider substitutions were introduced.
 
 ## Phase 13D crash recovery and reliability
 

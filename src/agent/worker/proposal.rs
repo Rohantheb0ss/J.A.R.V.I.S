@@ -70,7 +70,7 @@ pub(crate) fn definition(details: bool, metadata: bool) -> Value {
         "type":"function",
         "name":TOOL,
         "strict":true,
-        "description":"On the first response to a direct user request for fresh local resource readings or a folder inventory, propose one read-only workflow as the only tool call. Rust runs it and reports verified results. Use only the requested operations. Normal conversation can answer directly.",
+        "description":"Propose only requested read-only checks. Rust validates, queues and reports verified results.",
         "parameters":{
             "type":"object","additionalProperties":false,"required":["operations","folder"],
             "properties":{

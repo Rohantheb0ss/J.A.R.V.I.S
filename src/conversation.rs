@@ -25,6 +25,7 @@ const MAX_MESSAGE_BYTES: usize = 16 * 1024;
 pub(crate) struct Session {
     client: Option<chatgpt::Client>,
     model: Option<String>,
+    image_input: Option<bool>,
     history: History,
     web: web::Web,
     documents: documents::Documents,
@@ -115,6 +116,7 @@ impl Session {
         Self {
             client: None,
             model: None,
+            image_input: None,
             history: History::new(config.chatgpt.history_turns),
             web: web::Web::default(),
             documents: documents::Documents::default(),
@@ -131,8 +133,39 @@ impl Session {
         direct_input: bool,
         signal: &mut watch::Receiver<u64>,
     ) -> Result<Answer> {
+        self.reply_inner(config, actions, message, direct_input, signal, Vec::new())
+            .await
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn reply_with_images(
+        &mut self,
+        config: &Config,
+        actions: &Actions<'_>,
+        message: &str,
+        signal: &mut watch::Receiver<u64>,
+        images: Vec<Value>,
+    ) -> Result<Answer> {
+        let message = if message.trim().is_empty() {
+            "Describe the attached images."
+        } else {
+            message
+        };
+        self.reply_inner(config, actions, message, true, signal, images)
+            .await
+    }
+
+    async fn reply_inner(
+        &mut self,
+        config: &Config,
+        actions: &Actions<'_>,
+        message: &str,
+        direct_input: bool,
+        signal: &mut watch::Receiver<u64>,
+        images: Vec<Value>,
+    ) -> Result<Answer> {
         let started = Instant::now();
-        let checkpoint = if direct_input {
+        let checkpoint = if direct_input && images.is_empty() {
             self.history.workflow_checkpoint.take()
         } else {
             None
@@ -174,9 +207,17 @@ impl Session {
             if let Some(ui) = &mut self.application_ui {
                 ui.image_input = selected.image_input;
             }
+            self.image_input = selected.image_input;
             self.model = Some(selected.model.clone());
         }
         let selected = self.model.as_deref().expect("selected model");
+        if !images.is_empty() {
+            return tokio::select! {
+                biased;
+                _ = signal.changed() => Err(Error::Cancelled),
+                result = vision::attachments(&mut session, selected, effort, self.image_input, message, images, &mut self.history) => result,
+            };
+        }
         let mut google = google::Turn::new(
             actions.manager.permissions(),
             config.google.time_zone.as_deref(),
@@ -296,6 +337,10 @@ trait Model {
 
 impl Model for AgentSession<'_> {
     async fn turn(&mut self, request: Vec<u8>) -> Result<Completion> {
+        #[cfg(feature = "desktop")]
+        if let Some(mut stream) = crate::desktop::stream() {
+            return self.round(request, &mut stream).await;
+        }
         self.round(request, &mut io::sink()).await
     }
 }
@@ -313,10 +358,8 @@ async fn respond(
     validate_message(request.message)?;
     let scope = actions.capabilities();
     let mut tools = tool_definitions(scope);
-    let mut instructions = format!(
-        "{}\nUse task IDs internally. If a new task can be assessed immediately without local data, answer directly. Clarify only as needed.",
-        scope.model_instructions()
-    );
+    let mut instructions = scope.model_instructions();
+    instructions.push_str("\nKeep task IDs internal.");
     let permissions = actions.manager.permissions();
     let mut ui = request
         .application_ui
@@ -348,7 +391,6 @@ async fn respond(
             .as_array_mut()
             .expect("task tools")
             .push(proposal::definition(detailed, scope.runtime_files));
-        instructions.push_str("\nOn the first response, prefer propose_read_only_workflow for a direct request for supported live resource readings or an exact folder inventory. Make it the sole call. Use only this message's intent and exact path. Ask when the target is ambiguous. If a needed capability is unavailable, explain the limitation. Other task routes remain available. A workflow requires normal local authorization.");
     }
     if foreground_ui {
         // No conversational delegation is available in this mode. Do not
@@ -447,6 +489,12 @@ async fn respond(
     if let Some(workspace) = &google {
         instructions.push('\n');
         instructions.push_str(google::GUIDE);
+        if !google_definitions
+            .iter()
+            .any(|t| t["name"] == "calendar_create_event")
+        {
+            instructions.push_str(" Calendar event creation requires a local --allow-google --allow-google-writes session and Google Calendar write consent. If a user requests creation and the tool is absent, direct them to the local Google setup or 'jarvis google status'. Do not infer that the account is disconnected just because a write tool is absent.");
+        }
         instructions.push_str(&format!(" Current timestamp: {}.", workspace.clock()));
         if let Some(policies) = workspace.policy_hint() {
             instructions.push_str(&format!(" Local Workspace policies: {policies}."));
@@ -562,6 +610,10 @@ async fn respond(
     let mut usage = Usage::default();
     let benchmark = crate::agent::benchmark_enabled();
     let mut pending_delivery = Vec::new();
+    let base_len = instructions.len();
+    if planning {
+        instructions.push_str(PLANNING_GUIDE);
+    }
     while usage.rounds < desktop.limit(request.limits) {
         let round = usage.rounds;
         let left = desktop.limit(request.limits) - round;
@@ -605,7 +657,7 @@ async fn respond(
                 input.remove(index);
                 continue;
             }
-            let Some(oldest) = history_groups.pop_front() else {
+            if history_groups.is_empty() {
                 if ui_only {
                     return Ok(Answer {
                         text: desktop.partial("Desktop request size limit reached.".into()),
@@ -616,8 +668,21 @@ async fn respond(
                 return Err(Error::Setup(
                     "This conversation reached its request-size limit.".into(),
                 ));
-            };
-            input.drain(..oldest);
+            }
+            // Only a suffix of whole turns remains. Each item precedes the
+            // current message, so removing it also saves one JSON comma.
+            let excess = body.len() - request.limits.context_bytes;
+            let mut removed = 0;
+            let mut bytes = 0;
+            while let Some(items) = history_groups.pop_front() {
+                let index = history.entries.len() - history_groups.len() - 1;
+                bytes += history.entries[index].1 + items;
+                removed += items;
+                if bytes >= excess {
+                    break;
+                }
+            }
+            input.drain(..removed);
         };
         if document_only && document.as_ref().is_some_and(|docs| !docs.recheck()) {
             return Err(Error::Setup(
@@ -728,6 +793,8 @@ async fn respond(
             document_delivery = 0;
         }
         if round == 0 && skill_index.is_some() {
+            #[cfg(feature = "desktop")]
+            crate::desktop::skill("Catalogue advertised");
             trace(format!(
                 "[skills] Enabled catalogue received by model: {}",
                 advertised.join(", ")
@@ -775,6 +842,7 @@ async fn respond(
             });
         }
         if round == 0 && planning {
+            instructions.truncate(base_len);
             tools[0]["tools"]
                 .as_array_mut()
                 .expect("task tools")
@@ -1217,7 +1285,7 @@ async fn respond(
                     }
                     None => interaction::Fault(
                         "permission_denied",
-                        "Google Workspace tools require local assistant --allow-google and approval.",
+                        "Google Workspace tools require --allow-google on the local assistant or GUI and local approval.",
                     ).response(),
                 },
                 _ if google_only && !(document_only && action_name(&call).is_some_and(documents::is_tool)) => interaction::Fault(
@@ -1268,6 +1336,8 @@ async fn respond(
                                 .min(request.limits.context_bytes / 3),
                             |selected| {
                                 if let Some((name, version)) = selected {
+                                    #[cfg(feature="desktop")]
+                                    crate::desktop::skill("Guide selected");
                                     label = format!("{name}@{version}");
                                     trace(format!("[skills] Model selected {label}"));
                                 }
@@ -1278,6 +1348,8 @@ async fn respond(
                     match result {
                         Ok(data) => {
                             if data["status"] == "loaded" {
+                                #[cfg(feature="desktop")]
+                                crate::desktop::skill("Guide loaded");
                                 trace(format!("[skills] {label} loaded locally"));
                                 pending_delivery.push(label);
                             } else {
@@ -1369,6 +1441,8 @@ async fn respond(
         "This conversation reached its turn limit.".into(),
     ))
 }
+
+const PLANNING_GUIDE: &str = "\nFirst response: prefer propose_read_only_workflow alone for supported live readings or exact folder inventory. Use only current intent and path. Clarify ambiguity, explain unavailable capabilities. Local approval rules apply.";
 
 fn json_bytes(value: &impl serde::Serialize) -> usize {
     serde_json::to_vec(value)
@@ -1560,6 +1634,104 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn attachment_turn_uses_selected_model_and_only_retains_text() {
+        let mut model = fixture([completion("A visible green label.", vec![])]);
+        let mut history = History::new(4);
+        let images = vec![
+            json!({"type":"input_image","image_url":"data:image/png;base64,first"}),
+            json!({"type":"input_image","image_url":"data:image/webp;base64,second"}),
+        ];
+        let answer = super::vision::attachments(
+            &mut model,
+            "gpt-6.2-sol",
+            Some("medium"),
+            Some(true),
+            "Compare the images",
+            images,
+            &mut history,
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer.text, "A visible green label.");
+        let request = &model.requests[0];
+        assert_eq!(request["model"], "gpt-6.2-sol");
+        assert_eq!(request["reasoning"]["effort"], "medium");
+        assert_eq!(request["store"], false);
+        assert_eq!(request["stream"], true);
+        assert!(request.get("tools").is_none());
+        assert_eq!(
+            request["input"][0]["content"][0]["text"],
+            "Compare the images"
+        );
+        assert_eq!(request["input"][0]["content"].as_array().unwrap().len(), 3);
+        assert_eq!(request["input"][0]["content"][1]["type"], "input_image");
+        assert_eq!(
+            request["input"][0]["content"][2]["image_url"],
+            "data:image/webp;base64,second"
+        );
+        let next = json!(history.context().0).to_string();
+        assert!(next.contains("green label") && !next.contains("base64"));
+    }
+
+    #[tokio::test]
+    async fn attachment_turn_rejects_unsupported_models_and_does_not_replay_failed_images() {
+        let mut model = fixture([
+            Err(Error::ChatGptResponse {
+                code: "image_input_unsupported".into(),
+                message: "provider-echoed-image".into(),
+            }),
+            completion("A second attempt succeeded.", vec![]),
+        ]);
+        let mut history = History::new(4);
+        let images =
+            || vec![json!({"type":"input_image","image_url":"data:image/png;base64,fixture"})];
+        let error = super::vision::attachments(
+            &mut model,
+            "selected",
+            None,
+            Some(false),
+            "Analyze",
+            images(),
+            &mut history,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("No image was sent"));
+        assert!(model.requests.is_empty());
+        let error = super::vision::attachments(
+            &mut model,
+            "selected",
+            None,
+            None,
+            "Analyze",
+            images(),
+            &mut history,
+        )
+        .await
+        .err()
+        .unwrap();
+        assert!(error.to_string().contains("rejected image input"));
+        assert!(history.context().0.is_empty());
+        assert_eq!(model.requests.len(), 1);
+        assert_eq!(model.requests[0]["model"], "selected");
+        assert!(
+            super::vision::attachments(
+                &mut model,
+                "selected",
+                None,
+                None,
+                "Try again",
+                images(),
+                &mut history
+            )
+            .await
+            .is_ok()
+        );
+        assert_eq!(model.requests.len(), 2);
+    }
+
+    #[tokio::test]
     async fn application_ui_turn_rejects_mixed_task_calls_and_keeps_its_reply_out_of_history() {
         let (manager, _worker) = TaskManager::new();
         manager.permissions().enable();
@@ -1658,6 +1830,74 @@ mod tests {
             |_| {},
         )
         .await
+    }
+
+    #[tokio::test]
+    async fn core_request_profile_preserves_recent_complete_turns() {
+        let (manager, _worker) = TaskManager::new();
+        let actions = actions(&manager);
+        for turns in [0, 16] {
+            let mut samples = Vec::new();
+            for _ in 0..21 {
+                let mut history = History::new(16);
+                for i in 0..turns {
+                    history.keep(vec![
+                        json!({"role":"user","content":format!("fixture {i}")}),
+                        json!({"role":"assistant","content":"é\"".repeat(500)}),
+                    ]);
+                }
+                let mut model = fixture([completion("ok", vec![])]);
+                let started = Instant::now();
+                respond(
+                    &mut model,
+                    &actions,
+                    Request {
+                        model: "test-model",
+                        effort: None,
+                        message: "hello",
+                        direct_input: true,
+                        limits: AgentLimits {
+                            context_bytes: 12288,
+                            ..Default::default()
+                        },
+                        skills: None,
+                        web: None,
+                        documents: None,
+                        application_ui: None,
+                        google: None,
+                    },
+                    &mut history,
+                    actions.begin_turn(),
+                    |_| {},
+                )
+                .await
+                .unwrap();
+                samples.push(started.elapsed().as_micros());
+                assert_eq!(model.requests.len(), 1);
+                let body = &model.requests[0];
+                let input = body["input"].as_array().unwrap();
+                assert!(json_bytes(body) <= 12288);
+                assert_eq!(input.last().unwrap()["content"], "hello");
+                if turns > 0 {
+                    assert!(input.len() > 2 && input.len() < 34);
+                    assert_eq!(input[input.len() - 4]["content"], "fixture 15");
+                    assert_eq!(input.len() % 2, 0);
+                }
+                if samples.len() == 21 {
+                    samples.sort_unstable();
+                    eprintln!(
+                        "turns={turns} bytes={} instructions={} tools={} items={} min/median/max us={}/{}/{}",
+                        json_bytes(body),
+                        json_bytes(&body["instructions"]),
+                        json_bytes(&body["tools"]),
+                        input.len(),
+                        samples[0],
+                        samples[10],
+                        samples[20]
+                    );
+                }
+            }
+        }
     }
 
     #[tokio::test]
@@ -3139,6 +3379,17 @@ mod tests {
         assert_eq!(
             last_output(&malformed)["error"]["code"],
             "invalid_arguments"
+        );
+        assert!(
+            malformed.requests[0]["instructions"]
+                .as_str()
+                .unwrap()
+                .contains(PLANNING_GUIDE)
+        );
+        assert!(
+            !malformed.requests[1]
+                .to_string()
+                .contains(crate::agent::worker::proposal::TOOL)
         );
         assert!(!manager.has_active());
         let mut duplicated = fixture([

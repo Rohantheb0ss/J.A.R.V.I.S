@@ -362,6 +362,15 @@ mod tests {
     #[test]
     fn windows_reports_live_resource_data_and_handles_an_unmounted_drive() {
         let cancel = ToolCancellation::default();
+        let start = Instant::now();
+        for _ in 0..1000 {
+            std::hint::black_box(memory().unwrap());
+            std::hint::black_box(uptime());
+        }
+        eprintln!(
+            "1000 memory and uptime pairs {} us",
+            start.elapsed().as_micros()
+        );
         let reading = cpu(&cancel).unwrap();
         assert!(reading["sample_ms"].as_u64().unwrap() >= 250);
         assert!((0.0..=100.0).contains(&reading["cpu_percent"].as_f64().unwrap()));
@@ -369,7 +378,9 @@ mod tests {
         let before = uptime()["uptime_ms"].as_u64().unwrap();
         assert!(uptime()["uptime_ms"].as_u64().unwrap() >= before);
         assert!(battery().unwrap().get("battery_present").is_some());
+        let start = Instant::now();
         let all = storage(DriveArgs { drive_letter: None }, &cancel).unwrap();
+        eprintln!("mounted capacity {} us", start.elapsed().as_micros());
         let rows = all["drives"].as_array().unwrap();
         assert!(rows.iter().any(|row| {
             row["drive_type"] == "fixed"

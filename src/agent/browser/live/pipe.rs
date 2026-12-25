@@ -252,6 +252,7 @@ impl Connection {
                     12
                 });
             let mut pending = Vec::new();
+            let mut delay = 1;
             loop {
                 check()?;
                 if Instant::now() >= deadline {
@@ -292,7 +293,9 @@ impl Connection {
                     return Err(disconnected());
                 }
                 if available == 0 {
-                    std::thread::sleep(Duration::from_millis(15));
+                    // Fast local replies should not pay the slow-page polling interval.
+                    std::thread::sleep(Duration::from_millis(delay));
+                    delay = (delay * 2).min(15);
                     continue;
                 }
                 let mut chunk = [0; 8192];
@@ -400,6 +403,33 @@ mod tests {
             handle.join().unwrap();
         }
     }
+    #[test]
+    fn repeated_local_pipe_exchanges_reuse_the_paired_session() {
+        let (server, key) = Connection::new().unwrap();
+        let mut client = Connection::fixture_pipe(&key);
+        let peer = std::thread::spawn(move || {
+            for n in 0..32 {
+                let request: Value =
+                    serde_json::from_slice(&receive(&mut client).unwrap()).unwrap();
+                let reply = json!({"id":request["id"],"sequence":n});
+                client
+                    .write_all(&frame(reply.to_string().as_bytes()).unwrap())
+                    .unwrap();
+            }
+            let _ = receive(client);
+        });
+        let start = Instant::now();
+        for n in 0..32 {
+            let reply = server
+                .exchange(&json!({"action":"list"}), &|| Ok(()), |_| {})
+                .unwrap();
+            assert_eq!(reply["sequence"], n);
+        }
+        eprintln!("32 pipe exchanges {} us", start.elapsed().as_micros());
+        server.revoke();
+        peer.join().unwrap();
+    }
+
     #[test]
     fn local_pipe_correlates_frames_and_progress() {
         let (server, key) = Connection::new().unwrap();

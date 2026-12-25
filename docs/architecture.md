@@ -2,6 +2,31 @@
 
 The Rust binary uses a single-thread Tokio runtime for provider I/O. Codex chat forwards requests to one child process. Native ChatGPT uses asynchronous HTTPS in the Rust process. Both text clients use a blocking reader that forwards terminal lines through a bounded channel, allowing Ctrl+C handling independently of stdin.
 
+## Phase 13G integration and GUI readiness
+
+The following checklist records the pre-GUI assessment. See the Phase 14 implementation below for current coverage.
+
+**Ready with small prerequisites.** Keep one backend owner for the Tokio runtime, conversation session, permission broker and serialized task manager. A future interface can send typed input to `conversation::Session::reply` with the existing interaction actions. Gemini delegates through shared Rust task controls, with its own voice session and restricted capabilities. The worker admits one active objective and can queue an explicitly targeted replacement. A busy response still rejects unrelated overlapping work.
+
+* Subscribe to `TaskManager::subscribe` for state, progress and worker output. Reconcile missed broadcast events through status and result snapshots, including terminal errors. Use the existing cancellation signal and wait for worker retirement. Do not assume every completed tool stream means the whole task succeeded.
+* Direct typed responses currently return an assembled answer. The foreground model passes a sink to the streaming client. Add a bounded presentation callback for safe text and diagnostics before wiring live rendering. Keep approval payloads, raw provider events and intermediate tool arguments out of that channel.
+* Move the trusted presentation decisions out of the terminal loop before enabling GUI approvals. Consume broker notices privately, bind the visible prompt to its exact pending request, and call the existing decision method only from a fresh local action. Preserve console-only restrictions until equivalent GUI checks exist. Losing the interface must invalidate stale prompts.
+* Keep provider connections and task ownership independent of view lifetime. Minimize/restore should preserve subscriptions or reconcile. Explicit exit must cancel, retire workers and revoke leases.
+
+## Phase 14 desktop workspace
+
+The optional `desktop` feature embeds the Vite assets in a single Tauri 2 window. The main thread owns Windows events. A helper thread runs the existing current-thread Tokio assistant with one conversation, task manager, broker and worker. An eight-message control channel carries typed inputs to this owner. The task manager still serializes operations. The shell uses the app handle because configured windows become available only when Tauri starts its event loop.
+
+React subscribes before requesting `ready`. The `assistant` event carries a tagged Rust enum. Ready reports configured model, effort and capability gates. Busy and voice report turn and audio state. Delta is provisional streaming text. Answer replaces it with final text and usage. Task carries the current state, workflow objective, step outcomes, historical flags and a bounded result excerpt or error category. Status snapshots reconcile lagged task events. Permission and dismiss belong to a separate modal. Only a fresh local decision can reach the pending broker request. See [security](../SECURITY.md#desktop-preview).
+
+The optional Activity Console retains 120 events in the view. It distinguishes skill catalogue exposure, selection and successful loading. Worker progress and terminal step outcomes come from Rust. Model proposals cannot mark steps verified. The UI keeps 16 recent task cards, 24 messages and up to 65,536 streaming characters. Settings reads checkpoint status on demand. Recovery and persistent goals remain CLI operations.
+
+Space Grotesk and three local theme palettes supply surface, text, tone and accent tokens. A WebGL point buffer uses 2,500, 6,500 or 10,000 particles with lower density under sustained frame pressure. Motion follows real backend phases, without microphone amplitude sampling. Reduced motion draws a static frame. Hiding pauses rendering and unmounting releases the program and buffer. A CSS fallback covers unavailable WebGL. Floating mode resizes the same window, clamps placement to monitor work areas and pins only by preference. Minimize and view switches keep subscriptions. Quit signals cancellation and waits for worker retirement.
+
+The Windows assistant polls console records every 20 ms with skipped missed ticks. A blocking read on the single runtime thread would stall other events. Input records already queued at an approval boundary cannot accept the new request. Notification message processing uses an independent timed receiver. No new input thread was added.
+
+Chrome's existing local pipe uses a short initial wait after an empty read, doubling to the former 15 ms ceiling while awaiting the same response. This changes neither action dispatch nor deadlines. The wait occurs inside an exchange only. Folder inventories count all eligible rows but avoid owning paths below the top-eight cutoff. Equal sizes still use the path tie-breaker. Checkpoint storage failures now carry a local `Checkpoint` task error. The protected record format and recovery rules are unchanged.
+
 ## Google Workspace reads
 
 The Windows `google` module uses the desktop authorization-code flow with random state, PKCE S256, a loopback-only callback and Google UserInfo account verification. The existing DPAPI vault protects the Google desktop client and rotating tokens in a separate Google slot. The existing WinHTTP transport uses fixed HTTPS hosts for token exchange, revocation, UserInfo, Gmail and Calendar. Requests disable redirects, cookies and implicit HTTP authentication. JSON replies have size and time limits. A successful browser authorization installs a connection. Status reads the vault locally. Logout clears the access and refresh tokens locally, then requests remote revocation.

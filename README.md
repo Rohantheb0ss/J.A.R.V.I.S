@@ -6,6 +6,27 @@ The project is in public-release preparation. See [verification](docs/verificati
 
 ## Capabilities
 
+### Windows desktop preview
+
+Use Windows with the MSVC Rust toolchain, WebView2, Node 22.12+ and npm. Build the local frontend before compiling the optional desktop feature. The default CLI build does not need Node.
+
+```powershell
+npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
+npm --prefix desktop run build
+cargo build --locked --features desktop --target-dir target/phase13f
+& .\target\phase13f\debug\jarvis.exe gui --allow-system-details --allow-folder-metadata
+```
+
+Run `gui` alone for basic access. Analyze system uses the first flag. Work with files requires both flags and a separate task-specific local approval. Both cards run locally. Use the existing CLI provider setup for authenticated chat. For Gemini Live, enter the Google AI Studio API key under **Settings → Gemini Live**. **Save securely** stores it with Windows DPAPI for the current Windows user under `%LOCALAPPDATA%\Jarvis\gemini`. **Forget saved key** removes the local record. **Use for session** keeps the key in memory until exit. The GUI uses an explicit session key first, followed by the saved key and then `GEMINI_API_KEY`. The CLI still uses its environment variable. Click the microphone, wait for Ready, then use Talk and Finish. A Google Workspace connection does not supply the Gemini key. See [desktop checks](docs/verification.md#phase-14-desktop-preview) for acceptance and limitations.
+
+The Vite frontend uses TypeScript, Tailwind CSS and shadcn aliases. The reusable sidebar lives in `desktop/src/components/ui/sidebar.tsx`, where `@/components/ui` resolves. The app owns its pages and local actions. Shared styles live in `desktop/src/style.css`. The existing `desktop/components.json` configures the shadcn CLI. For a fresh Vite project, install Tailwind with `npm install tailwindcss @tailwindcss/vite`, configure the Vite plugin and `@/*` alias, then run `npx shadcn@latest init` from the frontend directory. This checkout already has those settings. Running init again can replace theme styles.
+
+For image analysis, use the paperclip, drop images into the workspace, or paste a screenshot into the prompt. You can send up to three PNG, JPEG or WebP images, 2 MiB each and 4 MiB total. Each image must fit within 4096 pixels per side and 8 megapixels. Review the thumbnails before sending to native ChatGPT. The configured model and account must admit image inputs. Gemini Live remains the voice session. Click a previously submitted thumbnail to explicitly attach it again when a follow-up needs the original pixels.
+
+For Google Calendar, launch with `gui --allow-google` for reads or add `--allow-google-writes` for changes. Open **Settings → Google Calendar → Connect Google**. If prompted, choose the [Google Cloud Desktop OAuth client JSON](#google-workspace) in the Windows file picker. Complete consent in your browser and return to the app. Settings refreshes automatically and the next message uses the new permissions. If already connected for reads, **Enable Calendar writes** requires the same account. The button requests Gmail and Calendar reads, plus owned-event access when writes are enabled. It preserves existing Gmail write consent without requesting new Gmail writes. Review the exact action, account, times, time zone and notifications before approving any changes.
+
+### Assistant features
+
 | Area | Current behavior |
 | --- | --- |
 | Typed assistant | Conversation, task delegation, task status, cancellation and results. |

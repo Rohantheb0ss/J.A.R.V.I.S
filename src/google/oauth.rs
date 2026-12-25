@@ -29,6 +29,8 @@ const SCOPES: [&str; 5] = [
 ];
 const COMPOSE: &str = "https://www.googleapis.com/auth/gmail.compose";
 const OWNED: &str = "https://www.googleapis.com/auth/calendar.events.owned";
+#[cfg(feature = "desktop")]
+const DESKTOP_WAIT: Duration = Duration::from_secs(300);
 
 #[derive(Clone, Copy, Default, Deserialize, Serialize, PartialEq, Eq)]
 pub(super) struct Writes {
@@ -166,7 +168,58 @@ pub(super) struct Connection {
     tokens: Tokens,
 }
 
+#[cfg(feature = "desktop")]
+#[derive(Clone, Copy, Serialize)]
+pub(crate) struct CalendarStatus {
+    pub message: &'static str,
+    pub action: Option<&'static str>,
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn calendar_setup(enabled: bool, writes_enabled: bool) -> CalendarStatus {
+    if !enabled {
+        return CalendarStatus {
+            message: "Google access is off for this session. Enable Google access at launch to connect.",
+            action: None,
+        };
+    }
+    match Vault::open_google().and_then(|vault| vault.load_value::<State>()) {
+        Ok(state) => state.calendar_status(writes_enabled),
+        Err(_) => CalendarStatus {
+            message: "The protected Google credential store is unavailable. Close other sessions and try again.",
+            action: None,
+        },
+    }
+}
+
 impl State {
+    #[cfg(feature = "desktop")]
+    fn calendar_status(&self, writes_enabled: bool) -> CalendarStatus {
+        let (message, action) = match (
+            self.connection.is_some(),
+            writes_enabled,
+            self.writes().calendar,
+        ) {
+            (false, true, _) => (
+                "Sign in with Google to allow Gmail and Calendar reads and changes to events you own. Each change requires approval.",
+                Some("Connect Google"),
+            ),
+            (false, false, _) => (
+                "Sign in with Google for Gmail and Calendar reads. Event changes are disabled for this session.",
+                Some("Connect Google"),
+            ),
+            (true, false, _) => ("Google is connected. This session allows reads only.", None),
+            (true, true, false) => (
+                "Google is connected. Authorize event changes with the same Google account. Existing Gmail permissions will be preserved.",
+                Some("Enable Calendar writes"),
+            ),
+            (true, true, true) => (
+                "Google is connected. Calendar write consent is on file. Each event change requires approval here.",
+                None,
+            ),
+        };
+        CalendarStatus { message, action }
+    }
     pub(super) fn writes(&self) -> Writes {
         self.connection
             .as_ref()
@@ -541,14 +594,107 @@ async fn login(
             )
         })?,
     };
+    let connection = authorize(
+        transport,
+        &client,
+        writes,
+        Duration::from_secs(180),
+        open_browser,
+        async {
+            tokio::signal::ctrl_c().await?;
+            Ok(())
+        },
+    )
+    .await?;
+    saved.client = Some(client);
+    saved.connection = Some(connection);
+    persist_login(&lock, &saved)?;
+    println!(
+        "Google Workspace authorized for {}.",
+        saved.account().map_err(setup)?.email
+    );
+    Ok(())
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn connect_desktop(
+    writes_enabled: bool,
+    stop: &mut tokio::sync::watch::Receiver<u64>,
+) -> Result<()> {
+    let vault = Vault::open_google()?;
+    connect(&vault, &Transport::default(), writes_enabled, stop, |url| {
+        open_browser(url)?;
+        crate::desktop::google_waiting(DESKTOP_WAIT.as_secs());
+        Ok(())
+    })
+    .await
+}
+
+#[cfg(feature = "desktop")]
+async fn connect(
+    vault: &Vault,
+    transport: &Transport,
+    writes_enabled: bool,
+    stop: &mut tokio::sync::watch::Receiver<u64>,
+    open: impl FnOnce(&str) -> Result<()>,
+) -> Result<()> {
+    let lock = vault.lock()?;
+    let mut saved: State = lock.load_value()?;
+    if saved.calendar_status(writes_enabled).action.is_none() {
+        return Err(Error::Setup(
+            "Google is already connected for this session.".into(),
+        ));
+    }
+    let client = match saved.client.take() {
+        Some(client) => client,
+        None => {
+            let path = crate::desktop::select_google_client().await?;
+            Client::load(&path).map_err(|_| {
+                Error::Setup("Select a valid Google Cloud Desktop OAuth client JSON file.".into())
+            })?
+        }
+    };
+    if stop.has_changed().unwrap_or(true) {
+        return Err(Error::Cancelled);
+    }
+    let writes = Writes {
+        gmail: saved.writes().gmail,
+        calendar: writes_enabled,
+    };
+    let connection = authorize(transport, &client, writes, DESKTOP_WAIT, open, async {
+        let _ = stop.changed().await;
+        Ok(())
+    })
+    .await?;
+    if stop.has_changed().unwrap_or(true) {
+        return Err(Error::Cancelled);
+    }
+    if saved
+        .connection
+        .as_ref()
+        .is_some_and(|old| old.account.subject != connection.account.subject)
+    {
+        return Err(Error::Setup(
+            "Choose the same Google account to enable Calendar writes.".into(),
+        ));
+    }
+    saved.client = Some(client);
+    saved.connection = Some(connection);
+    persist_login(&lock, &saved)
+}
+
+async fn authorize(
+    transport: &Transport,
+    client: &Client,
+    writes: Writes,
+    wait: Duration,
+    open: impl FnOnce(&str) -> Result<()>,
+    cancel: impl std::future::Future<Output = Result<()>>,
+) -> Result<Connection> {
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
     listener.set_nonblocking(true)?;
     let attempt = Attempt::new(listener.local_addr()?.port())?;
-    open_browser(&attempt.url(&client, writes)?)?;
-    println!(
-        "Finish Google authorization in your system browser. Requested scopes {}",
-        writes.scopes()
-    );
+    open(&attempt.url(client, writes)?)?;
     let callback = loopback(
         &listener,
         |header| attempt.callback(header),
@@ -558,15 +704,16 @@ async fn login(
         ],
     );
     let code = tokio::select! {
-        result = tokio::time::timeout(Duration::from_secs(180), callback) => {
-            result.map_err(|_| Error::Setup("Google sign-in timed out. Run 'jarvis google login' again.".into()))??
+        biased;
+        signal = cancel => { signal?; return Err(Error::Cancelled); }
+        result = tokio::time::timeout(wait, callback) => {
+            result.map_err(|_| Error::Setup("Google sign-in timed out. Close the old browser tab and start a new sign-in in J.A.R.V.I.S.".into()))??
         }
-        signal = tokio::signal::ctrl_c() => { signal?; return Err(Error::Cancelled); }
     };
     drop(listener);
     let reply = token_request(
         transport,
-        &client,
+        client,
         &[
             ("grant_type", "authorization_code"),
             ("code", &code),
@@ -589,14 +736,7 @@ async fn login(
             return Err(setup(fault));
         }
     };
-    saved.client = Some(client);
-    saved.connection = Some(Connection { account, tokens });
-    persist_login(&lock, &saved)?;
-    println!(
-        "Google Workspace authorized for {}.",
-        saved.account().map_err(setup)?.email
-    );
-    Ok(())
+    Ok(Connection { account, tokens })
 }
 
 fn login_tokens(reply: &Reply, requested: Writes) -> Result<Tokens> {
@@ -674,6 +814,118 @@ mod tests {
     use crate::google::Mock;
     use serde_json::json;
     use std::{cell::RefCell, rc::Rc};
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn desktop_google_login_refreshes_calendar_without_switching_accounts() {
+        use std::io::Write;
+        for (signed_in, writes_enabled, subject) in [
+            (false, true, "subject"),
+            (false, false, "subject"),
+            (true, true, "subject"),
+            (true, true, "different-account"),
+        ] {
+            let (_tmp, vault) = temp_vault();
+            let mut saved = fixture_state(0);
+            if !signed_in {
+                saved.connection = None;
+            }
+            assert!(saved.calendar_status(writes_enabled).action.is_some());
+            vault.lock().unwrap().save_value(&saved).unwrap();
+            let mock = Rc::new(RefCell::new(Mock::default()));
+            let transport = Transport {
+                mock: Some(mock.clone()),
+                ..Default::default()
+            };
+            let writes = Writes {
+                gmail: false,
+                calendar: writes_enabled,
+            };
+            mock.borrow_mut().reply(
+                200,
+                json!({
+                    "scope":writes.scopes(), "token_type":"Bearer", "expires_in":3600,
+                    "access_token":"mock-access", "refresh_token":"mock-refresh"
+                }),
+            );
+            mock.borrow_mut().reply(
+                200,
+                json!({
+                    "sub":subject, "email":"fixture@example.com", "email_verified":true
+                }),
+            );
+            let (_tx, mut stop) = tokio::sync::watch::channel(0);
+            let result = connect(&vault, &transport, writes_enabled, &mut stop, |url| {
+                assert!(url.contains(&form(&[("scope", &writes.scopes())])));
+                assert_eq!(url.contains("calendar.events.owned"), writes_enabled);
+                assert!(!url.contains("gmail.compose"));
+                let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap();
+                let port = url.split("127.0.0.1%3A").nth(1).unwrap().split('%').next().unwrap().parse::<u16>().unwrap();
+                let mut socket = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
+                write!(socket, "GET /oauth2/google?state={state}&code=fixture HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\n\r\n")?;
+                Ok(())
+            }).await;
+            let current: State = vault.load_value().unwrap();
+            if subject == "different-account" {
+                assert!(result.is_err());
+                assert!(current.account().unwrap() == saved.account().unwrap());
+                assert!(!current.writes().calendar);
+            } else {
+                result.unwrap();
+                assert!(current.writes() == writes);
+                assert!(current.calendar_status(writes_enabled).action.is_none());
+            }
+            assert!(matches!(
+                mock.borrow().endpoints.as_slice(),
+                [Endpoint::Token, Endpoint::UserInfo]
+            ));
+        }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn desktop_google_timeout_closes_listener_without_exchanging_credentials() {
+        let state = fixture_state(0);
+        let transport = Transport::default();
+        let result = authorize(
+            &transport,
+            state.client.as_ref().unwrap(),
+            Writes::default(),
+            Duration::ZERO,
+            |_| Ok(()),
+            std::future::pending(),
+        )
+        .await;
+        assert!(matches!(result, Err(Error::Setup(message)) if message.contains("new sign-in")));
+        assert_eq!(transport.attempts.get(), 0);
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn desktop_google_cancel_releases_vault_without_saving() {
+        let (_tmp, vault) = temp_vault();
+        let mut saved = fixture_state(0);
+        saved.connection = None;
+        vault.lock().unwrap().save_value(&saved).unwrap();
+        let (tx, mut stop) = tokio::sync::watch::channel(0);
+        let transport = Transport::default();
+        let result = connect(&vault, &transport, true, &mut stop, |_| {
+            tx.send_replace(1);
+            Ok(())
+        })
+        .await;
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert_eq!(transport.attempts.get(), 0);
+        assert!(
+            vault
+                .lock()
+                .unwrap()
+                .load_value::<State>()
+                .unwrap()
+                .connection
+                .is_none()
+        );
+    }
 
     #[test]
     fn google_oauth_pkce_and_state_bind_to_loopback_host_and_path() {

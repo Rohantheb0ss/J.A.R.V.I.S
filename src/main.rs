@@ -8,6 +8,8 @@ mod codex;
 mod config;
 #[cfg(windows)]
 mod conversation;
+#[cfg(all(windows, feature = "desktop"))]
+mod desktop;
 mod error;
 #[cfg(windows)]
 mod google;
@@ -52,6 +54,18 @@ struct Args {
 
 #[derive(Subcommand)]
 enum Action {
+    /// Open the local desktop workspace
+    #[cfg(all(windows, feature = "desktop"))]
+    Gui {
+        #[arg(long)]
+        allow_system_details: bool,
+        #[arg(long)]
+        allow_folder_metadata: bool,
+        #[arg(long)]
+        allow_google: bool,
+        #[arg(long, requires = "allow_google")]
+        allow_google_writes: bool,
+    },
     /// Check each provider independently without sending prompts
     Doctor,
     /// Manage saved goals, workflows, reminders, and the foreground scheduler
@@ -120,6 +134,24 @@ fn main() -> ExitCode {
         return exit;
     }
     let args = Args::parse();
+    #[cfg(all(windows, feature = "desktop"))]
+    if let Some(Action::Gui {
+        allow_system_details,
+        allow_folder_metadata,
+        allow_google,
+        allow_google_writes,
+    }) = &args.action
+    {
+        return desktop::launch(
+            args.config,
+            desktop::Access {
+                details: *allow_system_details,
+                folders: *allow_system_details && *allow_folder_metadata,
+                google: *allow_google,
+                google_writes: *allow_google_writes,
+            },
+        );
+    }
     let result = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()

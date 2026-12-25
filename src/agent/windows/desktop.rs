@@ -246,13 +246,6 @@ pub(in crate::agent) fn windows(
         let app_name = processes::open(identity.process_id)
             .as_ref()
             .and_then(processes::image_name);
-        let mut bounds = RECT::default();
-        let size = if unsafe { GetWindowRect(hwnd, &mut bounds) } != 0 {
-            dimensions(bounds)
-        } else {
-            None
-        };
-        let state = window_state(hwnd);
         let title = args
             .include_title
             .then(|| read_title(hwnd, identity.process_id));
@@ -274,6 +267,13 @@ pub(in crate::agent) fn windows(
             partial |= app_name.is_none() || title == Some(None);
             continue;
         }
+        let mut bounds = RECT::default();
+        let size = if unsafe { GetWindowRect(hwnd, &mut bounds) } != 0 {
+            dimensions(bounds)
+        } else {
+            None
+        };
+        let state = window_state(hwnd);
         if !is_current(hwnd, identity) {
             partial = true;
             continue;

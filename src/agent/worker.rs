@@ -173,7 +173,7 @@ impl Plan {
 
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct PlanReport {
-    objective: &'static str,
+    pub(crate) objective: &'static str,
     #[serde(skip_serializing_if = "Option::is_none")]
     folder_scope: Option<PathBuf>,
     pub(crate) steps: Vec<StepReport>,
@@ -195,8 +195,8 @@ impl PlanReport {
 #[derive(Clone, Debug, Serialize)]
 pub(crate) struct StepReport {
     id: usize,
-    description: &'static str,
-    tool: &'static str,
+    pub(crate) description: &'static str,
+    pub(crate) tool: &'static str,
     pub(crate) historical: bool,
     #[serde(flatten)]
     pub(crate) outcome: StepState,
@@ -459,7 +459,7 @@ fn now_ms() -> u64 {
 }
 
 fn checkpoint_failed(message: &'static str) -> Outcome {
-    Outcome::Failed(TaskError::new(TaskErrorKind::ProviderFailure, message))
+    Outcome::Failed(TaskError::new(TaskErrorKind::Checkpoint, message))
 }
 
 async fn drive(
@@ -728,6 +728,7 @@ mod tests {
         let id = manager.submit_task(work(plan)).unwrap();
         let mut starts = Vec::new();
         let mut before_start = false;
+        let mut cancellation = None;
         if matches!(cancel, Some(TaskEventKind::State(TaskState::Queued))) {
             assert_eq!(
                 manager.cancel_task(Some(id.as_str())).unwrap(),
@@ -744,11 +745,18 @@ mod tests {
                         starts.push(step);
                         if matches!(cancel, Some(TaskEventKind::Progress(Progress::WorkerStep(number, _))) if number == step)
                         {
+                            cancellation = Some(std::time::Instant::now());
                             manager.cancel_task(Some(id.as_str())).unwrap();
                         }
                     }
                     TaskEventKind::State(state) if state.terminal() => {
                         assert_eq!(state, expected);
+                        if let Some(start) = cancellation {
+                            eprintln!(
+                                "fixture cancel to terminal {} us",
+                                start.elapsed().as_micros()
+                            );
+                        }
                         manager.shutdown();
                         break;
                     }

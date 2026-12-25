@@ -34,6 +34,62 @@ fn scan(path: &Path, time: Duration) -> Value {
     .unwrap()
 }
 #[test]
+fn bounded_inventory_profile_matches_full_ranking() {
+    let temp = fixture();
+    let root = temp.path();
+    for count in [256, 2048] {
+        let dir = root.join(count.to_string());
+        let nested = dir.join("level/deeper");
+        fs::create_dir_all(&nested).unwrap();
+        for n in 0..count {
+            let ext = ["zip", "mp3", "txt", "MSI"][n % 4];
+            fs::File::create(nested.join(format!("sample-{n}.{ext}")))
+                .unwrap()
+                .set_len((n % 31) as u64)
+                .unwrap();
+        }
+        let reference = scan(&dir, TIME);
+        let signal = ToolCancellation::default();
+        let mut walk = Walk {
+            stats: Summary::default(),
+            root: &dir,
+            cancel: &signal,
+            reporter: None,
+            filter: None,
+            deadline: Instant::now() + TIME,
+            inventory_only: true,
+        };
+        let start = Instant::now();
+        let total = walk.visit(Path::new(""), 0).unwrap();
+        eprintln!("inventory {count} files {} us", start.elapsed().as_micros());
+        assert_eq!(reference["summary"]["bytes"]["logical"], total.logical);
+        assert_eq!(walk.stats.coverage.files as usize, count);
+        assert_eq!(walk.stats.coverage.skipped(), 0);
+        assert_eq!(walk.stats.categories.len(), 4);
+        assert_eq!(walk.stats.largest.len(), TOP);
+        for (i, row) in walk.stats.largest.iter().enumerate() {
+            assert_eq!(reference["summary"]["largest_files"][i]["path"], row.path);
+        }
+        let meta = nested.join("sample-2.txt").metadata().unwrap();
+        let start = Instant::now();
+        for _ in 0..10000 {
+            walk.stats
+                .file(Path::new("level/deeper/small.txt"), &meta, None, true);
+        }
+        eprintln!("10000 aggregate updates {} us", start.elapsed().as_micros());
+        assert_eq!(walk.stats.largest.len(), TOP);
+        assert_eq!(walk.stats.categories.len(), 4);
+        assert_eq!(
+            walk.stats.categories["other"].logical,
+            reference["summary"]["categories"]["other"]["logical"]
+                .as_u64()
+                .unwrap()
+                + 20000
+        );
+    }
+}
+
+#[test]
 fn survey_crosses_old_entry_limit_and_bounds_reasoning_request() {
     let temp = fixture();
     let dir = temp.path();

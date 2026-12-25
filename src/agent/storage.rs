@@ -392,9 +392,8 @@ impl Summary {
         allocated: Option<u64>,
         inventory_only: bool,
     ) -> Size {
-        let mut item = row(path, meta, allocated);
         let size = Size {
-            logical: item.logical,
+            logical: meta.len(),
             allocated: allocated.unwrap_or(0),
             allocation_unknown: u32::from(allocated.is_none()),
         };
@@ -403,18 +402,23 @@ impl Summary {
             .and_then(|e| e.to_str())
             .unwrap_or("")
             .to_lowercase();
-        let age = meta
-            .modified()
-            .ok()
+        // Age affects cleanup suggestions only, never inventory categories.
+        let age = (!inventory_only)
+            .then(|| meta.modified().ok())
+            .flatten()
             .and_then(|v| v.elapsed().ok())
             .unwrap_or_default()
             .as_secs();
-        let (kind, candidate) = category(path, &ext, item.logical, age);
+        let (kind, candidate) = category(path, &ext, size.logical, age);
         self.categories.entry(kind).or_default().add(&size);
         if inventory_only {
-            rank(&mut self.largest, item, "largest");
+            // Ties still need the path comparison. Smaller files need no owned row.
+            if self.largest.len() < TOP || size.logical >= self.largest[TOP - 1].logical {
+                rank(&mut self.largest, row(path, meta, allocated), "largest");
+            }
             return size;
         }
+        let mut item = row(path, meta, allocated);
         let key = if ext.len() > 16
             || (self.extensions.len() >= 128 && !self.extensions.contains_key(&ext))
         {

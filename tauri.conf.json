@@ -1,0 +1,12 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "J.A.R.V.I.S.",
+  "identifier": "local.jarvis.assistant",
+  "version": "0.1.0",
+  "build": {"frontendDist":"desktop/dist"},
+  "app": {
+    "windows": [{"label":"main","title":"J.A.R.V.I.S.","width":1130,"height":750,"minWidth":680,"minHeight":540,"theme":"Dark","transparent":true,"dragDropEnabled":false}],
+    "security":{"csp":"default-src 'self'; connect-src ipc: http://ipc.localhost; style-src 'self' 'unsafe-inline'; img-src 'self' data:; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'","capabilities":[{"identifier":"desktop","windows":["main"],"permissions":["core:event:allow-listen","core:event:allow-unlisten"]}]}
+  },
+  "bundle":{"active":false,"icon":["desktop/icon.ico"]}
+}

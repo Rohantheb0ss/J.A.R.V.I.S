@@ -221,27 +221,30 @@ impl Actions<'_> {
     }
 
     pub(crate) fn begin_turn(&self) -> Turn {
+        let (current, visible) = self
+            .manager
+            .task_references(16, |status, _| status.id.clone());
         Turn {
             accepting: true,
             changed: false,
-            current: self
-                .manager
-                .find_task(TaskTarget::Current)
-                .map(|status| status.id),
-            visible: self
-                .manager
-                .recent_tasks(16)
-                .into_iter()
-                .map(|(status, _)| status.id)
-                .collect(),
+            current,
+            visible,
         }
     }
 
     pub(crate) fn recent(&self, limit: usize) -> Value {
+        let (current, recent) = self.manager.task_references(limit, |status, excerpt| {
+            (
+                status.id.clone(),
+                status.state,
+                status.provider,
+                excerpt.to_owned(),
+            )
+        });
         json!({
-            "current":self.manager.find_task(TaskTarget::Current).map(|task| task.id.as_str().to_owned()),
-            "recent":self.manager.recent_tasks(limit).into_iter().map(|(status, instruction)| json!({
-                "task_id":status.id.as_str(), "state":state_name(status.state), "provider":status.provider.key(),
+            "current":current.as_ref().map(TaskId::as_str),
+            "recent":recent.into_iter().map(|(id, state, provider, instruction)| json!({
+                "task_id":id.as_str(), "state":state_name(state), "provider":provider.key(),
                 "instruction_excerpt":instruction
             })).collect::<Vec<_>>()
         })

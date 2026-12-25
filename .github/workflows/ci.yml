@@ -21,55 +21,12 @@ jobs:
         run: cargo fmt --all -- --check
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
-      - name: Measure Office parser startup with synthetic input
-        run: |
-          $script = Get-Content -Raw -LiteralPath src/agent/documents/office.ps1
-          $script = $script.Replace('    Add-Type -AssemblyName', "    [Console]::Error.WriteLine('loading')`n    Add-Type -AssemblyName")
-          $script = $script.Replace('    $stream = New-Object', "    [Console]::Error.WriteLine('reading')`n    " + '$stream = New-Object')
-          $script = $script.Replace('    $stream.Position = 0', "    [Console]::Error.WriteLine('parsing')`n    " + '$stream.Position = 0')
-          $system = [Environment]::SystemDirectory
-          $start = [Diagnostics.ProcessStartInfo]::new("$system\WindowsPowerShell\v1.0\powershell.exe")
-          $start.UseShellExecute = $false
-          $start.WorkingDirectory = $system
-          $start.RedirectStandardInput = $true
-          $start.RedirectStandardOutput = $true
-          $start.RedirectStandardError = $true
-          $start.Environment.Clear()
-          $start.Environment['SystemRoot'] = $env:SystemRoot
-          $start.Environment['WINDIR'] = $env:SystemRoot
-          $start.Environment['PATH'] = $system
-          $start.Environment['JARVIS_DOCUMENT_FORMAT'] = 'docx'
-          $start.Arguments = '-NoLogo -NoProfile -NonInteractive -EncodedCommand ' + [Convert]::ToBase64String([Text.Encoding]::Unicode.GetBytes($script))
-          $timer = [Diagnostics.Stopwatch]::StartNew()
-          $p = [Diagnostics.Process]::Start($start)
-          $p.StandardInput.BaseStream.Write([byte[]](80, 75, 3, 4), 0, 4)
-          $p.StandardInput.Close()
-          $markers = $p.StandardError.ReadToEndAsync()
-          $output = $p.StandardOutput.ReadToEndAsync()
-          if (!$p.WaitForExit(45000)) { $p.Kill(); $p.WaitForExit() }
-          $stages = ($markers.Result -split '\r?\n' | Where-Object { $_ -in 'loading','reading','parsing' }) -join ','
-          Write-Host "::notice title=Office parser startup::Stages $stages elapsed $($timer.ElapsedMilliseconds)ms exit $($p.ExitCode) malformed $($output.Result -eq 'E')"
-          $p.Dispose()
       - name: Run routine tests
         run: |
-          $panic = $null
           cargo test --locked -- --test-threads=1 | ForEach-Object {
-            if ($panic) {
-              $kind = 'assertion'
-              if ($_ -match 'Err. value: ([A-Za-z]+)(?:\("([A-Za-z .]+)"\))?') {
-                $kind = $Matches[1]
-                $detail = $Matches[2]
-                if ($detail -match '^(?:UI Automation|The parser|The document|The local document|Could not|Windows|A document)') {
-                  $kind += " $detail"
-                }
-              }
-              if ($kind -ne 'PoisonError') {
-                Write-Host "::error file=$($panic.file),line=$($panic.line)::Rust test failed ($kind)"
-              }
-              $panic = $null
-            }
             if ($_ -match 'panicked at ((?:src|tests)[/\\][a-zA-Z0-9_./\\-]+\.rs):(\d+):') {
-              $panic = @{file = $Matches[1].Replace('\', '/'); line = $Matches[2]}
+              $file = $Matches[1].Replace('\', '/')
+              Write-Host "::error file=$file,line=$($Matches[2])::Rust test panic"
             }
             Write-Output $_
           }

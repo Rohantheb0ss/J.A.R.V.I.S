@@ -29,6 +29,9 @@ use windows_sys::Win32::{
 const MAX_TEXT: usize = 2 * 1024 * 1024;
 const MAX_WORKER_OUTPUT: usize = 8 * 1024 * 1024;
 const WORKER_TIMEOUT: Duration = Duration::from_secs(18);
+// Windows PowerShell took 27.7 seconds on a hosted Windows runner even for
+// a four-byte malformed ZIP. Allow startup time without extending PDF jobs.
+const OFFICE_TIMEOUT: Duration = Duration::from_secs(45);
 const MAX_VENV_CONFIG: u64 = 16 * 1024;
 const MAX_BLOCKS: usize = 24_000;
 const CHUNK: usize = 1800;
@@ -253,7 +256,7 @@ pub(super) async fn run(
                 ])
                 .arg(encode(include_str!("office.ps1")))
                 .env("JARVIS_DOCUMENT_FORMAT", format.name());
-            let result = worker(command, &bytes, &stop, WORKER_TIMEOUT).await?;
+            let result = worker(command, &bytes, &stop, OFFICE_TIMEOUT).await?;
             match result.first() {
                 Some(b'L') => return Err(LIMIT),
                 Some(b'E') => return Err(MALFORMED),

@@ -23,13 +23,24 @@ jobs:
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run routine tests
         run: |
+          $panic = $null
           cargo test --locked -- --test-threads=1 | ForEach-Object {
-            if ($_ -match '^test ([a-zA-Z0-9_:]+) \.\.\. FAILED$') {
-              Write-Host "::error title=Rust test failed::$($Matches[1])"
+            if ($panic) {
+              $kind = 'assertion'
+              if ($_ -match 'Err. value: ([A-Za-z]+)(?:\("([A-Za-z .]+)"\))?') {
+                $kind = $Matches[1]
+                $detail = $Matches[2]
+                if ($detail -match '^(?:UI Automation|The parser|The document|The local document|Could not|Windows|A document)') {
+                  $kind += " $detail"
+                }
+              }
+              if ($kind -ne 'PoisonError') {
+                Write-Host "::error file=$($panic.file),line=$($panic.line)::Rust test failed ($kind)"
+              }
+              $panic = $null
             }
             if ($_ -match 'panicked at ((?:src|tests)[/\\][a-zA-Z0-9_./\\-]+\.rs):(\d+):') {
-              $file = $Matches[1].Replace('\', '/')
-              Write-Host "::error file=$file,line=$($Matches[2])::Rust test panic"
+              $panic = @{file = $Matches[1].Replace('\', '/'); line = $Matches[2]}
             }
             Write-Output $_
           }

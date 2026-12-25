@@ -116,7 +116,7 @@ function sprite(ctx: Brush, x: number, y: number, gazeX: number, gazeY: number, 
   ctx.restore();
 }
 
-export function GlassOrb({ phase, reduced }: { phase: string; reduced: boolean }) {
+export function GlassOrb({ phase, reduced, quiet }: { phase: string; reduced: boolean; quiet: boolean }) {
   const canvas = useRef<HTMLCanvasElement>(null);
   const state = useRef(phase);
   state.current = phase;
@@ -132,20 +132,30 @@ export function GlassOrb({ phase, reduced }: { phase: string; reduced: boolean }
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
     let frame = 0, timer = 0, start = 0, frames = 0;
     let targetX = 0, targetY = 0, gazeX = 0, gazeY = 0;
+    const wake = () => {
+      if (!frame && !timer && !document.hidden) frame = requestAnimationFrame(render);
+    };
     const look = (event: PointerEvent) => {
+      if (reduced || motion.matches) return;
       const bounds = el.getBoundingClientRect();
       const dx = event.clientX - bounds.left - bounds.width / 2;
       const dy = event.clientY - bounds.top - bounds.height / 2;
       const distance = Math.max(bounds.width * 0.75, Math.hypot(dx, dy));
       targetX = dx / distance;
       targetY = dy / distance;
+      wake();
     };
-    const reset = () => { targetX = targetY = 0; };
+    const reset = () => {
+      targetX = targetY = 0;
+      wake();
+    };
     const render = (now: number) => {
+      frame = timer = 0;
       if (document.hidden) return;
       const still = reduced || motion.matches;
       const energy = ["idle", "ready"].includes(state.current) ? 0 : 1;
-      const time = still ? 0 : now / 1000;
+      const resting = quiet && !energy;
+      const time = still || resting ? 0 : now / 1000;
       gazeX += (targetX - gazeX) * 0.17;
       gazeY += (targetY - gazeY) * 0.17;
       const x = still ? 0 : Math.max(-1, Math.min(1, gazeX + 0.12 * Math.sin(time * 1.4)));
@@ -160,7 +170,10 @@ export function GlassOrb({ phase, reduced }: { phase: string; reduced: boolean }
       ring(ctx, true, angle, height);
       ctx.drawImage(glass, 0, 0, 200, 200);
       ctx.restore();
-      if (still) return;
+      if (still || (resting && Math.hypot(targetX - gazeX, targetY - gazeY) < 0.01)) {
+        start = frames = 0;
+        return;
+      }
       if (!start) start = now;
       if (now - start >= 2000) {
         el.dataset.fps = ((1000 * frames) / (now - start)).toFixed(1);
@@ -173,6 +186,7 @@ export function GlassOrb({ phase, reduced }: { phase: string; reduced: boolean }
     const stop = () => {
       clearTimeout(timer);
       cancelAnimationFrame(frame);
+      frame = timer = 0;
     };
     const resize = () => {
       stop();
@@ -202,7 +216,7 @@ export function GlassOrb({ phase, reduced }: { phase: string; reduced: boolean }
       motion.removeEventListener("change", resize);
       glass.width = glass.height = el.width = el.height = 1;
     };
-  }, [reduced]);
+  }, [reduced, quiet, quiet && phase]);
   return (
     <div className={"orb glass-orb " + phase} aria-label={"Assistant " + phase}>
       <canvas ref={canvas} aria-hidden="true" />

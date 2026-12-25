@@ -206,18 +206,36 @@ afterEach(() => {
 it("isolates the glass preference and restores the standard appearance on request", async () => {
   localStorage.setItem("display", '{"theme":2}');
   expect(document.querySelector("main")?.dataset.liquid).toBe("true");
+  expect(document.querySelector(".command-rim")?.getAttribute("aria-hidden")).toBe("true");
+  expect(document.querySelector('[aria-label="Quick actions"]')?.textContent)
+    .toBe("Analyze systemWork with filesRecent tasks");
   await click("Settings");
   const toggle = [...document.querySelectorAll("label")].find(
     (label) => label.textContent?.trim() === "Liquid Glass",
   )!.querySelector("input")!;
   act(() => toggle.click());
   expect(document.querySelector("main")?.dataset.liquid).toBe("false");
+  expect(document.querySelector(".command-rim")).toBeTruthy();
   expect(JSON.parse(localStorage["display.liquid-glass"]).liquidGlass).toBe(false);
   expect(localStorage.getItem("display")).toBe('{"theme":2}');
   act(() => root.unmount());
   root = createRoot(document.getElementById("root")!);
   await act(async () => root.render(<App />));
   expect(document.querySelector("main")?.dataset.liquid).toBe("false");
+});
+
+it("changes only the colored highlight at the end of a tint cycle", () => {
+  const highlight = document.querySelector<HTMLElement>(".command-rim .tinted")!;
+  const iterate = (animationName: string) => {
+    const event = Object.assign(new Event("animationiteration", { bubbles: true }), { animationName });
+    highlight.dispatchEvent(event);
+  };
+  vi.spyOn(Math, "random").mockReturnValue(0.75);
+  iterate("command-shimmer");
+  expect(highlight.style.getPropertyValue("--rim-hue")).toBe("");
+  iterate("command-tint");
+  expect(highlight.style.getPropertyValue("--rim-hue")).toBe("75deg");
+  expect(document.querySelectorAll(".command-rim [style]")).toHaveLength(1);
 });
 
 it("keeps the cobalt orb in floating mode and restores the particle option", async () => {

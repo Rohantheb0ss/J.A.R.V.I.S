@@ -34,7 +34,7 @@ export function Sidebar({ children, animate = true }: { children: ReactNode; ani
   );
 }
 
-export function SidebarBody({ children, className }: { children: ReactNode; className?: string }) {
+export function SidebarBody({ children, className, quiet }: { children: ReactNode; className?: string; quiet?: boolean }) {
   const { open, setOpen, animate } = useSidebar();
   return (
     <div className="sidebar-rail relative shrink-0">
@@ -42,8 +42,8 @@ export function SidebarBody({ children, className }: { children: ReactNode; clas
         aria-label="Workspace"
         className={cn("sidebar-panel absolute inset-y-0 left-0 hidden flex-col overflow-hidden md:flex", className)}
         initial={false}
-        animate={{ width: open ? 300 : 65 }}
-        transition={{ duration: animate ? 0.2 : 0, ease: "easeInOut" }}
+        animate={{ width: open ? (quiet ? 256 : 300) : 65 }}
+        transition={{ duration: animate && !quiet ? 0.2 : 0, ease: "easeInOut" }}
         onMouseEnter={() => setOpen(true)}
         onMouseMove={open ? undefined : () => setOpen(true)}
         onMouseLeave={(event) => {

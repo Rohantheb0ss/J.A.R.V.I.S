@@ -278,7 +278,7 @@ export function App() {
       density={prefs.density}
     />
   ) : (
-    <GlassOrb phase={phase} reduced={prefs.reduced} />
+    <GlassOrb phase={phase} reduced={prefs.reduced} quiet={prefs.liquidGlass} />
   );
   function log(area: string, text: string) {
     setLogs((rows) => [...rows.slice(-119), { kind: "activity", area, text }]);
@@ -570,16 +570,6 @@ export function App() {
       data-theme={prefs.theme}
       data-reduced={prefs.reduced}
       data-liquid={prefs.liquidGlass}
-      onPointerMove={(event) => {
-        if (!prefs.liquidGlass || prefs.reduced || mini) return;
-        const surface = (event.target as Element).closest<HTMLElement>(
-          ".cards button, .command, .sidebar-link, .option, .task, .console",
-        );
-        if (!surface) return;
-        const bounds = surface.getBoundingClientRect();
-        surface.style.setProperty("--light-x", `${event.clientX - bounds.left}px`);
-        surface.style.setProperty("--light-y", `${event.clientY - bounds.top}px`);
-      }}
       className={mini ? "compact" : ""}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -608,7 +598,7 @@ export function App() {
       ) : (
         <>
           <Sidebar animate={!prefs.reduced}>
-            <SidebarBody>
+            <SidebarBody quiet={prefs.liquidGlass}>
               <div className="brand">J<span>.</span><span className="brand-name">A.R.V.I.S.</span></div>
               {pages.map(([name, Icon]) => (
                 <SidebarLink
@@ -659,20 +649,28 @@ export function App() {
                   <div className="welcome">
                     {orb}
                     <div>
-                      <h1>Local assistant workspace</h1>
-                      <p>{status}</p>
+                      <h1>
+                        {!prefs.liquidGlass
+                          ? "Local assistant workspace"
+                          : setup && phase === "idle"
+                            ? "What would you like to do?"
+                            : status}
+                      </h1>
+                      {!prefs.liquidGlass && <p>{status}</p>}
                       <small>
                         {setup && `${setup.model} · ${setup.effort}`}
                       </small>
                     </div>
                   </div>
                   <div className="quick">
-                    <h3>Quick actions</h3>
+                    {!prefs.liquidGlass && <h3>Quick actions</h3>}
                     <div
                       className="cards"
+                      role="group"
+                      aria-label="Quick actions"
                       onPointerMove={(event) => {
                         const card = (event.target as Element).closest("button");
-                        if (card && !prefs.reduced) {
+                        if (card && !prefs.reduced && !prefs.liquidGlass) {
                           card.style.setProperty("--reflection-x", `${event.clientX - card.getBoundingClientRect().left}px`);
                         }
                       }}
@@ -1101,6 +1099,7 @@ export function App() {
                 className="command"
                 data-reduced={prefs.reduced}
                 onPointerMove={({ currentTarget, clientX }) => {
+                  if (prefs.liquidGlass) return;
                   const { left } = currentTarget.getBoundingClientRect();
                   currentTarget.style.setProperty("--reflection-x", `${clientX - left}px`);
                 }}
@@ -1116,13 +1115,22 @@ export function App() {
                   void addImages(files);
                 }}
               >
-                <span className="command-rim" aria-hidden="true">
+                <span
+                  className="command-rim"
+                  aria-hidden="true"
+                  onAnimationIteration={(event) => {
+                    if (event.animationName !== "command-tint" || !(event.target instanceof HTMLElement)) return;
+                    // Each highlight returns to its original color before picking the next hue.
+                    const degrees = Math.round(Math.random() * 300 - 150);
+                    event.target.style.setProperty("--rim-hue", `${degrees}deg`);
+                  }}
+                >
                   <span />
                   <span />
                   <span />
+                  <span className="tinted" />
                   <span />
-                  <span />
-                  <span />
+                  <span className="tinted" />
                 </span>
                 <input
                   ref={picker}
@@ -1148,7 +1156,7 @@ export function App() {
                 </button>
                 <input
                   aria-label="Command"
-                  placeholder="What should I do?"
+                  placeholder={prefs.liquidGlass ? "Message J.A.R.V.I.S." : "What should I do?"}
                   value={draft}
                   maxLength={16384}
                   onChange={(e) => setDraft(e.target.value)}

@@ -145,7 +145,18 @@ fn command_boundary_and_stale_decisions() {
 
 #[tokio::test]
 async fn desktop_folder_uses_broker_and_reports_verified_or_blocked_steps() {
-    let root = tempfile::tempdir_in(env!("CARGO_MANIFEST_DIR")).unwrap();
+    // Codex worktrees are under a protected directory. Use a disposable sibling
+    // of that directory so this fixture can exercise the real approval flow.
+    let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    let parent = if checkout
+        .components()
+        .any(|c| c.as_os_str().eq_ignore_ascii_case(".codex"))
+    {
+        dirs::home_dir().unwrap()
+    } else {
+        checkout.to_path_buf()
+    };
+    let root = tempfile::tempdir_in(parent).unwrap();
     std::fs::write(root.path().join("private-label.txt"), [1; 115]).unwrap();
     for action in ["approve", "deny", "cancel", "revoke", "close"] {
         let (tx, rx) = mpsc::channel(8);

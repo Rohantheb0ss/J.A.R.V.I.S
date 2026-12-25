@@ -22,7 +22,18 @@ jobs:
       - name: Run Clippy
         run: cargo clippy --locked --all-targets -- -D warnings
       - name: Run routine tests
-        run: cargo test --locked -- --test-threads=1
+        run: |
+          cargo test --locked -- --test-threads=1 | ForEach-Object {
+            if ($_ -match '^test ([a-zA-Z0-9_:]+) \.\.\. FAILED$') {
+              Write-Host "::error title=Rust test failed::$($Matches[1])"
+            }
+            if ($_ -match 'panicked at ((?:src|tests)[/\\][a-zA-Z0-9_./\\-]+\.rs):(\d+):') {
+              $file = $Matches[1].Replace('\', '/')
+              Write-Host "::error file=$file,line=$($Matches[2])::Rust test panic"
+            }
+            Write-Output $_
+          }
+          exit $LASTEXITCODE
       - name: Test Chrome extension
         run: node --test tests/chrome-session.cjs
       - name: Build

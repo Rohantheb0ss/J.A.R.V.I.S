@@ -1,0 +1,78 @@
+/* Local experiment. The original theme remains available through Settings. */
+main[data-liquid="true"] {
+  --glass: radial-gradient(ellipse 80% 120% at 12% -55%, #ffffff60, transparent 72%),
+    linear-gradient(155deg, #ffffff1a, #171d2b56 46%, #a5c9ff22 95%),
+    #080b1580;
+  --glass-edge: inset 0 1px 1px #ffffffb3, inset 1px 0 1px #fffc,
+    inset -1px -1px 1px #b5d7ff83, inset 0 -5px 9px #81a2ff25,
+    inset 0 1px 8px #fff2, 0 5px 14px #0006;
+}
+
+main[data-liquid="true"]:not(.compact) {
+  background:
+    radial-gradient(ellipse 46% 54% at 28% 37%, #192a6438, transparent 90%),
+    radial-gradient(ellipse 78% 38% at 100% 98%, var(--glow), transparent 85%),
+    #000;
+}
+
+[data-liquid="true"] .sidebar-panel {
+  background: linear-gradient(104deg, #b8caff26, #17192980 45%, #748cff14), #060814b8;
+  backdrop-filter: blur(22px) saturate(1.7);
+  box-shadow: inset -1px 0 #cfdeff73, inset -4px 0 12px #aedcff17;
+}
+
+[data-liquid="true"] :is(.cards button, .option, .task, .console, .command, .sidebar-link[aria-current="true"]) {
+  --reflection: radial-gradient(ellipse 155px 85px at var(--light-x, 24%) var(--light-y, 0%), #ffffff24, transparent 95%);
+  --rim-light: radial-gradient(ellipse 90px 3px at var(--light-x, 24%) 0%, #fff, transparent),
+    radial-gradient(ellipse 100px 3px at var(--light-x, 72%) 100%, #aff2ffad, transparent);
+  border-color: #d7ebff36;
+  background: var(--rim-light), var(--reflection), var(--glass);
+  box-shadow: var(--glass-edge);
+}
+
+[data-liquid="true"] :is(.cards button, .option, .task, .console, .command) {
+  backdrop-filter: blur(13px) saturate(1.8) brightness(1.2);
+}
+
+[data-liquid="true"] .cards button {
+  border-radius: 23px;
+  min-height: 62px;
+}
+
+[data-liquid="true"] .cards button::before,
+[data-liquid="true"] .cards button::after,
+[data-liquid="true"] .command::after {
+  display: none;
+}
+
+[data-liquid="true"] :is(.cards button:hover:not(:disabled), .sidebar-link[aria-current="true"], .option:has(svg)) {
+  background: var(--rim-light), var(--reflection),
+    linear-gradient(120deg, var(--glow), transparent 80%), var(--glass);
+}
+
+[data-liquid="true"] .command {
+  border-color: transparent;
+  background-clip: padding-box;
+  box-shadow: inset 0 2px 3px #ffffff6b, inset 0 -3px 7px #99ceff49,
+    inset 0 0 16px #ebeaff18, 0 6px 22px #0007;
+}
+
+[data-liquid="true"] .command-rim {
+  background: #4b5063;
+}
+
+[data-liquid="true"] .command input::placeholder {
+  color: #d4d6e3;
+}
+
+[data-liquid="true"] .glass-orb {
+  background: radial-gradient(closest-side, #1e49ff33, transparent);
+}
+
+[data-liquid="true"] .mini .glass-orb {
+  background: transparent;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  [data-liquid="true"] { --light-x: 24%; --light-y: 0%; }
+}

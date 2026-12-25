@@ -24,7 +24,7 @@ it("keeps the Gemini key out of conversation, display preferences and visible er
   await click("Use for session");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "set_gemini_key", key: "fixture-only-key", remember: false } });
   expect(field.value).toBe("");
-  expect(localStorage.display).not.toContain("fixture-only-key");
+  expect(localStorage["display.liquid-glass"]).not.toContain("fixture-only-key");
   update({kind: "gemini_configured", configured: true, saved: false});
   await click("Start voice");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "voice" } });
@@ -44,7 +44,7 @@ it("requests protected storage explicitly and offers removal after a fresh launc
   expect(button("Forget saved key")).toBeTruthy();
   update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: true, gemini_saved: true});
   expect(document.body.textContent).toContain("Key saved securely");
-  expect(localStorage.display).not.toContain("fixture-persistent-key");
+  expect(localStorage["display.liquid-glass"]).not.toContain("fixture-persistent-key");
   await click("Forget saved key");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "forget_gemini_key" } });
   update({kind: "gemini_configured", configured: false, saved: false});
@@ -203,6 +203,23 @@ afterEach(() => {
   act(() => root.unmount());
   vi.restoreAllMocks();
 });
+it("isolates the glass preference and restores the standard appearance on request", async () => {
+  localStorage.setItem("display", '{"theme":2}');
+  expect(document.querySelector("main")?.dataset.liquid).toBe("true");
+  await click("Settings");
+  const toggle = [...document.querySelectorAll("label")].find(
+    (label) => label.textContent?.trim() === "Liquid Glass",
+  )!.querySelector("input")!;
+  act(() => toggle.click());
+  expect(document.querySelector("main")?.dataset.liquid).toBe("false");
+  expect(JSON.parse(localStorage["display.liquid-glass"]).liquidGlass).toBe(false);
+  expect(localStorage.getItem("display")).toBe('{"theme":2}');
+  act(() => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<App />));
+  expect(document.querySelector("main")?.dataset.liquid).toBe("false");
+});
+
 it("keeps the cobalt orb in floating mode and restores the particle option", async () => {
   expect(document.querySelector(".glass-orb")).toBeTruthy();
   await click("Floating orb");
@@ -216,7 +233,7 @@ it("keeps the cobalt orb in floating mode and restores the particle option", asy
   });
   expect(document.querySelector(".glass-orb")).toBeNull();
   expect(document.body.textContent).toContain("Particle density");
-  expect(JSON.parse(localStorage.display).particles).toBe(true);
+  expect(JSON.parse(localStorage["display.liquid-glass"]).particles).toBe(true);
 });
 it("switches pages, theme, motion and floating layout with fallback rendering", async () => {
   expect(document.querySelector("canvas")?.dataset.fallback).toBe("true");
@@ -226,7 +243,7 @@ it("switches pages, theme, motion and floating layout with fallback rendering", 
   act(() =>
     document.querySelector<HTMLInputElement>("input[type=checkbox]")!.click(),
   );
-  expect(JSON.parse(localStorage.display).reduced).toBe(true);
+  expect(JSON.parse(localStorage["display.liquid-glass"]).reduced).toBe(true);
   await click("Home");
   await click("Floating orb");
   await click("Expand workspace");
@@ -298,7 +315,7 @@ it("shows only the selected opt-in background and switches it off from Settings"
       ?.getAttribute("data-effect"),
   ).toBe("waves");
   expect(document.querySelector(".orb")).not.toBeNull();
-  expect(JSON.parse(localStorage.display).appBackground).toBe("waves");
+  expect(JSON.parse(localStorage["display.liquid-glass"]).appBackground).toBe("waves");
   await click("Settings");
   await click("Experimental Effects");
   chooseBackground("rings");

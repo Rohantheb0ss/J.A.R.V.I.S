@@ -92,7 +92,9 @@ const pages = [
 const themes = ["Violet / Lime", "Blue / Tangerine", "Purple / Solar"];
 const active = (t: Task) =>
   ["queued", "running", "awaiting_approval", "cancelling"].includes(t.state);
+const displayKey = "display.liquid-glass";
 const initial = {
+  liquidGlass: true,
   particles: false,
   appBackground: "ascii" as BackgroundEffect,
   theme: 0,
@@ -103,9 +105,10 @@ const initial = {
 };
 function preferences() {
   try {
-    const p = JSON.parse(localStorage.getItem("display") || "{}");
+    const p = JSON.parse(localStorage.getItem(displayKey) || "{}");
     return {
       ...initial,
+      liquidGlass: p.liquidGlass !== false,
       particles: p.particles === true,
       appBackground:
         p.appBackground === "rings" || p.appBackground === "waves" || p.appBackground === "off"
@@ -309,7 +312,7 @@ export function App() {
     }
   }
   useEffect(() => {
-    localStorage.setItem("display", JSON.stringify(prefs));
+    localStorage.setItem(displayKey, JSON.stringify(prefs));
   }, [prefs]);
   useEffect(() => {
     if (page === "Settings" && focusGemini.current) {
@@ -566,6 +569,17 @@ export function App() {
     <main
       data-theme={prefs.theme}
       data-reduced={prefs.reduced}
+      data-liquid={prefs.liquidGlass}
+      onPointerMove={(event) => {
+        if (!prefs.liquidGlass || prefs.reduced || mini) return;
+        const surface = (event.target as Element).closest<HTMLElement>(
+          ".cards button, .command, .sidebar-link, .option, .task, .console",
+        );
+        if (!surface) return;
+        const bounds = surface.getBoundingClientRect();
+        surface.style.setProperty("--light-x", `${event.clientX - bounds.left}px`);
+        surface.style.setProperty("--light-y", `${event.clientY - bounds.top}px`);
+      }}
       className={mini ? "compact" : ""}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
@@ -880,6 +894,14 @@ export function App() {
                             onChange={(e) =>
                               setPrefs({ ...prefs, reduced: e.target.checked })
                             }
+                          />
+                        </label>
+                        <label>
+                          Liquid Glass
+                          <input
+                            type="checkbox"
+                            checked={prefs.liquidGlass}
+                            onChange={(e) => setPrefs({ ...prefs, liquidGlass: e.target.checked })}
                           />
                         </label>
                         <label>

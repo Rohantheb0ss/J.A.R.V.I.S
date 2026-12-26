@@ -183,6 +183,7 @@ fn shipped_examples_are_valid_external_packages() {
         "code-review",
         "file-organizer",
         "interview-preparation",
+        "timetable-to-calendar",
     ] {
         let package = Package::read(&root.join(name), false).unwrap();
         assert_eq!(package.data.name, name);

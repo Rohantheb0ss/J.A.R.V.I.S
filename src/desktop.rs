@@ -1,9 +1,10 @@
 //! One local view over the same conversation, worker and permission broker.
-mod attachments;
+pub(crate) mod attachments;
 mod controls;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod timetable;
 use crate::{
     agent::{
         WindowsAccess,
@@ -25,6 +26,9 @@ use tokio::sync::{mpsc, watch};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
     Ready,
+    Timetable {
+        request: timetable::Request,
+    },
     Skills {
         request: crate::skills::desktop::Command,
     },
@@ -32,6 +36,9 @@ enum Input {
         request: controls::Command,
     },
     ConnectGoogle {},
+    CalendarReads {
+        session: bool,
+    },
     CancelGoogle {},
     #[cfg(debug_assertions)]
     Sample,
@@ -69,6 +76,12 @@ enum Event {
         data: serde_json::Value,
     },
     ProfileChanged,
+    CalendarReads {
+        session: bool,
+    },
+    Timetable {
+        data: serde_json::Value,
+    },
     Toolbox {
         data: serde_json::Value,
     },
@@ -325,6 +338,7 @@ fn progress(view: &View, progress: Progress) {
     activity(view, area, progress.to_string());
 }
 enum Foreground {
+    Timetable(timetable::Request),
     ClearReview,
     Skills(crate::skills::desktop::Command),
     ChatGptLogin { new: bool },
@@ -332,6 +346,7 @@ enum Foreground {
     Prompt(String, Vec<String>),
     Voice(Option<Arc<crate::voice::GeminiKey>>),
     ConnectGoogle,
+    CalendarReads(bool),
 }
 
 async fn serve(
@@ -381,7 +396,23 @@ async fn serve(
                     catalogue.clear();
                     continue;
                 }
-                if let Foreground::Skills(command) = message {
+                if let Foreground::Timetable(request) = message {
+                    let data =
+                        timetable::run(request, &mut session, &config, &actions, &mut signal).await;
+                    view(Event::Timetable { data });
+                } else if let Foreground::CalendarReads(session) = message {
+                    let input = if session {
+                        "calendar session"
+                    } else {
+                        "calendar ask"
+                    };
+                    match crate::google::local_policy(broker, input, false).await {
+                        Ok(_) => view(Event::CalendarReads { session }),
+                        Err(_) => view(Event::Error {
+                            message: "Calendar read policy was not changed. Check the account and permissions.",
+                        }),
+                    }
+                } else if let Foreground::Skills(command) = message {
                     if let Some(event) =
                         controls::skills(&mut catalogue, &config.skills, command, &mut signal).await
                     {
@@ -572,9 +603,11 @@ async fn serve(
                         }
                         Some(Input::CancelGoogle {}) if connecting=>{stop.send_modify(|v|*v+=1);}
                         Some(Input::Cancel|Input::Revoke)=>{
+                            if let Some((_,code))=dialog.0.take(){broker.decide(code,false);}
                             if !busy {let _=messages.try_send(Foreground::ClearReview);}
                             if matches!(command,Some(Input::Revoke)){
                                 broker.revoke(None);activity(&view,"permission","Runtime access revoked");
+                                view(Event::CalendarReads{session:false});
                             }
                             manager.cancel_all();
                             if busy && !speaking {stop.send_modify(|v|*v+=1);}
@@ -592,6 +625,14 @@ async fn serve(
                             activity(&view,"checkpoint",status);
                         }
                         Some(_) if busy=>view(Event::Error{message:"Finish or cancel the current turn first."}),
+                        Some(Input::CalendarReads{session}) if google.google_writes && !manager.has_active()=>{
+                            busy=messages.try_send(Foreground::CalendarReads(session)).is_ok();
+                            view(Event::Busy{active:busy});
+                        }
+                        Some(Input::Timetable{request}) if !manager.has_active()=>{
+                            busy=messages.try_send(Foreground::Timetable(request)).is_ok();
+                            view(Event::Busy{active:busy});
+                        }
                         Some(Input::Skills{request}) if !manager.has_active()=>{
                             busy=messages.try_send(Foreground::Skills(request)).is_ok();
                             view(Event::Busy{active:busy});

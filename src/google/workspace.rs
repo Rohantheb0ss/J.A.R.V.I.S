@@ -1,4 +1,6 @@
 mod actions;
+#[cfg(feature = "desktop")]
+pub(crate) use actions::timetable;
 mod calendar;
 mod gmail;
 mod policy;

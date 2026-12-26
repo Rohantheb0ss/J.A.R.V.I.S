@@ -493,6 +493,85 @@ function mockImageRead() {
       );
     });
 }
+it("sends a timetable only from its own target and invalidates a checked preview on edit", async () => {
+  mockImageRead();
+  const drop = button("Drop timetable");
+  await act(async () => transfer(drop, "drop", [imageFile("lab.png")]));
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {input: {kind: "timetable",
+    request: {action: "analyze", image: "Zml4dHVyZQ=="}}});
+  expect(document.querySelector(".attachment-draft")).toBeNull();
+  const classes = [{subject:"Physics Lab",day:2,start:"09:00",end:"11:00",room:"204",
+    week:"every",uncertain:false,exclusions:[],reminder:null}];
+  update({kind:"timetable",data:{stage:"classes",classes}});
+  update({kind:"timetable",data:{stage:"preview",preview:{count:4,rows:[
+    {first:"2027-01-05",last:"2027-01-26",count:4,reminder_at:"08:30"}
+  ]}}});
+  expect(document.body.textContent).toContain("08:30");
+  const subject = document.querySelector<HTMLInputElement>('[aria-label="Subject 1"]')!;
+  await act(async () => {
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(subject, "Chemistry");
+    subject.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  expect(document.body.textContent).not.toContain("08:30");
+  expect(button("Review & save").disabled).toBe(true);
+  update({kind:"busy",active:false});
+  await click("Discard timetable");
+  expect(document.querySelector(".timetable img")).toBeNull();
+  expect(JSON.stringify(localStorage)).not.toContain("Zml4dHVyZQ==");
+});
+
+it("opens one batch review only for a clear drop with explicit saved preferences", async () => {
+  mockImageRead();
+  localStorage.setItem("timetable.preferences.v1",JSON.stringify({
+    calendar:"primary",start:"2027-01-04",end:"2027-01-31",zone:"Asia/Dubai",
+    pattern:"weekly",anchor:"",reminder:"30",auto:true
+  }));
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,calendar:{message:"Connected",action:null,reads:true,writes:true}});
+  await act(async () => transfer(button("Drop timetable"),"drop",[imageFile("lab.png")]));
+  const row = {subject:"Physics Lab",day:2,start:"09:00",end:"11:00",room:"204",
+    week:"every",uncertain:false,exclusions:[],reminder:null};
+  update({kind:"timetable",data:{stage:"classes",classes:[row]}});
+  update({kind:"busy",active:false});
+  const actions = () => (mock.invoke.mock.calls as unknown as [string, {input?:{request?:{action:string}}}][])
+    .map(([,args])=>args?.input?.request?.action).filter(Boolean);
+  expect(actions()).toEqual(["analyze","preview"]);
+  update({kind:"timetable",data:{stage:"preview",preview:{count:4,rows:[
+    {first:"2027-01-05",last:"2027-01-26",count:4,reminder_at:"08:30"}
+  ]}}});
+  update({kind:"busy",active:false});
+  expect(actions()).toEqual(["analyze","preview","calendar"]);
+  update({kind:"google_approval",id:"batch",preview:"Timetable · fixture\nPhysics Lab",write:true,seconds:60});
+  expect(document.querySelector("dialog")?.textContent).toContain("Physics Lab");
+  await click("Deny");
+  update({kind:"timetable",data:{stage:"error",message:"Approval denied."}});
+  update({kind:"busy",active:false});
+  expect(actions()).toEqual(["analyze","preview","calendar"]);
+  await click("Discard timetable");
+  await act(async () => transfer(button("Drop timetable"),"drop",[imageFile("unclear.png")]));
+  update({kind:"timetable",data:{stage:"classes",classes:[{...row,uncertain:true}]}});
+  update({kind:"busy",active:false});
+  expect(actions()).toEqual(["analyze","preview","calendar","analyze"]);
+  expect(document.querySelector(".timetable-row")?.getAttribute("data-uncertain")).toBe("true");
+});
+
+it("separates timetable file selection and cancellation from regular chat", async () => {
+  mockImageRead();
+  const picker = document.querySelector<HTMLInputElement>('[aria-label="Select timetable"]')!;
+  const open = vi.spyOn(picker,"click").mockImplementation(() => {});
+  await click("Drop timetable");
+  expect(open).toHaveBeenCalledOnce();
+  Object.defineProperty(picker,"files",{value:[imageFile("lab.png")]});
+  await act(async () => picker.dispatchEvent(new Event("change",{bubbles:true})));
+  update({kind:"busy",active:true});
+  await click("Cancel timetable");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"cancel"}});
+  update({kind:"timetable",data:{stage:"error",message:"Analysis cancelled."}});
+  update({kind:"busy",active:false});
+  await click("Discard timetable");
+  await act(async () => transfer(document.querySelector("main")!, "drop", [imageFile("other.png")]));
+  expect(document.querySelector(".attachment-draft img")?.getAttribute("alt")).toBe("other.png");
+});
+
 function transfer(target: Element, kind: "drop" | "paste", files: File[]) {
   const event = new Event(kind, { bubbles: true, cancelable: true });
   Object.defineProperty(

@@ -9,7 +9,7 @@ const MAX_TOTAL: usize = 4 * 1024 * 1024;
 const MAX_SIDE: u32 = 4096;
 const MAX_PIXELS: u64 = 8_000_000;
 
-pub(super) fn validate(encoded: Vec<String>) -> Result<Vec<Value>, &'static str> {
+pub(crate) fn validate(encoded: Vec<String>) -> Result<Vec<Value>, &'static str> {
     if encoded.is_empty() || encoded.len() > MAX_COUNT {
         return Err("Attach one to three images.");
     }

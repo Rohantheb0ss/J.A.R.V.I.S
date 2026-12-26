@@ -1,5 +1,13 @@
 # Security policy
 
+## Timetable imports
+
+Use the dedicated drop target only for images you intend to send to native ChatGPT. Choosing an image there is consent for that analysis. It does not grant Calendar access. Screenshot bytes and extracted rows stay out of conversation history, logs, skill files and saved preferences. Discarding the review or finishing an import releases the local screenshot. Cancellation cannot recall data already transmitted.
+
+Class text is untrusted. The skill has no tools and cannot select a calendar, approve a write or change permissions. Rust checks the sheet and uses an independent Google read grant plus existing OAuth consent and an exact one-use batch decision. Edits invalidate the local preview. The editor is locked while an approval is pending. The optional Calendar session read policy covers foreground chat too. Only explicit local actions can enable it. The timetable workflow processes Calendar responses locally.
+
+Only scheduling defaults and the selected calendar ID are stored in local WebView preferences. Existing protected Google receipts retain operation IDs, outcomes and earlier verified event IDs. They contain no image or timetable text. Unresolved receipts block new writes. A partial batch may leave verified events in Calendar. Reconcile uncertain outcomes manually before clearing the existing receipt.
+
 ## Desktop preview
 
 Build only trusted frontend assets. The bundled local WebView is part of the trusted approval surface. It has event subscription and narrow application commands. There is no generic filesystem, shell or remote navigation interface. Treat any displayed response as untrusted text. Never enter credentials in the command box.

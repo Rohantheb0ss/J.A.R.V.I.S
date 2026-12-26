@@ -40,6 +40,14 @@ pub(crate) struct Catalog {
     pending: Option<Pending>,
 }
 
+pub(crate) fn timetable_guide() -> Result<String> {
+    Ok(Package::bundled(
+        include_str!("../../skills/timetable-to-calendar/SKILL.md"),
+        None,
+    )?
+    .body)
+}
+
 fn examples() -> Result<[Package; 4]> {
     Ok([
         Package::bundled(include_str!("../../skills/code-review/SKILL.md"), None)?,

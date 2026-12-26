@@ -2,6 +2,14 @@
 
 The Rust binary uses a single-thread Tokio runtime for provider I/O. Codex chat forwards requests to one child process. Native ChatGPT uses asynchronous HTTPS in the Rust process. Both text clients use a blocking reader that forwards terminal lines through a bounded channel, allowing Ctrl+C handling independently of stdin.
 
+## Timetable to Calendar
+
+The dedicated home control sends one image through the desktop attachment validator. The bundled, data-only `skills/timetable-to-calendar/SKILL.md` is parsed by the existing skill loader. Only this action invokes it. It uses a single isolated vision turn with the selected native ChatGPT model and effort, normally GPT-6.2 Sol Medium. There are no tools, prior context, planning calls or conversation-history additions. The provider supplies only class rows. The user supplies the destination, term, time zone, recurrence settings and reminders.
+
+The serialized desktop foreground handles analysis, local preview and Calendar review. Rust validates the sheet independently on each request. It expands up to 20 classes across at most 180 days between term endpoints, resolves wall times using existing Windows zone rules, rejects gaps, ambiguous times, overlapping classes and invalid exclusions, and computes the reminder for each first meeting. Weekly and alternating rows use bounded weekly recurrence and explicit exceptions. A single meeting uses a one-off event. No holidays are inferred.
+
+The Google adapter uses existing Calendar reads and owned-event consent. It accepts `primary` or an explicit calendar ID, without adding a calendar-list scope. It requests expanded events across the selected term, requires owner access and fails closed on incomplete pagination. Tagged prior entries that differ are reported separately. A duplicate or busy overlap skips the whole row. The app presents a single immutable batch through the existing approval broker. It rechecks the account, permission, calendar and pending conflict state before dispatch. Each private, attendee-free insert gets an independent ID, a durable receipt and a separate GET for verification of its dates, recurrence, location, visibility and reminders. The receipt carries earlier verified IDs through a partial batch. The batch is sequential and cannot be rolled back atomically. A changed calendar, cancellation or uncertain write stops later creates. [Google event fields](https://developers.google.com/workspace/calendar/api/v3/reference/events) · [Expanded event reads](https://developers.google.com/workspace/calendar/api/v3/reference/events/list) · [Owned event creation](https://developers.google.com/workspace/calendar/api/v3/reference/events/insert)
+
 ## Phase 13G integration and GUI readiness
 
 The following checklist records the pre-GUI assessment. See the Phase 14 implementation below for current coverage.

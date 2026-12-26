@@ -48,6 +48,11 @@ export function Skills({ data, request, busy }: Props) {
       {data?.error && <p role="alert" className="error">{data.error}</p>}
       {data?.message && <p role="status">{data.message}</p>}
       {data && !data.discovery && <p>Skill discovery is disabled in the current configuration.</p>}
+      <h3>Built in</h3>
+      <section className="skill-row">
+        <strong>Timetable to Calendar</strong>
+        <p>Use Drop timetable on Home to send a screenshot for analysis and review classes before approving Calendar changes.</p>
+      </section>
       <h3>Installed</h3>
       {data?.installed.length === 0 && <p>No installed skills yet.</p>}
       {data?.installed.map(({ data: skill, enabled }) => (

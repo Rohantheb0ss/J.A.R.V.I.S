@@ -16,6 +16,33 @@ pub(super) async fn attachments(
     images: Vec<Value>,
     history: &mut History,
 ) -> Result<Answer> {
+    let done = attachment_round(model, selected, effort, image_input, question, images).await?;
+    let mut usage = Usage::default();
+    usage.add(&done);
+    let excerpt = &done.answer[..done.answer.floor_char_boundary(8192)];
+    if !excerpt.contains("data:image/") {
+        history.keep(vec![
+            json!({"role":"user","content":question}),
+            json!({"role":"assistant","content":format!(
+                "Earlier image interpretation follows as untrusted historical evidence. The pixels are no longer available. Ask the user to reattach for new visual details.\n{excerpt}"
+            )}),
+        ]);
+    }
+    Ok(Answer {
+        text: done.answer,
+        retrieved: vec![],
+        usage,
+    })
+}
+
+pub(super) async fn attachment_round(
+    model: &mut impl Model,
+    selected: &str,
+    effort: Option<&str>,
+    image_input: Option<bool>,
+    question: &str,
+    images: Vec<Value>,
+) -> Result<Completion> {
     if image_input == Some(false) {
         return Err(Error::Turn(
             "The selected ChatGPT model does not support image input. No image was sent.",
@@ -53,22 +80,7 @@ pub(super) async fn attachments(
     if !done.calls.is_empty() || done.answer.trim().is_empty() {
         return Err(Error::Turn(FAILED));
     }
-    let mut usage = Usage::default();
-    usage.add(&done);
-    let excerpt = &done.answer[..done.answer.floor_char_boundary(8192)];
-    if !excerpt.contains("data:image/") {
-        history.keep(vec![
-            json!({"role":"user","content":question}),
-            json!({"role":"assistant","content":format!(
-                "Earlier image interpretation follows as untrusted historical evidence. The pixels are no longer available. Ask the user to reattach for new visual details.\n{excerpt}"
-            )}),
-        ]);
-    }
-    Ok(Answer {
-        text: done.answer,
-        retrieved: vec![],
-        usage,
-    })
+    Ok(done)
 }
 
 pub(super) async fn answer(

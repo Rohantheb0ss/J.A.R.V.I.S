@@ -1,5 +1,28 @@
 # Verification status
 
+## Timetable to Calendar
+
+The Windows checks used a synthetic screenshot, mocked native ChatGPT responses, a disposable Google credential fixture and the mock Calendar transport. No real events were created. A local Edge preview exercised the production frontend with a mocked desktop bridge. Live recognition, account consent and Calendar readback remain owner checks.
+
+Windows MSVC debug build, Rust formatting, all-target desktop Clippy with warnings denied, TypeScript and Vite passed. Frontend tests passed 32/32. The focused Rust run passed 12/12. The serial desktop suite in a disposable source copy outside `.codex` reported **495 passed, 0 failed, 35 ignored** (490 unit and 5 integration tests passed). Ignored live tests stayed excluded.
+
+The fixture checks account changes, denial, revocation, stale conflict checks, duplicate imports, partial writes, cancellation during dispatch, mismatched reminders and durable receipts. Frontend tests cover picker, drop isolation, cancellation, local preferences, uncertainty and invalidation after edits. The timing-sensitive cancellation test now pauses the mock transport at the second POST before triggering cancellation. No third POST is issued.
+
+### Disposable calendar walkthrough
+
+```powershell
+# From the repository root after the desktop build
+& .\target\debug\jarvis.exe gui --allow-google --allow-google-writes
+```
+
+1. Use an empty, disposable Google calendar you own. Copy its ID from Google Calendar settings under **Integrate calendar**. In J.A.R.V.I.S., sign in through **Tools** if needed. Under **Settings → Google Calendar**, use **Connect Google** or **Enable Calendar writes**. The existing flow requests Google reads and owned event writes. Only opt into session reads if you want ordinary chat to have that access too.
+2. Make a screenshot of a synthetic weekly timetable with **Physics Lab**, **Tuesday 09:00–11:00**, **Room 204** and no private information. Drop it onto **Drop timetable**, or click that target to pick the file. Compare the extracted fields with the image. Correct any ambiguous values.
+3. Set the disposable calendar ID, **Asia/Dubai**, **2027-01-04** through **2027-01-31**, weekly, and **30 minutes**. Choose **Check schedule**. Expect four meetings on January 5, 12, 19 and 26 with the first reminder at **08:30**. Excluding January 12 should reduce the total to three. Remove the exclusion and check again.
+4. Choose **Review & save**, allow the read if requested, and deny the first batch. Check that the calendar is still empty. Repeat the review, verify the account, calendar and all four meetings, and approve once. Check the resulting series, room, private visibility and popup reminder in Google Calendar. No invitation should be sent.
+5. Drop the same image again. **Check Calendar** should skip the existing class. A revised class may be proposed separately, but previous events stay intact. Use **Revoke access & cancel** in Settings to end the session grant. Remove the disposable events manually in Google Calendar when finished.
+
+**Limits.** One image per review, up to 20 class rows, a maximum 180-day difference between term endpoints, supported Windows-backed IANA zones and up to 1,600 expanded events. Unknown times, invalid exclusions, incomplete coverage and ambiguous DST times require correction. Only owned calendars are supported. The app cannot infer holidays or safely update existing series. Calendar changes can race a remote insert even after a fresh check. A readback mismatch is uncertain, never automatically retried.
+
 ## Phase 14 desktop preview
 
 ### Experimental Effects

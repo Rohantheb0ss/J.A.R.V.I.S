@@ -155,6 +155,21 @@ impl Session {
             .await
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) async fn timetable(
+        &mut self,
+        config: &Config,
+        actions: &Actions<'_>,
+        signal: &mut watch::Receiver<u64>,
+        images: Vec<Value>,
+    ) -> Result<Value> {
+        let question = crate::skills::desktop::timetable_guide()?;
+        let answer = self
+            .reply_inner(config, actions, &question, false, signal, images)
+            .await?;
+        google::timetable::extract(&answer.text).map_err(|_|Error::Turn("No reliable timetable was detected. Try a clearer screenshot or enter the classes manually."))
+    }
+
     async fn reply_inner(
         &mut self,
         config: &Config,
@@ -212,6 +227,21 @@ impl Session {
         }
         let selected = self.model.as_deref().expect("selected model");
         if !images.is_empty() {
+            #[cfg(feature = "desktop")]
+            if !direct_input {
+                let done = tokio::select! {
+                    biased;
+                    _=signal.changed()=>return Err(Error::Cancelled),
+                    result=vision::attachment_round(&mut session,selected,effort,self.image_input,message,images)=>result?,
+                };
+                let mut usage = Usage::default();
+                usage.add(&done);
+                return Ok(Answer {
+                    text: done.answer,
+                    retrieved: vec![],
+                    usage,
+                });
+            }
             return tokio::select! {
                 biased;
                 _ = signal.changed() => Err(Error::Cancelled),
@@ -1631,6 +1661,44 @@ mod tests {
             script: script.into_iter().collect(),
             requests: Vec::new(),
         }
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn timetable_uses_one_isolated_model_turn_and_validated_image() {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(320, 160)
+            .write_to(&mut bytes, image::ImageFormat::Png)
+            .unwrap();
+        let images =
+            crate::desktop::attachments::validate(vec![STANDARD.encode(bytes.into_inner())])
+                .unwrap();
+        let response = r#"{"classes":[{"subject":"Physics Lab","day":2,"start":"09:00","end":"11:00","room":"204","week":"every","uncertain":false}]}"#;
+        let mut model = fixture([completion(response, vec![])]);
+        let guide = crate::skills::desktop::timetable_guide().unwrap();
+        let result = super::vision::attachment_round(
+            &mut model,
+            "gpt-6.2-sol",
+            Some("medium"),
+            Some(true),
+            &guide,
+            images,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            google::timetable::extract(&result.answer).unwrap()[0]["room"],
+            "204"
+        );
+        assert_eq!(model.requests.len(), 1);
+        let request = &model.requests[0];
+        assert_eq!(request["model"], "gpt-6.2-sol");
+        assert_eq!(request["reasoning"]["effort"], "medium");
+        assert_eq!(request["store"], false);
+        assert!(request.get("tools").is_none());
+        assert_eq!(request["input"].as_array().unwrap().len(), 1);
+        assert_eq!(request["input"][0]["content"][1]["type"], "input_image");
     }
 
     #[tokio::test]

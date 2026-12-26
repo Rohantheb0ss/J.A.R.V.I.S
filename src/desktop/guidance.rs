@@ -1,0 +1,892 @@
+//! Presentation only. A model may name a control in a bounded observation.
+//! The sole effect of a step is a marker. Only fresh, local UIA can advance it.
+use super::*;
+use crate::{
+    agent::application_ui::{Session, guidance::Observation},
+    permissions::{Permissions, UiPurpose},
+};
+use serde_json::{Value, json};
+use std::time::{Duration, Instant};
+use tokio::sync::oneshot;
+
+#[cfg(test)]
+mod selection_tests;
+#[cfg(test)]
+mod tests;
+
+type Rect = [i32; 4];
+const LOST: &str = "Target unavailable or ambiguous. Reopen the guide on the intended window.";
+const EXPIRED: &str = "Guide expired or cancelled. No further observations.";
+const CHANGED: &str = "Control changed or moved outside the window. Ask again for a fresh guide.";
+fn crop(o: &Observation, [x, y, w, h]: Rect) -> Result<[u32; 4], String> {
+    let [left, top, width, height] = o.frame;
+    let dx = i64::from(x) - i64::from(left);
+    let dy = i64::from(y) - i64::from(top);
+    if w < 32
+        || h < 32
+        || dx < 0
+        || dy < 0
+        || dx + i64::from(w) > i64::from(width)
+        || dy + i64::from(h) > i64::from(height)
+    {
+        return Err(
+            "Choose at least 32 × 32 physical pixels inside one window's client area.".into(),
+        );
+    }
+    Ok([dx as u32, dy as u32, w as u32, h as u32])
+}
+fn rect(o: &Observation, n: &Value) -> Option<Rect> {
+    let [x, y, r, b]: Rect = serde_json::from_value(n["bounds"].clone()).ok()?;
+    let [l, t, w, h] = o.frame;
+    (x >= l && y >= t && r <= l.checked_add(w)? && b <= t.checked_add(h)? && r > x && b > y)
+        .then_some([x, y, r.checked_sub(x)?, b.checked_sub(y)?])
+}
+fn pick(o: &Observation, [x, y, w, h]: Rect) -> Result<String, String> {
+    let cx = x.checked_add(w / 2).ok_or(LOST)?;
+    let cy = y.checked_add(h / 2).ok_or(LOST)?;
+    let mut hits = o
+        .nodes
+        .iter()
+        .filter_map(|n| {
+            let [l, t, width, height] = rect(o, n)?;
+            if cx < l
+                || cy < t
+                || cx >= l + width
+                || cy >= t + height
+                || (!n["name"].is_string() && !n["automation_id"].is_string())
+            {
+                return None;
+            }
+            Some((
+                i64::from(width) * i64::from(height),
+                n["element_id"].as_str()?,
+            ))
+        })
+        .collect::<Vec<_>>();
+    hits.sort_unstable();
+    match hits.as_slice() {
+        [] => {
+            Err("No named accessible control here. Choose a smaller area or preview a crop.".into())
+        }
+        [(a, _), (b, _), ..] if a == b => Err(LOST.into()),
+        [(_, id), ..] => Ok((*id).into()),
+    }
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Plan {
+    answer: String,
+    steps: Vec<StepSpec>,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct StepSpec {
+    target: String,
+    instruction: String,
+    watch: String,
+    state: Check,
+    expected: String,
+}
+#[derive(Deserialize, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+enum Check {
+    Point,
+    Focused,
+    Selected,
+    Text,
+    Number,
+}
+fn number(value: &str, expected: &str) -> bool {
+    let value = value.trim();
+    let value = value.strip_prefix("Display is ").unwrap_or(value);
+    let mut groups = value.split(',');
+    let first = groups.next().unwrap_or_default();
+    if !value.is_ascii()
+        || (value.contains(',')
+            && (first.is_empty() || first.len() > 3 || groups.any(|s| s.len() != 3)))
+    {
+        return false;
+    }
+    !expected.is_empty()
+        && expected.bytes().all(|b| b.is_ascii_digit())
+        && value.replace(',', "") == expected
+}
+fn node<'a>(o: &'a Observation, id: &str) -> Result<&'a Value, String> {
+    let mut found = o.nodes.iter().filter(|n| n["element_id"] == id);
+    let Some(n) = found.next() else {
+        return Err(LOST.into());
+    };
+    if found.next().is_some() {
+        return Err(LOST.into());
+    }
+    Ok(n)
+}
+fn matches_state(spec: &StepSpec, n: &Value) -> bool {
+    match spec.state {
+        Check::Point => false,
+        Check::Focused => n["focused"] == true,
+        Check::Selected => n["selected"] == true,
+        Check::Text => n["name"].as_str().is_some_and(|s| {
+            let label = s.trim();
+            label == spec.expected
+                || n["automation_id"] == "CalculatorExpression"
+                    && label
+                        .strip_prefix("Expression is ")
+                        .is_some_and(|v| v == spec.expected)
+        }),
+        Check::Number => n["name"]
+            .as_str()
+            .is_some_and(|s| number(s, &spec.expected)),
+    }
+}
+struct Walk {
+    plan: Plan,
+    source: Vec<Value>,
+    index: usize,
+    deadline: Instant,
+    armed: bool,
+    skipped: bool,
+}
+#[derive(Default, Serialize)]
+pub(super) struct Update {
+    message: String,
+    pub(super) rect: Option<Rect>,
+    page: Option<[usize; 2]>,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    step: String,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    equation: String,
+    #[serde(skip)]
+    pub(super) marks: Vec<diagram::Mark>,
+    finished: bool,
+    watching: bool,
+    preview: Option<String>,
+}
+fn plain(s: &str, max: usize) -> bool {
+    !s.trim().is_empty()
+        && s.len() <= max
+        && !s
+            .chars()
+            .any(|c| c.is_control() || matches!(c,'\u{202a}'..='\u{202e}'|'\u{2066}'..='\u{2069}'))
+}
+impl Walk {
+    fn new(plan: Plan, o: &Observation) -> Result<Self, String> {
+        if plan.steps.len() > 12 || !plain(&plan.answer, 1200) {
+            return Err("Invalid or oversized guidance.".into());
+        }
+        let mut source = Vec::new();
+        for s in &plan.steps {
+            let n = node(o, &s.target)?;
+            let watched = node(o, &s.watch)?;
+            if !plain(&s.instruction, 300)
+                || !n["name"].is_string() && !n["automation_id"].is_string()
+                || (s.state == Check::Point && plan.steps.len() != 1)
+                || match s.state {
+                    Check::Text => !plain(&s.expected, 160),
+                    Check::Number => {
+                        !plain(&s.expected, 16) || !s.expected.bytes().all(|b| b.is_ascii_digit())
+                    }
+                    _ => !s.expected.is_empty(),
+                }
+            {
+                return Err("Unsupported guide step.".into());
+            }
+            // A label alone is never enough when more than one matching control exists.
+            if o.nodes
+                .iter()
+                .filter(|p| {
+                    p["name"] == n["name"]
+                        && p["type"] == n["type"]
+                        && p["automation_id"] == n["automation_id"]
+                })
+                .count()
+                != 1
+            {
+                return Err(LOST.into());
+            }
+            source.push(json!([
+                n["name"],
+                n["type"],
+                n["automation_id"],
+                watched["type"],
+                watched["automation_id"]
+            ]));
+        }
+        Ok(Self {
+            plan,
+            source,
+            index: 0,
+            deadline: Instant::now() + Duration::from_secs(120),
+            // Baseline each step on its first fresh presentation, after inference.
+            armed: false,
+            skipped: false,
+        })
+    }
+    fn tick(&mut self, o: &Observation) -> Result<Update, String> {
+        if Instant::now() >= self.deadline {
+            return Err(EXPIRED.into());
+        }
+        let Some(s) = self.plan.steps.get(self.index) else {
+            return Ok(Update {
+                message: self.plan.answer.clone(),
+                ..Default::default()
+            });
+        };
+        let watch = node(o, &s.watch)?;
+        let original = &self.source[self.index];
+        if watch["type"] != original[3] || watch["automation_id"] != original[4] {
+            return Err(CHANGED.into());
+        }
+        let n = node(o, &s.target)?;
+        if n["name"] != original[0]
+            || n["type"] != original[1]
+            || n["automation_id"] != original[2]
+            || (s.state != Check::Point && n["enabled"] != true)
+        {
+            return Err(CHANGED.into());
+        }
+        if o.nodes.iter().any(|p| {
+            p["element_id"] != s.target
+                && p["name"] == n["name"]
+                && p["type"] == n["type"]
+                && p["automation_id"] == n["automation_id"]
+        }) {
+            return Err(LOST.into());
+        }
+        let r = rect(o, n).ok_or(CHANGED)?;
+        let reached = matches_state(s, watch);
+        if !reached {
+            self.armed = true;
+        }
+        if reached && self.armed {
+            return self.advance(o, false);
+        }
+        let status = if reached {
+            "Already visible · waiting for a new change"
+        } else if s.state == Check::Point {
+            "Pointing only"
+        } else {
+            "Waiting for the expected change"
+        };
+        Ok(Update {
+            message: format!("{} / {} · {status}", self.index + 1, self.plan.steps.len()),
+            step: s.instruction.clone(),
+            rect: Some(r),
+            watching: true,
+            ..Default::default()
+        })
+    }
+    fn advance(&mut self, o: &Observation, skip: bool) -> Result<Update, String> {
+        self.skipped |= skip;
+        self.index += 1;
+        if self.index == self.plan.steps.len() {
+            let message = if self.skipped {
+                "Ended with skipped steps. Outcome unverified.".into()
+            } else {
+                let s = &self.plan.steps[self.index - 1];
+                format!(
+                    "Observed all {} expected state changes. Final check: {}",
+                    self.index,
+                    if s.expected.is_empty() {
+                        &s.instruction
+                    } else {
+                        &s.expected
+                    }
+                )
+            };
+            return Ok(Update {
+                message,
+                finished: !self.skipped,
+                ..Default::default()
+            });
+        }
+        self.armed = false;
+        self.tick(o)
+    }
+}
+
+// The foreground job owns the interaction, its transient crop and its deadline.
+// No command on this channel can invoke a control or start another task.
+#[derive(Deserialize)]
+#[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
+pub(super) enum Command {
+    Inspect { area: Option<Rect> },
+    Crop { area: Rect },
+    Ask { text: String, image: bool },
+    Tick,
+    Skip,
+    Slide { index: usize },
+    Discard,
+}
+
+// Bind the approval and follow-up requests to the same kind of guide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Mode {
+    Controls,
+    Crop,
+}
+
+impl Command {
+    pub(super) fn start_mode(&self) -> Option<Mode> {
+        match self {
+            Self::Inspect { .. } => Some(Mode::Controls),
+            Self::Crop { .. } => Some(Mode::Crop),
+            _ => None,
+        }
+    }
+}
+
+impl Mode {
+    fn allows(self, cmd: &Command) -> bool {
+        match cmd {
+            Command::Inspect { .. } | Command::Ask { image: false, .. } | Command::Skip => {
+                self == Self::Controls
+            }
+            Command::Crop { .. } | Command::Ask { image: true, .. } | Command::Slide { .. } => {
+                self == Self::Crop
+            }
+            Command::Tick | Command::Discard => true,
+        }
+    }
+
+    pub(super) fn preview(self, target: &str) -> String {
+        match self {
+            Self::Controls => format!(
+                "Allow read-only inspection of {target} for this guide? Named controls and IDs, control types and enabled states may go to ChatGPT with your question. No clicks, typing or images."
+            ),
+            Self::Crop => format!(
+                "Allow local, read-only inspection of {target} for Circle & explain? Capture and sending to ChatGPT each need separate approval."
+            ),
+        }
+    }
+}
+
+pub(super) struct Request(pub Command, pub oneshot::Sender<Result<Update, String>>);
+pub(super) struct Start {
+    pub mode: Mode,
+    pub hwnd: usize,
+    pub ink: usize,
+    pub input: mpsc::Receiver<Request>,
+    pub stop: watch::Receiver<bool>,
+}
+pub(super) struct Context<'a> {
+    pub ui: &'a Session,
+    pub broker: &'a Permissions,
+    pub chat: &'a mut conversation::Session,
+    pub config: &'a Config,
+}
+// A sighting ties an approved crop to one frame and a bounded accessibility
+// view. It is not proof that every pixel stayed unchanged. No repeat capture.
+struct Site {
+    area: Rect,
+    frame: Rect,
+    window: String,
+    view: Vec<Value>,
+}
+impl Site {
+    fn view(o: &Observation) -> Vec<Value> {
+        o.nodes
+            .iter()
+            .map(|n| json!([identity(n), n["bounds"], n["scroll"], n["selected"]]))
+            .collect()
+    }
+    fn new(o: &Observation, area: Rect) -> Self {
+        Self {
+            area,
+            frame: o.frame,
+            window: o.window.clone(),
+            view: Self::view(o),
+        }
+    }
+    fn check(&self, o: &Observation) -> Result<(), String> {
+        if o.window != self.window || o.frame != self.frame || self.view != Self::view(o) {
+            return Err("The window or page changed. Circle the area again.".into());
+        }
+        crop(o, self.area)?;
+        Ok(())
+    }
+}
+struct Preview {
+    url: String,
+    taken: Instant,
+    site: Site,
+}
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Page {
+    step: String,
+    equation: String,
+    caption: String,
+    marks: Vec<diagram::Mark>,
+}
+struct Illustration {
+    site: Site,
+    steps: Vec<Page>,
+    index: usize,
+    deadline: Instant,
+}
+const DRAW_TOOL: &str = "illustrate_selection";
+fn drawing_definition() -> Value {
+    json!([{"type":"function","name":DRAW_TOOL,"strict":true,
+    "description":"Draw on the provided crop, never outside it. 1–5 ordered teaching steps. Each has one concrete step, an equation if applicable, a reason and 1–4 strokes. Use 0–1000 for both axes with (0,0) top left. Ellipse xy is [cx,cy,rx,ry] inside the crop. Other xy lists are x,y pairs in order. Arrow ends at its tip. Area is a translucent polygon.",
+    "parameters":{"type":"object","additionalProperties":false,"required":["steps"],"properties":{
+    "steps":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["step","equation","caption","marks"],"properties":{
+        "step":{"type":"string","description":"One short, specific operation or observation, up to 80 characters."},
+        "equation":{"type":"string","description":"The worked line for this step, or empty for non-math. Up to 100 characters. Use Unicode, ^ for powers and {a + b}/{c + d} for fractions. No LaTeX or Markdown."},
+        "caption":{"type":"string","description":"Why this step follows, in plain language. Explain the rule and what changed, without repeating the heading."},"marks":{"type":"array","items":{"type":"object","additionalProperties":false,"required":["kind","ink","xy"],"properties":{
+        "kind":{"type":"string","enum":["line","curve","arrow","area","ellipse"]},
+        "ink":{"type":"string","enum":["mint","sky","amber","coral","iris"]},
+        "xy":{"type":"array","items":{"type":"number"}}
+    }}}}}}}}}])
+}
+impl Illustration {
+    fn parse(response: &crate::chatgpt::Completion, site: Site) -> Result<Self, String> {
+        const INVALID: &str =
+            "The drawing was unclear or outside your selection. Nothing was drawn.";
+        let [call] = response.calls.as_slice() else {
+            return Err(INVALID.into());
+        };
+        if call.namespace.is_some() || call.name != DRAW_TOOL || call.arguments.len() > 8192 {
+            return Err(INVALID.into());
+        }
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct Drawing {
+            steps: Vec<Page>,
+        }
+        let Drawing { mut steps } = serde_json::from_str(&call.arguments).map_err(|_| INVALID)?;
+        if !(1..=5).contains(&steps.len())
+            || !steps.iter_mut().all(|step| {
+                plain(&step.step, 160)
+                    && (step.equation.is_empty() || plain(&step.equation, 160))
+                    && plain(&step.caption, 500)
+                    && (1..=4).contains(&step.marks.len())
+                    && step.marks.iter_mut().all(diagram::Mark::map_to_crop)
+            })
+        {
+            return Err(INVALID.into());
+        }
+        Ok(Self {
+            site,
+            steps,
+            index: 0,
+            deadline: Instant::now() + Duration::from_secs(120),
+        })
+    }
+    fn show(&mut self, o: &Observation, index: usize) -> Result<Update, String> {
+        self.site.check(o)?;
+        if Instant::now() >= self.deadline {
+            return Err(EXPIRED.into());
+        }
+        let step = self.steps.get(index).ok_or(EXPIRED)?;
+        self.index = index;
+        Ok(Update {
+            step: step.step.clone(),
+            equation: step.equation.clone(),
+            message: step.caption.clone(),
+            rect: Some(self.site.area),
+            page: Some([index, self.steps.len()]),
+            marks: step.marks.clone(),
+            watching: true,
+            ..Default::default()
+        })
+    }
+}
+
+struct Interaction {
+    mode: Mode,
+    hwnd: usize,
+    window: String,
+    grant: String,
+    selected: Option<Value>,
+    prior: String,
+    image: Option<Preview>,
+    drawing: Option<Illustration>,
+    walk: Option<Walk>,
+}
+fn identity(n: &Value) -> Value {
+    json!([n["element_id"], n["type"], n["name"], n["automation_id"]])
+}
+fn summary(o: &Observation) -> Vec<Value> {
+    o.nodes
+        .iter()
+        .filter(|n| n["name"].is_string() || n["automation_id"].is_string())
+        .map(|n| {
+            json!([
+                n["element_id"],
+                n["type"],
+                n["name"],
+                n["automation_id"],
+                n["enabled"]
+            ])
+        })
+        .collect()
+}
+fn definition() -> Value {
+    json!([{"type":"function","name":"indicate","description":"Explain or propose a short read-only guide. No actions. Use exact current IDs. Each wait requires a fresh observable result.","strict":true,
+    "parameters":{"type":"object","additionalProperties":false,"required":["answer","steps"],"properties":{
+        "answer":{"type":"string"},"steps":{"type":"array","items":{"type":"object","additionalProperties":false,
+        "required":["target","instruction","watch","state","expected"],"properties":{
+            "target":{"type":"string"},"instruction":{"type":"string"},"watch":{"type":"string"},
+            "state":{"type":"string","enum":["point","focused","selected","text","number"]},"expected":{"type":"string"}
+        }}}}
+    }}])
+}
+fn parse(reply: crate::chatgpt::Completion) -> Result<Plan, String> {
+    match reply.calls.as_slice() {
+        [] if plain(&reply.answer, 1200) => Ok(Plan {
+            answer: reply.answer,
+            steps: vec![],
+        }),
+        [call]
+            if call.name == "indicate"
+                && call.namespace.is_none()
+                && call.arguments.len() <= 8192 =>
+        {
+            serde_json::from_str(&call.arguments)
+                .map_err(|_| "Malformed guidance. No marker placed.".into())
+        }
+        _ => Err("No reliable guide was returned. Try asking for one step.".into()),
+    }
+}
+impl Interaction {
+    fn check(&self, broker: &Permissions) -> Result<(), String> {
+        if broker
+            .application_ui_lease(&self.window)
+            .is_some_and(|(id, _)| id == self.grant)
+        {
+            Ok(())
+        } else {
+            Err(EXPIRED.into())
+        }
+    }
+    async fn execute(
+        &mut self,
+        ctx: &mut Context<'_>,
+        cmd: Command,
+        signal: &mut watch::Receiver<u64>,
+    ) -> Result<Update, String> {
+        let Context {
+            ui, broker, config, ..
+        } = *ctx;
+        if matches!(cmd, Command::Discard) {
+            self.image = None;
+            self.walk = None;
+            self.drawing = None;
+            return Ok(Update::default());
+        }
+        if !self.mode.allows(&cmd) {
+            return Err(
+                "Close this guide and start a new one to switch between controls and a crop."
+                    .into(),
+            );
+        }
+        if matches!(cmd, Command::Crop { .. }) && !broker.window_vision_enabled() {
+            return Err("Circle & explain needs --allow-window-vision at launch.".into());
+        }
+        match cmd {
+            Command::Tick | Command::Slide { .. } if self.drawing.is_some() => {
+                if self
+                    .drawing
+                    .as_ref()
+                    .is_some_and(|d| Instant::now() >= d.deadline)
+                {
+                    return Err(EXPIRED.into());
+                }
+            }
+            Command::Slide { .. } => return Err(EXPIRED.into()),
+            Command::Tick | Command::Skip
+                if self
+                    .walk
+                    .as_ref()
+                    .is_none_or(|w| Instant::now() >= w.deadline) =>
+            {
+                return Err(EXPIRED.into());
+            }
+            Command::Inspect { .. } | Command::Crop { .. } | Command::Ask { .. } => {
+                self.drawing = None;
+                self.walk = None;
+            }
+            _ => (),
+        }
+        if !self.window.is_empty() {
+            self.check(broker)?;
+        }
+        let o = ui
+            .guide_inspect(
+                broker,
+                self.hwnd,
+                (!self.window.is_empty()).then_some(self.window.as_str()),
+            )
+            .await?;
+        if self.window.is_empty() {
+            self.window.clone_from(&o.window);
+            self.grant = broker.application_ui_lease(&o.window).ok_or(EXPIRED)?.0;
+        }
+        self.check(broker)?;
+        if signal.has_changed().unwrap_or(true) {
+            return Err(EXPIRED.into());
+        }
+        let message = match cmd {
+            Command::Discard => unreachable!(),
+            Command::Inspect { area } => {
+                if let Some(r) = area {
+                    if !shell::board::visible(self.hwnd, r) {
+                        return Err(
+                            "Part of the selection is covered. Uncover the original window and circle the area again.".into(),
+                        );
+                    }
+                    let n = node(&o, &pick(&o, r)?)?;
+                    self.selected = Some(identity(n));
+                    let label = n["name"]
+                        .as_str()
+                        .or_else(|| n["automation_id"].as_str())
+                        .unwrap_or("Unnamed control");
+                    format!(
+                        "Selected {label} · {}. Ask about this control.",
+                        n["type"].as_str().unwrap_or("control")
+                    )
+                } else {
+                    format!(
+                        "{} named controls available{}. Ask for directions.",
+                        summary(&o).len(),
+                        if o.truncated { " (partial view)" } else { "" }
+                    )
+                }
+            }
+            Command::Crop { area } => {
+                self.image = None;
+                let region = crop(&o, area)?;
+                if !shell::board::visible(self.hwnd, area) {
+                    return Err("Part of the selection is covered. Uncover the original window and circle the area again.".into());
+                }
+                let data = ui.guide_crop(broker, &self.window, o.frame, region).await?;
+                self.check(broker)?;
+                if !shell::board::visible(self.hwnd, area) {
+                    return Err("The marked area is now obscured. Discarded.".into());
+                }
+                let raw = data
+                    .strip_prefix("data:image/png;base64,")
+                    .ok_or(CHANGED)?
+                    .to_owned();
+                let mut images =
+                    tokio::task::spawn_blocking(move || attachments::validate(vec![raw]))
+                        .await
+                        .map_err(|_| CHANGED)??;
+                let url = images.remove(0)["image_url"]
+                    .as_str()
+                    .ok_or(CHANGED)?
+                    .to_owned();
+                self.image = Some(Preview {
+                    url: url.clone(),
+                    taken: Instant::now(),
+                    site: Site::new(&o, area),
+                });
+                return Ok(Update {
+                    message: "Review this crop before sending. Keep the page still while J.A.R.V.I.S. draws.".into(),
+                    preview: Some(url),
+                    ..Default::default()
+                });
+            }
+            Command::Ask { text, image } => {
+                if !plain(&text, 1600) {
+                    return Err("Enter a short single-line question.".into());
+                }
+                let mut approval = None;
+                let mut site = None;
+                let pixels = if image {
+                    let Preview {
+                        url,
+                        taken,
+                        site: captured,
+                    } = self.image.take().ok_or(EXPIRED)?;
+                    captured.check(&o)?;
+                    if taken.elapsed() > Duration::from_secs(90) {
+                        return Err(EXPIRED.into());
+                    }
+                    let prompt = format!(
+                        "Send the previewed crop from {} to OpenAI via ChatGPT ({}) once, with your question? Deny to discard.",
+                        self.window,
+                        config
+                            .chatgpt
+                            .model
+                            .as_deref()
+                            .unwrap_or("configured model")
+                    );
+                    approval = Some(
+                        broker
+                            .approve_window(&self.window, &self.grant, UiPurpose::Transmit, prompt)
+                            .await
+                            .map_err(|_| "Transmission denied or cancelled. Crop discarded.")?,
+                    );
+                    self.check(broker)?;
+                    if taken.elapsed() > Duration::from_secs(90) {
+                        return Err(EXPIRED.into());
+                    }
+                    site = Some(captured);
+                    Some(url)
+                } else {
+                    if self.image.is_some() {
+                        return Err(EXPIRED.into());
+                    }
+                    None
+                };
+                let selected = if let Some(binding) = &self.selected {
+                    let id = binding[0].as_str().ok_or(CHANGED)?;
+                    if identity(node(&o, id)?) != *binding {
+                        return Err(CHANGED.into());
+                    }
+                    Some(id)
+                } else {
+                    None
+                };
+                let data = if pixels.is_some() {
+                    json!({"question":text})
+                } else {
+                    json!({"question":text,"prior":self.prior,"selected":selected,"controls":summary(&o),"partial":o.truncated})
+                };
+                let check = || {
+                    self.check(broker)?;
+                    if approval.as_ref().is_some_and(|a| a.lease.loss().is_some()) {
+                        return Err(EXPIRED.into());
+                    }
+                    Ok(())
+                };
+                let response = ctx
+                    .chat
+                    .guide_reply(
+                        config,
+                        data,
+                        pixels,
+                        if image {
+                            drawing_definition()
+                        } else {
+                            definition()
+                        },
+                        signal,
+                        check,
+                    )
+                    .await?;
+                self.check(broker)?;
+                if let Some(site) = site {
+                    if response.calls.is_empty() {
+                        let answer = parse(response)?.answer;
+                        return Ok(Update {
+                            message: answer,
+                            ..Default::default()
+                        });
+                    }
+                    let mut book = Illustration::parse(&response, site)?;
+                    let fresh = ui
+                        .guide_inspect(broker, self.hwnd, Some(&self.window))
+                        .await?;
+                    check()?;
+                    let update = book.show(&fresh, 0)?;
+                    self.drawing = Some(book);
+                    return Ok(update);
+                }
+                let plan = parse(response)?;
+                let mut walk = Walk::new(plan, &o)?;
+                let mut update = if walk.plan.steps.is_empty() {
+                    walk.tick(&o)?
+                } else {
+                    let fresh = ui
+                        .guide_inspect(broker, self.hwnd, Some(&self.window))
+                        .await?;
+                    walk.tick(&fresh)?
+                };
+                self.prior = format!("{} — {}", text, walk.plan.answer);
+                if update.watching {
+                    update.message = format!("{}\n{}", walk.plan.answer, update.message);
+                    self.walk = Some(walk);
+                }
+                return Ok(update);
+            }
+            Command::Slide { index } => {
+                return self.drawing.as_mut().ok_or(EXPIRED)?.show(&o, index);
+            }
+            Command::Tick if self.drawing.is_some() => {
+                let book = self.drawing.as_mut().ok_or(EXPIRED)?;
+                return book.show(&o, book.index);
+            }
+            Command::Tick | Command::Skip => {
+                let walk = self.walk.as_mut().ok_or(EXPIRED)?;
+                let update = if matches!(cmd, Command::Skip) {
+                    walk.advance(&o, true)
+                } else {
+                    walk.tick(&o)
+                }?;
+                if !update.watching {
+                    self.walk = None;
+                }
+                return Ok(update);
+            }
+        };
+        Ok(Update {
+            message,
+            ..Default::default()
+        })
+    }
+}
+pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut watch::Receiver<u64>) {
+    let mut state = Interaction {
+        mode: start.mode,
+        hwnd: start.hwnd,
+        window: String::new(),
+        grant: String::new(),
+        selected: None,
+        prior: String::new(),
+        drawing: None,
+        image: None,
+        walk: None,
+    };
+    let deadline = tokio::time::sleep(Duration::from_secs(300));
+    tokio::pin!(deadline);
+    let ui = ctx.ui;
+    let broker = ctx.broker;
+    let (cancel, mut interrupt) = watch::channel(0);
+    let session = async {
+        loop {
+            let request = tokio::select! {biased;
+                _=interrupt.changed()=>break,
+                request=start.input.recv()=>request,
+            };
+            let Some(Request(cmd, tx)) = request else {
+                break;
+            };
+            let mut result = state.execute(&mut ctx, cmd, &mut interrupt).await;
+            if *interrupt.borrow() != 0 {
+                break;
+            }
+            if result.as_ref().is_ok_and(|u| {
+                let guide = u.page.is_some().then_some(start.ink);
+                u.rect
+                    .is_some_and(|r| shell::board::marker_visible(start.hwnd, r, guide).is_err())
+            }) {
+                result = Err("Marked control is obscured. Move the guide and ask again.".into());
+            }
+            if result.is_err() {
+                state.walk = None;
+                state.drawing = None;
+                state.image = None;
+            }
+            if tx.send(result).is_err() {
+                break;
+            }
+        }
+    };
+    tokio::pin!(session);
+    let stopping = tokio::select! {biased;
+        _=start.stop.changed()=>true,
+        _=signal.changed()=>true,
+        _=&mut deadline=>true,
+        _=&mut session=>false,
+    };
+    broker.cancel_ui_turn();
+    if stopping {
+        // Let an already issued credential refresh finish atomic rotation.
+        cancel.send_replace(1);
+        session.await;
+    }
+    ui.wait_for_idle().await;
+}

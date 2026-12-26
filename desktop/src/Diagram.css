@@ -1,0 +1,89 @@
+/* The model supplies geometry. Stroke timing and the pen are local. */
+.sketch { overflow: hidden; }
+.sketch .pen-tip { opacity: 0; filter: drop-shadow(0 0 4px currentColor); }
+.pen-label {
+  font: 550 15px "Space Grotesk Variable", sans-serif;
+  paint-order: stroke;
+  stroke: #0b0b0e;
+  stroke-width: 5px;
+}
+.tracing .pen-line { stroke-dasharray: 1; animation: pen-draw var(--duration) linear var(--delay) backwards; }
+.tracing .pen-tip { animation: pen-follow var(--duration) linear var(--delay) both; }
+.tracing .pen-wash { animation: pen-appear 300ms ease-out calc(var(--delay) + var(--duration)) backwards; }
+.tracing .pen-label { animation: pen-appear 220ms ease-out var(--delay) backwards; }
+.sketch[data-paused=true] .tracing * { animation-play-state: paused; }
+@keyframes pen-appear { from {opacity:0} }
+@keyframes pen-draw { from {stroke-dashoffset:1} to {stroke-dashoffset:0} }
+@keyframes pen-follow {
+  0% { offset-distance:0%; opacity:0; }
+  2%,98% { opacity:1; }
+  100% { offset-distance:100%; opacity:0; }
+}
+.diagram-notes .sketch-steps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
+.sketch-steps button {
+  background: transparent;
+  padding: 2px 5px;
+  border: 0;
+  border-radius: 3px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.sketch-steps button[aria-current=step] {
+  color:var(--accent);
+  background:color-mix(in srgb,var(--accent) 9%,transparent);
+}
+.sketch-steps strong { font-weight: 600; }
+
+.diagram-field span {
+  color: var(--accent);
+  font-size: 12px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: .12em;
+}
+
+.diagram-field {
+  position: relative;
+  margin: 8px 0;
+  background: radial-gradient(#ffffff17 1px, transparent 1.2px) center / 16px 16px;
+  border-block: 1px solid var(--line);
+}
+.diagram-field svg { width: 100%; height: 100%; position: absolute; inset: 0; fill: none; }
+.diagram-field button {
+  position: absolute;
+  transform: translate(-50%, -50%);
+  width: 26%;
+  max-width: 210px;
+  min-height: 68px;
+  padding: 7px;
+  display: block;
+  line-height: 1.25;
+  font-size: clamp(13px,2.2vw,17px);
+  overflow-wrap: anywhere;
+  border: 1px solid #393941;
+  border-radius: 13px;
+  background: #17171d;
+}
+.diagram-field span { display: block; margin-bottom: 4px; color: #a9a8b4; }
+.diagram-field button[aria-current="step"] {
+  background: color-mix(in srgb,var(--tone) 23%,#131318);
+  border-color: color-mix(in srgb,var(--tone),white 25%);
+  box-shadow: 0 0 35px color-mix(in srgb,var(--tone) 24%,transparent);
+}
+.diagram-field button[aria-current="step"] span, .diagram-controls button[aria-pressed=true] {color: var(--accent);}
+.diagram-stroke { stroke-width: 2; stroke-dasharray: 1; }
+.diagram[data-still=false] .diagram-stroke { animation: connect-step 1s ease-out; }
+@keyframes connect-step { from {stroke-dashoffset: 1;} to {stroke-dashoffset: 0;} }
+.diagram-notes { margin: 8px 0; min-height: 92px; overflow-wrap: anywhere; }
+.diagram-notes strong { color: var(--accent); font-weight: 550; }
+.diagram-notes p { margin: 4px 0; }
+.diagram-controls { display:flex; align-items:center; gap: 8px; }
+.diagram-controls small { margin: 0 auto 0 6px; font-variant-numeric: tabular-nums; }
+.diagram-controls button.primary { min-width: 105px; }
+.diagram-controls button { padding: 9px 12px; }
+@media (max-height: 520px) {
+
+  .diagram-field button { min-height: 60px; font-size: 13px; }
+  .diagram-notes { margin: 2px 0 6px; font-size: 14px; min-height: 0; }
+
+}

@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { painters, type Effect } from "./effectPainters";
+import { createRipple, painters, rippleDuration, type Effect, type Ripple } from "./effectPainters";
 
 const effects = {
   rings: {
@@ -49,8 +49,14 @@ export function EffectCanvas({
     const tone = style.getPropertyValue("--tone").trim();
     const accent = style.getPropertyValue("--accent").trim();
     const paint = painters[effect];
-    const pointer = { x: 0, y: 0, active: false, pullX: 0, pullY: 0 };
+    const pointer = {
+      x: 0, y: 0, active: false, pullX: 0, pullY: 0,
+      ink: style.getPropertyValue("--ascii-ink").trim(),
+      rippleInk: style.getPropertyValue("--ascii-ripple").trim(),
+      ripples: [] as Ripple[],
+    };
     const target = { x: 0, y: 0 };
+    let previousLobes: number | undefined;
     let visible = false;
     let width = 0,
       height = 0,
@@ -82,7 +88,10 @@ export function EffectCanvas({
       pointer.x += dx * 0.38;
       pointer.y += dy * 0.38;
       ctx.clearRect(0, 0, width, height);
-      if (effect === "ascii" && !pointer.active) return;
+      if (effect === "ascii") {
+        pointer.ripples = pointer.ripples.filter(wave => time - wave.start < rippleDuration);
+        if (!pointer.active && !pointer.ripples.length) return;
+      }
       paint(ctx, width, height, time, pointer, tone, accent);
       if (reduced || motion.matches) return;
       if (!first) first = now;
@@ -99,6 +108,7 @@ export function EffectCanvas({
     function leave() {
       pointer.active = false;
       if (effect === "ascii") {
+        pointer.ripples.length = 0;
         stop();
         ctx.clearRect(0, 0, width, height);
       }
@@ -141,6 +151,18 @@ export function EffectCanvas({
       }
       pointer.active = true;
     }
+    function ripple(event: PointerEvent) {
+      if (!visible || document.hidden || reduced || motion.matches || event.button !== 0) return;
+      if (!(event.target instanceof Element) || event.target.closest(
+        "button, a, input, textarea, select, label, [role=button], [contenteditable], .orb, .composer, article, .console, .voice, .error, header, h1, p, small"
+      )) return;
+      const bounds = area.getBoundingClientRect();
+      if (pointer.ripples.length === 3) pointer.ripples.shift();
+      const wave = createRipple(event.clientX - bounds.left, event.clientY - bounds.top, time, previousLobes);
+      previousLobes = wave.lobes;
+      pointer.ripples.push(wave);
+      if (!frame && !timer) frame = requestAnimationFrame(render);
+    }
     const observer = new ResizeObserver(resize);
     const intersection = new IntersectionObserver(([entry]) => {
       visible = entry.isIntersecting;
@@ -153,6 +175,7 @@ export function EffectCanvas({
     motion.addEventListener("change", restart);
     area.addEventListener("pointermove", move, { passive: true });
     area.addEventListener("pointerleave", leave);
+    if (background && effect === "ascii") area.addEventListener("pointerdown", ripple, { passive: true });
     resize();
     return () => {
       stop();
@@ -163,6 +186,7 @@ export function EffectCanvas({
       motion.removeEventListener("change", restart);
       area.removeEventListener("pointermove", move);
       area.removeEventListener("pointerleave", leave);
+      area.removeEventListener("pointerdown", ripple);
       el.width = el.height = 1;
     };
   }, [background, effect, reduced, theme]);

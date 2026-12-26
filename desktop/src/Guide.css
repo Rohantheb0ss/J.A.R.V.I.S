@@ -1,0 +1,144 @@
+main.live-guide {
+  --muted:#abadb5;
+  --line:#ffffff18;
+  display:flex;
+  flex-direction:column;
+  padding:0 16px;
+  border:1px solid #ffffff24;
+  border-radius:20px;
+  color:#f3f3f5;
+  background:#141518;
+  font-variant-numeric:tabular-nums;
+}
+.live-guide header,.live-guide form,.guide-actions,.guide-decision {
+  display:flex; align-items:center; gap:4px;
+}
+.live-guide header {
+  position:relative; height:60px; flex:none; border-bottom:1px solid var(--line);
+}
+.live-guide header,.live-guide .guide-grip {cursor:grab; user-select:none; touch-action:none}
+.live-guide header:active,.live-guide .guide-grip:active {cursor:grabbing}
+.live-guide header b {flex:1; font-size:14px; font-weight:550}
+.live-guide .glass-orb {width:36px; height:36px; flex:none; margin-right:4px}
+.live-guide .guide-progress {
+  height:2px; position:absolute; bottom:-1px; left:0; right:0;
+  background:var(--accent); transform-origin:left;
+}
+.live-guide button {
+  flex:none; height:34px; gap:6px; padding:0 8px; border-radius:8px;
+  font-size:13px; font-weight:500; white-space:nowrap;
+}
+.live-guide button:not(.primary) {
+  background:none; border:0; color:#d1d3da; box-shadow:none;
+}
+.live-guide header button {
+  width:32px; height:32px; padding:0;
+}
+.live-guide header button:not(.primary) {color:var(--muted)}
+.live-guide button[aria-pressed="true"] {color:var(--accent); background:#ffffff09}
+.live-guide button:not(.primary):hover:not(:disabled) {background:#ffffff0e; color:var(--text)}
+.live-guide button.primary {background:var(--accent); color:#101113; padding:0 12px; border:0; font-weight:600}
+.live-guide button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--accent) 80%,white)}
+.live-guide button svg {width:16px; height:16px; stroke-width:1.65}
+.live-guide :focus-visible,.ink-tools :focus-visible {outline-offset:1px}
+.live-guide .guide-content {
+  flex:1; min-height:0; overflow:auto; overflow-wrap:anywhere;
+  padding:16px 0; scrollbar-width:thin; scrollbar-color:#42444b transparent;
+}
+.guide-content:focus-visible {outline-offset:-2px}
+.guide-content p {white-space:pre-wrap; line-height:1.5; margin:0; color:#d5d6dc}
+.guide-content h2 {
+  margin:0 0 12px; font-size:clamp(16px,5vw,20px); line-height:1.3;
+  font-weight:550; letter-spacing:-.015em; text-wrap:balance;
+}
+.guide-content [role=status] h2 + p {color:var(--muted); font-size:13px}
+.guide-content .worked-step {padding:0; overflow:visible; margin:0}
+.worked-step .equation {
+  max-height:none; padding:12px 8px; font-size:clamp(18px,5.6vw,23px);
+  background:#ffffff06; border-radius:8px; overflow-x:auto;
+}
+.worked-step .fraction {font-size:.83em; text-align:center}
+.worked-step .fraction > span {padding:0 .18em}
+.step-reason {margin-top:16px}
+.step-reason b {display:block; margin-bottom:4px; font-size:13px; font-weight:550; color:var(--muted)}
+@media (prefers-reduced-motion:no-preference){
+  .live-guide[data-reduced=false] .step-reason {animation:guide-reveal .18s ease-out}
+  .live-guide[data-reduced=false] .guide-progress {transition:transform .18s ease-out}
+  @keyframes guide-reveal {from{opacity:0;transform:translateY(2px)}}
+}
+.guide-content img {
+  display:block; margin:0 auto 12px; max-width:100%; max-height:144px;
+  object-fit:contain; border-radius:8px;
+}
+.guide-content small {display:block; margin-top:12px; font-size:12px}
+.guide-content [role=alert] {color:var(--error); margin:0 0 8px}
+.guide-controls {
+  flex:none; display:flex; flex-direction:column; gap:8px;
+  border-top:1px solid var(--line); padding:12px 0;
+}
+/* Keep Approve away from the preceding Send & draw button. */
+.guide-controls.guide-decision {flex-direction:row; justify-content:flex-start; gap:8px}
+.guide-actions:has(> :nth-child(5)) button span {display:none}
+.guide-actions .primary {margin-left:auto}
+.guide-content .guide-note {text-wrap:pretty}
+.guide-content .guide-review+img {margin-top:12px}
+.live-guide form {gap:8px; min-width:0}
+.live-guide form input {
+  min-width:0; flex:1; font-size:14px; height:36px; padding:0 10px;
+  border-radius:8px; background:#ffffff06; border:1px solid #ffffff22;
+}
+.live-guide input::placeholder {color:var(--muted)}
+.live-guide form button {height:36px}
+.live-guide form button:has(svg) {width:36px; padding:0}
+.live-guide[data-reduced=true] *,.ink-board[data-reduced=true] * {transition:none;animation:none}
+
+/* Let only the explanation scroll, even in the 248 × 156 minimum dock. */
+@media (max-width:360px), (max-height:380px) {
+  main.live-guide {padding:0 8px; border-radius:12px}
+  .live-guide header {height:36px; gap:0}
+  .live-guide header b {font-size:13px; padding-left:4px}
+  .live-guide .glass-orb {display:none}
+  .live-guide .guide-content {padding:8px 4px; font-size:14px}
+  .guide-content img {max-height:112px}
+  .guide-content h2,.guide-content img {margin-bottom:8px}
+  .guide-content small,.step-reason {margin-top:8px}
+  .guide-controls {padding:6px 0; gap:4px}
+  .live-guide button,.live-guide form button,.live-guide form input {height:32px}
+  .live-guide form button.primary {padding-inline:8px}
+  .live-guide form {gap:4px}
+  .live-guide form input {font-size:13px; padding-inline:6px}
+  .live-guide .guide-actions button:not(.primary) {width:32px; padding:0}
+  .guide-actions button span {display:none}
+  .guide-actions .primary {padding-inline:8px}
+}
+@media (max-height:240px) {
+  .live-guide header {height:32px}
+  .live-guide header button {width:28px; height:28px}
+  .guide-controls {padding:4px 0}
+  .guide-controls[data-crop=true] {flex-direction:row}
+  .guide-controls form {flex:1}
+  .guide-content img {max-height:64px; margin-bottom:8px}
+  .worked-step .equation {padding:4px}
+  .live-guide .guide-content {padding-block:4px}
+}
+@media (max-height:240px) and (max-width:320px) {
+  .guide-controls[data-crop=true] {flex-direction:column}
+  .live-guide .guide-actions button:not(.primary) {width:28px; height:28px}
+}
+.live-strokes {position:absolute; overflow:hidden; pointer-events:none}
+.live-strokes .sketch {width:100%; height:100%; display:block; fill:none; filter:drop-shadow(0 1px 1px #000e) drop-shadow(0 0 2px #0008)}
+.live-strokes .pen-line {vector-effect:non-scaling-stroke;stroke-width:3px}
+.live-pointer {
+  position:absolute; border-radius:10px; border:3px solid var(--accent);
+  box-shadow:0 0 0 2px #141518, inset 0 0 0 1px #141518; pointer-events:none;
+}
+.live-pointer::before {
+  content:""; position:absolute; top:-12px; left:50%; transform:translateX(-50%);
+  border:7px solid transparent; border-top-color:var(--accent); filter:drop-shadow(0 1px 1px #000);
+}
+.ink-summon {position:absolute; pointer-events:none}
+.ink-summon .glass-orb {width:64px;height:64px}
+@media (prefers-reduced-motion:no-preference){
+ .ink-board[data-reduced=false] .ink-summon {animation:ink-arrive 1.65s ease-out forwards}
+ @keyframes ink-arrive {0%,100%{opacity:0} 18%,65%{opacity:1}}
+}

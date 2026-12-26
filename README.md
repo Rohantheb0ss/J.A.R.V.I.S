@@ -1,5 +1,9 @@
 # J.A.R.V.I.S.
 
+### Experimental Windows guidance and lessons
+
+Use the drawing shortcut in Settings (default **Ctrl+Alt+D**) over another app. **Circle & explain** lets you loop around material, review the exact rectangle, then choose **Send & draw**. Approve transmission separately. J.A.R.V.I.S. can draw and explain directly over the selection. Chrome can stay paired for **Guide this app**, **Ask about control** and **Circle & explain**. Choose **Guide this app** before drawing to get directions from accessible controls. Finish the current browser task first and close the guide to resume browser commands. The pencil in the title bar is for manual drawing. **Ctrl+Alt+Space** remains Quick Ask. Try **Settings → Visual explanations** for offline models, adjustable math, practice, quizzes and maps. See the [Windows walkthrough, privacy boundaries and limits](docs/guidance.md).
+
 J.A.R.V.I.S. is a Windows-first assistant written in Rust. Use the terminal for conversation and tool-assisted work, or Gemini Live for push-to-talk. Native ChatGPT handles general reasoning and tool selection. The official Codex CLI can handle separate software-engineering tasks.
 
 The project is in public-release preparation. See [verification](docs/verification.md) for the tested baseline and [distribution requirements](docs/distribution.md) before enabling a provider for other users.
@@ -27,6 +31,8 @@ Choose `primary` or paste an owned calendar's ID from Google Calendar settings. 
 
 Use **Settings → Google Calendar** to connect or enable writes. **Check Calendar** looks for duplicates, conflicts and changes to earlier imports. **Review & save** asks for exact approval of the proposed private events. The app skips the entire class if a meeting conflicts or already exists. It never edits or deletes earlier events. Review the separate verified, skipped, failed and uncertain results. If an outcome is uncertain, check Google before retrying.
 
+While Chrome is connected, you can still analyze a timetable and preview the schedule. Disconnect Chrome in Settings, return to the timetable and choose **Check Calendar** or **Review & save**. Disconnecting alone never submits a pending batch.
+
 For one-drop review, save **Check Calendar and open approval after a clear drop** and separately approve **Allow Calendar reads this session** in Settings. This read policy also applies to ordinary chat and may share selected entries with ChatGPT. It expires at exit or revocation. Without it, each check asks for read access. Write approval remains mandatory. [Owner walkthrough](docs/verification.md#timetable-to-calendar).
 
 Open **Skills** from the sidebar or **Settings → Manage skills**. Choose a bundled example or select **Import SKILL.md** and pick the manifest inside a local skill folder. Review the manifest and its resources, then choose **Install disabled**. Enable it separately for future requests. Enabled descriptions and selected instructions may be sent to native ChatGPT. Skills cannot grant permissions.
@@ -38,6 +44,18 @@ The Vite frontend uses TypeScript, Tailwind CSS and shadcn aliases. The reusable
 For image analysis, use the paperclip, drop images into the workspace, or paste a screenshot into the prompt. You can send up to three PNG, JPEG or WebP images, 2 MiB each and 4 MiB total. Each image must fit within 4096 pixels per side and 8 megapixels. Review the thumbnails before sending to native ChatGPT. The configured model and account must admit image inputs. Gemini Live remains the voice session. Click a previously submitted thumbnail to explicitly attach it again when a follow-up needs the original pixels.
 
 For Google Calendar, launch with `gui --allow-google` for reads or add `--allow-google-writes` for changes. Open **Settings → Google Calendar → Connect Google**. If prompted, choose the [Google Cloud Desktop OAuth client JSON](#google-workspace) in the Windows file picker. Complete consent in your browser and return to the app. Settings refreshes automatically and the next message uses the new permissions. If already connected for reads, **Enable Calendar writes** requires the same account. The button requests Gmail and Calendar reads, plus owned-event access when writes are enabled. It preserves existing Gmail write consent without requesting new Gmail writes. Review the exact action, account, times, time zone and notifications before approving any changes.
+
+**Visual explanations** — In desktop chat or Quick Ask, try “Draw the water cycle and explain each stage.” A standalone visual reply opens a rounded floating window. Two strokes trace its frame in the selected theme unless motion is reduced. Drag the heading to move it, double-click to maximize or restore, and use the top-right controls to minimize or close it. Sketches build the subject in two to six stages using animated ink, shaded outlines, curves, arrows and labels. You can also request a flowchart or cycle chart. Choose a stage or use Play, Pause and Replay. Read aloud appears when WebView2 reports a local English voice. Reopen a diagram from its chat reply without another model request.
+
+**Settings → Visual explanations** contains offline previews. Try “Show a rotating 3D methane molecule”, “Draw the Pythagorean theorem with equations”, “Make a click tutorial about reflection”, “Quiz me on space”, or “Make a mind map of energy”. Drag a model or use arrow keys. The equation renderer supports Unicode, simple fractions and powers. Check generated content for accuracy.
+
+**Desktop ink** opens from the header pencil. Draw, highlight or drag arrows on the current monitor. Use Target to mark locations in order, then Guide to step through them. The overlay receives the clicks and does not operate or record the apps underneath. Move the toolbar with the up/down button. Esc closes the overlay and discards its strokes.
+
+**Circle & Ask** works with one screenshot. Use Win+Shift+S on non-sensitive content, paste it into the prompt, select Circle & Ask, then drag across the desired region. Use circled area replaces the draft attachment. Cancel keeps the original attachment. Check the preview and question before sending to ChatGPT. No automatic desktop capture.
+
+**Custom 3D models** — Ask in desktop chat or Quick Ask, for example “Explain how a jet engine works in a detailed 3D cutaway. Show the compressor and turbine in separate stages.” ChatGPT specifies the actual parts, profiles and vertices in its drawing reply. Drag to orbit, scroll to zoom, and click a part or choose it from the list to inspect it alone. Select All parts to restore the scene. Reset camera restores the framing. Pause rotation stops the automatic orbit. The detailed viewer requires WebGL 2. Generated illustrations are approximate and cannot guarantee anatomical or engineering accuracy.
+
+Settings examples, including the jet cutaway, are hand-authored offline fixtures. Chat drawings use model-proposed coordinates and captions, so positions, scale and labels can be inaccurate. Rust validates the drawing structure and limits. It cannot see or mark other applications, authorize tools, or run model code. Image attachments and live voice input use separate paths. The diagram window stays on top until closed.
 
 ### Assistant features
 
@@ -145,7 +163,19 @@ Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environme
 
 For Phase 12.2, see the [consolidated desktop, storage and Chrome acceptance procedure](docs/verification.md#phase-122-owner-acceptance) for the new executable and registration command.
 
+**Optional Incognito questionnaires.** Keep the paired extension out of Incognito. Reload the updated `chrome-extension` in `chrome://extensions`, then load `chrome-ratings` separately with **Load unpacked**. Enable **Allow in Incognito** only on **J.A.R.V.I.S. Ratings** and pin it. Connect the ordinary paired Chrome extension from J.A.R.V.I.S. Settings. Ask “Prepare Good for every unanswered rating on my Incognito questionnaire.” Approve the request, then open Ratings on that form within two minutes. Read the question list before selecting the button. Review the result and submit manually. A site may autosave changes immediately.
+
+Only visible, unambiguous, unanswered rating groups in the top HTTPS document are supported. The helper matches the exact scale label, including the distinction between Good and Very Good. It skips unsupported widgets and existing answers. No typing, Next, Submit or general private tab access. For more pages, review each independently. The desktop reports preparation only. Check the popup and form for actual results, especially if a page changes mid-operation.
+
 This optional Windows mode uses a local Manifest V3 extension in one ordinary Chrome profile. The manifest requires Chrome 116 or later. Use an up-to-date Chrome installation where local extensions and native messaging are permitted. The extension requests access to HTTPS sites, scripting, native messaging and downloads. Review the [extension source](chrome-extension/) before loading it. Use only a trusted checkout and binary. For separate public research, the existing `assistant --experimental-browser` still launches a disposable profile.
+
+**Desktop and Quick Ask** — If needed, load the extension once as described in step 2 below. In the app, select **Settings → Google Chrome → Connect Chrome**. This registers the current executable for your Windows account. Copy the private code only into **J.A.R.V.I.S. paired Chrome** and click **Pair** within two minutes. Wait for **Connected**, then ask in chat or press **Ctrl+Alt+Space**. For example, ask “Which Chrome tabs are open?” The first permission covers titles, origins and focus for eligible HTTPS tabs in the profile. Close sensitive pages first. Review each request in the main window.
+
+To reconnect after quitting the desktop app, select **Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open** before clicking **Connect Chrome**. Pair once and keep that Chrome profile open. Reopen the same build and wait for **Connected**. The extension keeps a local relay running while the app is closed. Restarting Chrome or reloading the extension requires fresh pairing. Each launch requires fresh tab permissions and exact action approvals.
+
+**Disconnect Chrome** cancels active work and ends tab grants. While paired, voice, Google Workspace and folder tools pause. Disconnect to resume regular chat with its original context. The host registration stays in place, but a new session needs a new code. Only one host executable can be registered per user. If switching to another CLI build, register that executable first.
+
+**Terminal setup**
 
 1. Build and register the host once from the project root in PowerShell as your normal Windows user.
 

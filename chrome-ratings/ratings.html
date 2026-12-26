@@ -1,0 +1,29 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>J.A.R.V.I.S. Ratings</title>
+<style>
+:root { color-scheme:dark; font:14px/1.45 system-ui; color:#eeeef4; background:#0c0b11 }
+body { width:350px; margin:18px }
+header { display:flex; align-items:center; justify-content:space-between }
+strong { color:#c6ff00; letter-spacing:.08em }
+small { color:#bdb6d7 }
+h1 { font-size:20px; margin:16px 0 6px }
+p { color:#cfceda; overflow-wrap:anywhere }
+ol { padding:0 0 0 28px; max-height:235px; overflow:auto }
+li { padding:8px 4px; border-bottom:1px solid #282631; overflow-wrap:anywhere }
+li::marker { color:#b398ff }
+button { border:1px solid #383442; border-radius:9px; background:#191820; color:white; padding:10px 14px; cursor:pointer; font-weight:600 }
+#apply { background:#c6ff00; color:#121408; float:right; max-width:235px }
+button:disabled { opacity:.55; cursor:default }
+</style>
+<header><strong>J.A.R.V.I.S.</strong><small>RATINGS · INCOGNITO</small></header>
+<h1>Review answers</h1>
+<p role="status">Checking for your prepared rating…</p>
+<section hidden>
+<ol></ol>
+<p>Only unanswered, matching choices are included. Sites may save changes immediately. J.A.R.V.I.S. won’t press Submit or Next.</p>
+</section>
+<button id="apply" hidden></button>
+<button id="cancel">Close</button>
+<script src="form.js"></script>
+<script src="popup.js"></script>

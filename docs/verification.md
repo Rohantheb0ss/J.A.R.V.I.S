@@ -1,5 +1,49 @@
 # Verification status
 
+## Combined Windows desktop
+
+The 26 December 2026 integration combined Skills, Tools, Timetable to Calendar, Quick Ask, paired Chrome and guided learning on top of Liquid Glass. Both builds used the locked Rust dependencies with a single test thread. Formatting, all-target Clippy with warnings denied and both Windows builds passed. The default suite passed 470 (465 unit and 5 integration), with 0 failed and 35 ignored. The desktop suite passed 534 (529 unit and 5 integration), with 0 failed and 35 ignored. The suites overlap.
+
+All 81 frontend tests and 13 Chrome extension tests passed. TypeScript, Vite and the compiled GUI help check passed. Vite warned about bundle size. The mocked checks cover switching profiles in Quick Ask and previewing a timetable while Chrome is paired. Disconnecting by itself does not trigger a Calendar write. The checks did not sign in, send screenshots or create real events.
+
+## Guide and toolbar layout
+
+- TypeScript and Vite passed with the existing bundle warnings. Frontend tests passed 74/74 and mocked Chrome session tests passed 8/8. In an isolated Edge preview with synthetic events, **Next** and **Send & draw** stayed visible at 395 × 156. The playback row also fit at 248 × 440.
+- Windows desktop build, GUI help, formatting and all-target Clippy with warnings denied passed. The focused guidance and paired Chrome filter passed 22 with 1 ignored. The full Rust suite passed 520 (515 unit and 5 integration), 0 failed, 35 ignored. Checks used locked offline dependencies, one Rust test thread and a hash-checked copy outside the protected worktree.
+- To check on your display, open Settings and check both shortcuts. With a non-sensitive window in front, open Desktop ink. Try **Select** for shapes, **Draw** for pens, then **Circle & explain**. Check the crop locally and discard it, or approve sending it to try a lesson. Drag the guide by its handle and check that the instruction, explanation and actions remain usable. Live explanations and approvals were not exercised by the automated preview.
+
+## Control guidance with paired Chrome
+
+- Reproduced the early Chrome rejection and stale Settings text before the fix. Tests check that paired control requests reach the window lease check, mismatched follow-ups fail, and each opening command gets its own disclosure. An owned Windows UI fixture and simulated Chrome pipe exercise separate approvals, revocation and connection survival. A mocked frontend click on Guide this app sends a whole-window inspection followed by a question without an image.
+- Windows desktop feature, locked offline dependencies, single Rust test thread, disposable copy outside protected paths. Guidance and paired Chrome filter passed 22 with 1 ignored. Routine suite passed 520 (515 unit and 5 integration), 0 failed, 35 ignored. Formatting, all-target Clippy with warnings denied, build and GUI help passed. TypeScript and Vite passed with the existing bundle warnings. Frontend tests passed 71/71. Chrome session tests passed 8/8.
+- Live owner check pending. With Chrome paired and idle, put Calculator in front. Use the drawing shortcut and select **Guide this app** before drawing. Check the window approval, then ask “Show me how to calculate 172 × 48. Wait for me to click.” Verify 8,256, close the guide and check Chrome is still connected. No authenticated model request is part of the automated check.
+
+## Dragging the guide · Windows desktop
+
+- The original header test saw one drag request from three gestures. The updated guide responds to the grip, title and blank header, and excludes the two action buttons. Synthetic Edge gestures on the production assets with a mock Tauri bridge covered the title and grip at 395 and 248 pixels wide, the visible orb and the separate side switch. These checks verify dispatch, not physical Windows motion.
+- Rust tests exercise clear samples, a guide crossing the drawing, failed samples and a second window obstructing the same region. Capture and control checks still reject a guide hit. On Windows the desktop guidance and pairing filter passed 20 with 1 ignored. Full locked offline desktop suite passed 518 (513 unit and 5 integration), 0 failed, 35 ignored. Formatting, all-target Clippy with warnings denied, Windows build and GUI help passed. The disposable copy matched 239 checkout files and 10 production assets by hash. Frontend tests passed 70/70 and TypeScript and Vite passed with existing bundle warnings.
+- Live check. During an explanation drag the title to an open area in the middle of the screen. Pass over the selection, uncover it, then try Next. Dragging the guide should leave the source window in place.
+
+## Circle & explain playback · Windows desktop
+
+- Reproduced the disabled Next button during a delayed check and missing worked lines with a mocked Tauri bridge. A held check accepts one navigation click only after success. A failed check drops it. Regression tests cover matching reasons, manual pacing, replay, reduced motion and opt-in playback. Rust checks the whole illustration before drawing, including the step, equation, reason and marks.
+- TypeScript and Vite passed with the existing directive and chunk-size warnings. Frontend tests passed 69/69. In private headless Edge fixtures using the built assets, a simulated five-step trigonometry proof showed fractions and powers, delayed reasoning and steady Next through a held check at 395 and 248 pixels wide. No owner capture, image transmission or authenticated model call.
+- Windows desktop feature with locked offline dependencies. Rust formatting, all-target Clippy with warnings denied, build and GUI help passed. Focused guidance and pairing filter passed 19 with 1 ignored. The first full run lacked a local target directory for six temporary-directory fixtures. After creating the directory, the automation filter passed 20 with 1 ignored. Full rerun passed 517 (512 unit and 5 integration), 0 failed, 35 ignored. The disposable test copy matched 239 repository files and 10 production assets by hash.
+- Owner check. Circle a non-sensitive proof and approve the reviewed crop. Check that each transformation appears before the reason and that Next advances once. Verify the actual algebra independently. The renderer does not certify model-generated proofs.
+
+## Automatic guide placement · Windows desktop
+
+- A fixed corner based on the selection midpoint could overlap wide or centered crops. New placement tests cover all four sides, 125% and 150% scaling, a negative monitor origin, invalid coordinates and insufficient space. The frontend checks the physical rectangle sent for docking and stops before requesting a crop if no panel fits.
+- 65 frontend tests passed. TypeScript and Vite passed. A local Edge fixture used a mock Tauri bridge to exercise review and playback at 248 × 440, 395 × 156 and 248 × 156 CSS pixels, as well as the normal panel. The denial fixture cleared the crop. These tests do not establish real desktop alignment.
+- Windows desktop feature, offline locked dependencies, single test thread, shared Cargo cache, disposable copy of 239 source files and production assets verified by hash. Formatting, all-target Clippy with warnings denied and build passed. Guidance plus paired Chrome filter passed 18, desktop filter passed 49 with 2 ignored. Full routine run passed 516 (511 unit and 5 integration), 0 failed, 35 ignored. The preceding paired-guide build passed 514, 0 failed, 35 ignored and 8 simulated extension tests.
+- For owner acceptance in a non-sensitive app, circle a wide area, confirm the guide leaves the rectangle clear and check the local preview. No authenticated image analysis or owner-window capture used in automated verification.
+
+## Circle & explain · Windows desktop
+
+- The production frontend passed 64 Vitest tests, TypeScript and Vite. In a local Edge fixture with a mocked Tauri bridge, a closed loop across a negative-origin screen produced one 335 × 270 crop request. The fixture exercised inspection, capture and transmission prompts, a denial that cleared the image, and page navigation with one mock image question. A 375 × 310 pointer viewport aligned the 335 × 270 SVG at (20, 20). A rendered arrow left the background transparent and ignored pointer input. The manual tools and attachment path passed the existing fixture too.
+- Windows desktop feature, offline locked dependencies, a disposable copy of 239 files and production assets verified by hash outside the protected checkout. Formatting, all-target Clippy with warnings denied and the Windows build passed. Guidance tests passed 13/13, including a disposable Windows UIA fixture, crop bounds, stale observations and rejection of invalid drawing data. Desktop filter passed 46 with 2 ignored. Full routine run passed 512 (507 unit and 5 integration), 0 failed and 35 ignored. Filtered runs overlap the total.
+- [Owner walkthrough](guidance.md) remains pending for authenticated image interpretation, accuracy over real content, local speech and alignment on physical displays. No real crop sent or live model call made during verification.
+
 ## Timetable to Calendar
 
 The Windows checks used a synthetic screenshot, mocked native ChatGPT responses, a disposable Google credential fixture and the mock Calendar transport. No real events were created. A local Edge preview exercised the production frontend with a mocked desktop bridge. Live recognition, account consent and Calendar readback remain owner checks.
@@ -24,6 +68,34 @@ The fixture checks account changes, denial, revocation, stale conflict checks, d
 **Limits.** One image per review, up to 20 class rows, a maximum 180-day difference between term endpoints, supported Windows-backed IANA zones and up to 1,600 expanded events. Unknown times, invalid exclusions, incomplete coverage and ambiguous DST times require correction. Only owned calendars are supported. The app cannot infer holidays or safely update existing series. Calendar changes can race a remote insert even after a fresh check. A readback mismatch is uncertain, never automatically retried.
 
 ## Phase 14 desktop preview
+
+### Generated 3D models
+
+- Passed 48 frontend tests, TypeScript and Vite, cargo fmt, offline all-target desktop Clippy with warnings denied, Windows desktop build and GUI help. Generated geometry, rotation and bounds tests cover labelled primitives, profile revolutions, capped lofts, extrusions, tubes and triangle surfaces. Three.js and controls load in a separate chunk when the detailed view opens.
+- Offline desktop tests from a disposable checkout passed 491 unit tests with 27 ignored. The first integration pass had 4 successes, 1 failure and 8 ignored. The existing system demo compared 0.908 with 0.9079999999999999 at tests/live.rs:131. Running the same integration binary against the final executable without edits passed all 5 routine checks with 8 ignored. No assertions changed.
+- A mocked Responses turn passed custom glider coordinates to the desktop with one response and no worker action. Isolated Edge rendered a separate glider fixture and the four-stage jet, including zoom, rotation, part filtering and replacing the model at 510×440. The final camera change was exercised in the frontend suite and Edge after the Rust test copy was prepared. The Windows build includes that adjustment.
+- The new native window was detected. Another app remained in front, so the native WebGL view, Quick Ask and Chrome reconnect were not confirmed on this launch. No authenticated inference. Try Settings → Visual explanations → 3D jet cutaway, then ask for a different object to check real model output.
+
+### Lessons and local ink
+
+- Desktop build on codex/quick-ask passed formatting, offline all-target desktop Clippy with warnings denied and Windows compilation. Offline serial desktop suite in a disposable checkout outside .codex passed 489 unit plus 5 integration tests, 0 failed and 35 ignored. Frontend passed 45/45, TypeScript and Vite passed.
+- Headless Edge with a mocked Tauri bridge rendered all five examples, exercised quiz selection and branches, checked geometry at 720×560 and 510×440, and exercised pen, arrow, highlight and a two-target guide. A synthetic 500×300 image produced a 250×160 crop with a transparent corner and blue centre. Only the crop reached the fake send handler after explicit submission.
+- Native Windows smoke verified ink launch, Escape back to the workspace, and the three stages of the rotating methane sample. Quick Ask was enabled. Chrome reconnect failed on this launch. No live provider check. There is no underlying desktop capture or external click tracking.
+
+### Desktop Chrome pairing
+
+- The local Quick Ask worktree passed Rust formatting, all-target desktop Clippy with warnings denied, Windows desktop compilation, TypeScript and Vite. Desktop Rust suite from a disposable source copy outside the protected directory, run serially, passed 488 with 0 failures and 35 ignored. Focused Chrome and shell subset passed 9 with 1 ignored. Frontend passed 30/30 and simulated Chrome extension tests passed 7/7.
+- Windows fixtures exercised a same-executable pipe, expiry, grants, exact approval and denial, peer loss, disconnect, revocation and fresh pairing. An isolated Edge run used a mocked Tauri bridge to exercise Settings, connected state, a denied session request and a single Quick Ask dispatch reflected in both views.
+- Pending owner check with the installed extension and actual native host registration. Close sensitive tabs, use Settings → Google Chrome → Connect Chrome, pair the popup and ask for tabs. Use Quick Ask to summarize an approved public tab. Review the request in the main window. Disconnect and verify the extension loses access. No owner tabs, real registry writes or live provider requests were needed for automated verification.
+
+### Quick Ask (local experiment)
+
+While the GUI is running, press **Ctrl+Alt+Space** from another app. Change or disable it under **Settings → Quick Ask**. Enter submits text to the current assistant session. Escape or a second press hides the overlay without cancelling work. The draft lasts until you quit. Use Cancel to stop work or Open in J.A.R.V.I.S. to see the shared conversation. Approvals always appear in the full window. The shortcut cannot grant access.
+
+- Windows desktop build, Rust formatting, desktop all-target Clippy with warnings denied, TypeScript and Vite passed. Frontend tests passed 29/29. Five focused Rust shell tests passed. The desktop-enabled routine Rust suite ran serially from a disposable source copy outside the protected worktree path with 485 passed, 0 failed and 35 ignored.
+- Windows registration tests cover conflicts, remapping and unregistering. Region checks cover empty areas and reply visibility. Synthetic placement tests include taskbars, negative coordinates and 100–200% scaling. Frontend tests cover focus, reduced motion, hiding, drafts, cancellation, double submission, shared answers and denial in the main dialog.
+- From blank Notepad, the native shortcut showed the overlay, Escape hid it and repeated presses toggled it. An isolated Edge run with a simulated Tauri bridge checked focus, Enter, draft retention, one dispatch, one simulated task and matching Markdown replies in both views. No live inference. With the overlay hidden and main open, a 5.01 s sample measured 0.81 CPU seconds across the app and its WebView2 processes on 12 logical processors (~1.35% total capacity). This includes the main UI.
+- Focus restoration depends on Windows foreground rules. Actual caret return, minimized launch, physical mixed-DPI transitions and release via the GUI Quit command still need independent confirmation. No automatic startup or tray service.
 
 ### Experimental Effects
 

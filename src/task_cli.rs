@@ -453,12 +453,11 @@ pub(crate) async fn interactive(
                 crate::agent::browser::live::Connection::new().ok_or_else(|| {
                     Error::Setup("Could not create a local Chrome pairing pipe.".into())
                 })?;
-            manager
-                .permissions()
-                .chrome
-                .set(connection)
-                .map_err(|_| Error::Setup("Chrome pairing already active.".into()))?;
-            manager.permissions().enable_browser();
+            if !manager.permissions().attach_chrome(connection) {
+                return Err(Error::Setup(
+                    "Chrome pairing unavailable or already active.".into(),
+                ));
+            }
             eprintln!(
                 "Enter this private code only in the J.A.R.V.I.S. Chrome extension\n{key}\nUse /revoke-all to end this pairing. Approved tab metadata and visible content may reach ChatGPT."
             );

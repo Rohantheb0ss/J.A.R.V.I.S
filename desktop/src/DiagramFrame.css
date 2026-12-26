@@ -1,0 +1,144 @@
+/* This surface lives in its own transparent, undecorated WebView. */
+.drawing-frame {
+  position: fixed;
+  inset: 6px;
+  border-radius: 24px;
+  isolation: isolate;
+  --sheen: color-mix(in srgb, var(--tone) 18%, transparent);
+}
+.drawing-frame main.diagram {
+  display: grid;
+  height: 100%;
+  grid-template-columns: minmax(0, 1fr);
+  grid-template-rows: auto minmax(170px, 1fr) auto auto;
+  gap: 12px;
+  padding: 0 18px 16px;
+  border-radius: inherit;
+  overflow: auto;
+  scrollbar-width: thin;
+  scrollbar-color: #ffffff35 transparent;
+  background:
+    radial-gradient(ellipse at 5% -12%, var(--sheen), transparent 54%),
+    linear-gradient(139deg, #ffffff10, transparent 34%),
+    linear-gradient(170deg, #14141bed, #0c0c12fc 54%, #15141df7);
+  box-shadow: inset 0 1px 1px #ffffff38, inset 0 0 22px #ffffff04, 0 2px 7px #0007;
+}
+.drawing-frame .drawing-edge {
+  position: absolute;
+  inset: 0;
+  height: 100%;
+  width: 100%;
+  overflow: visible;
+  pointer-events: none;
+}
+.drawing-edge rect { width: 100%; height: 100%; stroke-width: 1.1; }
+.drawing-edge .edge-trace {
+  stroke: color-mix(in srgb, var(--tone) 60%, white);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-dasharray: .5 1;
+  filter: drop-shadow(0 0 3px var(--tone));
+  opacity: 0;
+}
+.drawing-edge .drawing-tip {
+  stroke: white;
+  stroke-dasharray: .001 1;
+  stroke-width: 3;
+  stroke-linecap: round;
+  filter: drop-shadow(0 0 3px white);
+  opacity: 0;
+}
+.drawing-edge .opposite {
+  transform: rotate(180deg);
+  transform-origin: center;
+}
+.edge-trace.opposite {
+  stroke: var(--accent);
+  filter: drop-shadow(0 0 3px var(--accent));
+}
+@media (prefers-reduced-motion: no-preference) {
+  .drawing-frame[data-still=false] .edge-trace { animation: outline-window 950ms ease-in-out both; }
+  .drawing-frame[data-still=false] .drawing-tip { animation: trace-tip 950ms ease-in-out both; }
+  .drawing-frame[data-still=false] .glass-rim { animation: rim-in 780ms ease-out both; }
+  .drawing-frame[data-still=false] main.diagram { animation: glass-in 860ms ease-out both; }
+  .drawing-frame[data-still=false] .diagram-heading,
+  .drawing-frame[data-still=false] .diagram-notes,
+  .drawing-frame[data-still=false] .diagram-controls { animation: caption-in 410ms 270ms ease-out backwards; }
+}
+@keyframes outline-window {
+  0% { stroke-dashoffset: .5; opacity: 1; }
+  66% { stroke-dashoffset: 0; opacity: 1; }
+  100% { stroke-dashoffset: 0; opacity: 0; }
+}
+@keyframes rim-in { 0%,35% {opacity:0} 100% {opacity:1} }
+@keyframes trace-tip {
+  0% {stroke-dashoffset:0; opacity:1;}
+  66% {stroke-dashoffset:-.5; opacity:1;}
+  80%,100% {stroke-dashoffset:-.5; opacity:0;}
+}
+@keyframes glass-in { 0%,34% {opacity:0} 100% {opacity:1} }
+@keyframes caption-in { from {opacity:0; transform:translateY(5px)} }
+.drawing-frame .diagram-heading {
+  position: relative;
+  display:flex;
+  align-items:flex-start;
+  user-select:none;
+  margin-inline: -4px;
+}
+.diagram-drag { flex:1; min-width:0; cursor:grab; padding:17px 6px 0 9px; }
+.diagram-drag:active {cursor:grabbing;}
+.diagram-drag small {
+  display:flex; gap:10px; align-items:center;
+  font-size:11px; font-weight:600; letter-spacing:.14em;
+  color:#e3e1f1; text-transform:uppercase;
+}
+.diagram-drag i {
+  width:14px; height:14px; border-radius:50%;
+  background: radial-gradient(circle at 37% 28%, #fff 2%, #ffffff5c 16%, transparent 44%),
+              radial-gradient(circle at 57% 68%,var(--tone),#0d0935 78%);
+  box-shadow:inset 0 0 0 1px #ffffff75,0 0 11px var(--tone);
+}
+.diagram-drag span {color:var(--accent); border-left:1px solid #ffffff42; padding-left:10px; line-height:1;}
+.diagram-drag h1 {
+  margin:7px 0 0; font-size:clamp(20px,3.5vw,29px); line-height:1.15;
+  letter-spacing:-.035em; font-weight:560; overflow-wrap:anywhere;
+}
+.diagram-buttons {display:flex; margin-top:10px; gap:2px;}
+.diagram-buttons button {width:34px;height:32px;padding:0;border:0;border-radius:10px;background:transparent;color:#c3c3d1;}
+.diagram-buttons button:hover:not(:disabled) {background:#ffffff15;}
+.diagram-buttons button:last-child:hover:not(:disabled) {background:#bc3541;}
+.diagram-buttons button:nth-child(2) svg {width:14px;height:14px;}
+.diagram-heading small[role=alert] {position:absolute;top:46px;right:0;color:#ffaf9a;background:var(--panel);}
+.drawing-frame :is(.diagram-field,.lesson-scene) {
+  margin:0;
+  min-width:0;
+  border:1px solid #ffffff14;
+  border-radius:17px;
+  background:radial-gradient(#ffffff10 .8px,transparent 1px) center / 19px 19px,
+             radial-gradient(ellipse at 50% 55%,var(--sheen),transparent 77%),#06070be6;
+  box-shadow:inset 0 1px 8px #0006,0 1px #ffffff0a;
+}
+.drawing-frame .diagram-field {min-height:205px;}
+.drawing-frame:has(.diagram-field) main.diagram {grid-template-rows:auto minmax(205px,1fr) auto auto;}
+.drawing-frame .diagram-notes {margin:0 6px;min-height:0;max-height:25vh;overflow:auto;scrollbar-width:thin;}
+.drawing-frame .diagram-notes p {color:#d4d3df;line-height:1.46;font-size:15px;}
+.drawing-frame .diagram-controls {gap:8px;margin:0 5px;flex-wrap:wrap;}
+.drawing-frame .diagram-controls button {
+  padding:8px 13px; border-radius:12px; font-size:13px;
+  background:linear-gradient(#ffffff0e,#ffffff03),#17171f; border:1px solid #ffffff20;
+}
+.drawing-frame .diagram-controls button:hover:not(:disabled) {border-color:#ffffff50;background:var(--hover);}
+.drawing-frame .diagram-controls button.primary {background:var(--accent);color:#101010;min-width:95px;}
+.drawing-frame .diagram-controls button.primary:hover:not(:disabled) {background:color-mix(in srgb,var(--accent) 82%,white);}
+.diagram-progress {display:flex;align-items:center;gap:11px;color:#c6c5d1;}
+.diagram-progress span {display:flex;gap:4px;}
+.diagram-progress i {height:3px;width:20px;border-radius:3px;background:#ffffff26;}
+.diagram-progress i[data-lit=true] {background:var(--accent);box-shadow:0 0 7px color-mix(in srgb,var(--accent) 22%,transparent);}
+@media (max-height:520px), (max-width:620px) {
+  .drawing-frame main.diagram {padding:0 12px 12px;gap:8px;}
+  .diagram-drag {padding-top:12px;}
+  .diagram-drag h1 {font-size:20px;margin-top:4px;}
+  .drawing-frame .diagram-notes p {font-size:14px;margin:2px 0;line-height:1.35;}
+  .drawing-frame .diagram-controls button {padding:6px 9px;}
+  .diagram-progress span {display:none;}
+}

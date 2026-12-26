@@ -3,7 +3,7 @@ async function request(message) {
     try {
         statusLine.textContent = await chrome.runtime.sendMessage(message);
     } catch {
-        statusLine.textContent = "Pairing failed. Check the host registration and console.";
+        statusLine.textContent = "Pairing failed. Check the host registration and pairing code.";
     }
 }
 document.querySelector("form").onsubmit = event => {

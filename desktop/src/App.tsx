@@ -25,14 +25,31 @@ import {
   Paperclip,
   BookOpen,
   Wrench,
+  PencilLine,
+  ArrowUpRight,
+  Box,
+  Triangle,
+  ChevronDown,
+  MousePointer2,
+  Play,
 } from "lucide-react";
+import "./Settings.css";
+import { CircleAsk } from "./Ink";
+import lessons from "./lessons.json";
+import jet from "./jet-engine.json";
+import piston from "./piston.json";
+import lunar from "./lunar.json";
+import molecule from "./molecule.json";
+import mathExamples from "./math-examples.json";
 import { Orb } from "./Orb";
 import { GlassOrb } from "./GlassOrb";
 import { Skills, type SkillData } from "./Skills";
 import { Timetable, TimetableTarget, type TimetableData } from "./Timetable";
 import { Toolbox, type ToolData } from "./Toolbox";
+import { CommandRim, quickControl, ShortcutSettings, useShortcut } from "./QuickAsk";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
 import { ResponseMarkdown } from "./Markdown";
+import { sampleDiagram, type Diagram } from "./Diagram";
 import {
   EffectCanvas,
   EffectsPage,
@@ -65,15 +82,78 @@ type Task = {
   result?: string;
   error?: string;
 };
+type ChromeState = {
+  kind: "chrome";
+  status: "disconnected" | "pairing" | "reconnecting" | "connected" | "disconnecting";
+  code?: string | null;
+  error?: string | null;
+};
+
+function ChromeSettings({ chrome, disabled, send }: {
+  chrome: ChromeState;
+  disabled: boolean;
+  send: (kind: string, fields?: Record<string, unknown>) => void;
+}) {
+  const [remember, setRemember] = useState(false);
+  const [copy, setCopy] = useState("");
+  const field = useRef<HTMLInputElement>(null);
+  const { status, code, error } = chrome;
+  const off = status === "disconnected";
+  async function copyCode() {
+    if (!code) return;
+    try {
+      await navigator.clipboard.writeText(code);
+      setCopy("Copied");
+    } catch {
+      field.current?.select();
+      setCopy("Press Ctrl+C");
+    }
+  }
+  return (
+    <section className="settings-block chrome-access" aria-labelledby="chrome-heading">
+      <h3 id="chrome-heading">Google Chrome</h3>
+      <p role="status">
+        {off && "Pair the J.A.R.V.I.S. extension for chat and Quick Ask. Connecting registers the bridge for this Windows account."}
+        {status === "pairing" && "Open J.A.R.V.I.S. paired Chrome in your browser. Paste this private code and select Pair within two minutes. Never send it in chat."}
+        {status === "reconnecting" && "Reconnecting to the previously paired Chrome profile…"}
+        {status === "connected" && "Connected · Ask about tabs in chat or Quick Ask. Review permissions here."}
+        {status === "disconnecting" && "Disconnecting and cancelling active work…"}
+      </p>
+      {status === "pairing" && code && (
+        <div className="line">
+          <input ref={field} readOnly aria-label="Private pairing code" autoComplete="off"
+            value={code} onClick={e => e.currentTarget.select()} spellCheck={false}/>
+          <button type="button" onClick={copyCode}>{copy || "Copy code"}</button>
+        </div>
+      )}
+      <p>
+        Approved tab titles, origins and page content may reach ChatGPT.
+        Voice, folder tools and Google Workspace pause while paired.
+      </p>
+      {error && <p role="alert">{error}</p>}
+      {off && <label className="chrome-remember">
+        <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
+        Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open
+      </label>}
+      <button type="button" disabled={off ? disabled : status === "disconnecting"}
+        onClick={() => off ? send("connect_chrome", { remember }) : send("disconnect_chrome")}>
+        {off ? "Connect Chrome" : status === "connected" ? "Disconnect Chrome" : "Cancel pairing"}
+      </button>
+    </section>
+  );
+}
+
 type Approval = {
   id: string;
   seconds: number;
 } & (
   | { kind: "permission"; path: string }
+  | { kind: "chrome_approval"; preview: string; session: boolean }
   | { kind: "google_approval"; preview: string; write: boolean }
 );
 type Log = { kind: "activity"; area: string; text: string };
 export type Update =
+  | ChromeState
   | Setup
   | Task
   | Approval
@@ -81,11 +161,14 @@ export type Update =
   | { kind: "voice"; state: string }
   | { kind: "voice_error"; message: string }
   | { kind: "gemini_configured"; configured: boolean; saved: boolean }
+  | { kind: "quick_sent"; text: string }
+  | { kind: "quick_rejected" }
   | { kind: "busy"; active: boolean }
   | { kind: "calendar"; calendar: CalendarStatus; connecting: boolean; error: string | null }
   | { kind: "google_waiting"; seconds: number }
   | { kind: "delta"; text: string }
   | { kind: "answer"; text: string; usage: string }
+  | { kind: "diagram"; diagram: Diagram }
   | { kind: "error"; message: string }
   | { kind: "skills"; data: SkillData }
   | { kind: "timetable"; data: TimetableData }
@@ -101,6 +184,13 @@ const pages = [
   ["Tools", Wrench],
   ["Settings", Settings],
 ] as const;
+const library = [jet,piston,lunar,molecule,...mathExamples,...lessons] as Diagram[];
+const exampleGroups = [
+  {name:"3D models", icon:Box, items:library.filter(item=>item.layout==="model")},
+  {name:"Math & geometry", icon:Triangle, items:library.filter(item=>item.layout==="math")},
+  {name:"Interactive lessons", icon:MousePointer2, items:library.filter(item=>["guide","quiz","mindmap"].includes(item.layout))},
+];
+
 const themes = ["Violet / Lime", "Blue / Tangerine", "Purple / Solar"];
 const active = (t: Task) =>
   ["queued", "running", "awaiting_approval", "cancelling"].includes(t.state);
@@ -168,7 +258,10 @@ function Confirm({
   const used = useRef(false);
   const [left, setLeft] = useState(request.seconds);
   const google = request.kind === "google_approval";
-  const title = google
+  const chrome = request.kind === "chrome_approval";
+  const title = chrome
+    ? request.session ? "Allow Chrome access for this session?" : "Confirm exact Chrome action"
+    : google
     ? request.write
       ? request.preview.startsWith("Timetable · ") ? "Approve this timetable batch?" : "Confirm exact Google Workspace change"
       : "Allow Google Workspace access?"
@@ -192,7 +285,7 @@ function Confirm({
   return (
     <dialog
       ref={dialog}
-      className={google ? "approval google-approval" : "approval"}
+      className={chrome || google ? "approval google-approval" : "approval"}
       aria-labelledby="approval-title"
       onCancel={(e) => {
         e.preventDefault();
@@ -200,11 +293,11 @@ function Confirm({
       }}
     >
       <h2 id="approval-title">{title}</h2>
-      {google ? (
+      {chrome || google ? (
         <code
           dir="ltr"
           tabIndex={0}
-          aria-label="Exact Google Workspace preview"
+          aria-label={chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
         >
           {request.preview}
         </code>
@@ -227,7 +320,7 @@ function Confirm({
           Deny
         </button>
         <button className="primary" onClick={() => act(true)}>
-          Approve once
+          {chrome && request.session ? "Approve for session" : "Approve once"}
         </button>
       </footer>
     </dialog>
@@ -235,6 +328,11 @@ function Confirm({
 }
 export function App() {
   const [prefs, setPrefs] = useState(preferences);
+  const shortcut = useShortcut();
+  const inkShortcut=useShortcut(true);
+  const [chrome, setChrome] = useState<ChromeState>({ kind: "chrome", status: "disconnected" });
+  const chromeMode = chrome.status !== "disconnected";
+  const pairing = chromeMode && chrome.status !== "connected";
   const [page, setPage] = useState<Page>("Home");
   const [skills, setSkills] = useState<SkillData>();
   const [toolbox, setToolbox] = useState<ToolData>();
@@ -254,12 +352,19 @@ export function App() {
   const [timetable, setTimetable] = useState<Attachment>();
   const [sessionReads,setSessionReads] = useState(false);
   const [timetableData, setTimetableData] = useState<TimetableData>();
+  const [circling, setCircling] = useState<Attachment>();
   const [loadingImages, setLoadingImages] = useState(false);
   const readingImages = useRef(false);
+  const composing = useRef(false);
+  composing.current = !!draft.trim() || attachments.length > 0 || loadingImages;
   const picker = useRef<HTMLInputElement>(null);
   const [folder, setFolder] = useState("");
+  const nextDiagram = useRef<Diagram | undefined>(undefined);
+  function showDiagram(diagram: Diagram) {
+    void invoke("show_diagram", { diagram }).catch(() => fail("Could not open the visual explanation."));
+  }
   const [messages, setMessages] = useState<
-    { from: string; text: string; usage?: string; images?: Attachment[] }[]
+    { from: string; text: string; usage?: string; images?: Attachment[]; diagram?: Diagram }[]
   >([]);
   const [stream, setStream] = useState("");
   const [approval, setApproval] = useState<Approval>();
@@ -274,6 +379,10 @@ export function App() {
       setApproval(undefined);
     }
   }, [closing, approval]);
+  const blocked = closing || !!approval;
+  useEffect(() => {
+    void quickControl("block", {blocked}).catch(()=>{ if (blocked) void layout("restore"); });
+  }, [blocked]);
   const [copied, setCopied] = useState("");
   const bottom = useRef<HTMLDivElement>(null);
   const running = tasks.some(active);
@@ -351,6 +460,7 @@ export function App() {
             if (e.data.stage === "report" && e.data.save) setTimetable(undefined);
             break;
           case "profile_changed":
+            setCircling(undefined);
             setTimetable(undefined);
             setTimetableData(undefined);
             setPage(current => current === "Timetable" ? "Home" : current);
@@ -368,6 +478,9 @@ export function App() {
             break;
           case "ready":
             setSetup(e);
+            break;
+          case "chrome":
+            setChrome(e);
             break;
           case "calendar":
             setSetup((current) => current && { ...current, calendar: e.calendar });
@@ -399,6 +512,11 @@ export function App() {
             fail(e.message);
             setStream("");
             break;
+          case "quick_sent":
+            setProblem("");
+            setMessages(rows=>[...rows.slice(-23),{from:"You",text:e.text}]);
+            setPage("Tasks");
+            break;
           case "busy":
             setBusy(e.active);
             break;
@@ -410,14 +528,22 @@ export function App() {
           case "delta":
             setStream((text) => (text + e.text).slice(-65536));
             break;
-          case "answer":
+          case "diagram":
+            nextDiagram.current = e.diagram;
+            showDiagram(e.diagram);
+            break;
+          case "answer": {
+            const diagram = nextDiagram.current;
+            nextDiagram.current = undefined;
             setMessages((rows) => [
               ...rows.slice(-23),
-              { from: "J.A.R.V.I.S.", text: e.text, usage: e.usage },
+              { from: "J.A.R.V.I.S.", text: e.text, usage: e.usage, diagram },
             ]);
             setStream("");
             break;
+          }
           case "permission":
+          case "chrome_approval":
           case "google_approval":
             if (miniRef.current) void layout("expand");
             setApproval(e);
@@ -427,6 +553,21 @@ export function App() {
             break;
         }
       }),
+      listen<string>("lesson-draft",({payload})=>{
+        if(miniRef.current)void layout("expand");
+        go("Tasks");
+        if(composing.current || readingImages.current){
+          setProblem("Your draft is still here. Finish or clear it before choosing the lesson follow-up again.");
+          return;
+        }
+        composing.current=true;
+        setDraft(payload);
+      }),
+      listen("quick-open", () => {
+        if (miniRef.current) void layout("expand");
+        go("Tasks");
+      }),
+      listen<string>("quick-error", ({payload})=>setProblem(payload)),
       listen("closing", () => {
         if (miniRef.current) void layout("expand");
         setClosing(true);
@@ -491,7 +632,7 @@ export function App() {
     void send("timetable", { request });
   }
   async function dropTimetable(files: File[]) {
-    if (!setup || busy || running || closing || approval || readingImages.current) return;
+    if (!setup || pairing || busy || running || closing || approval || readingImages.current) return;
     readingImages.current = true;
     setLoadingImages(true);
     try {
@@ -547,7 +688,8 @@ export function App() {
   function submit(e: FormEvent) {
     e.preventDefault();
     if (
-      (!draft.trim() && !attachments.length) ||
+      pairing ||
+      circling || (!draft.trim() && !attachments.length) ||
       busy ||
       running ||
       !setup ||
@@ -572,7 +714,7 @@ export function App() {
         {
           from: "You",
           text: draft,
-          images: attachments.length ? attachments : undefined,
+          images: attachments.length ? attachments.filter(image => !image.transient) : undefined,
         },
       ];
     });
@@ -635,7 +777,7 @@ export function App() {
         ? "Worker active"
         : busy
           ? "Thinking"
-          : "Ready for a task";
+          : chrome.status === "connected" ? "Chrome connected" : pairing ? "Pairing Chrome in Settings" : "Ready for a task";
   const background =
     !mini && page !== "Effects" && !approval && !closing
       ? prefs.appBackground
@@ -691,7 +833,7 @@ export function App() {
           <section className={background === "off" ? "body" : "body has-experimental-background"}>
             {background !== "off" && (
               <EffectCanvas
-                key={background}
+                key={background + String(prefs.liquidGlass)}
                 effect={background}
                 background
                 reduced={prefs.reduced}
@@ -709,6 +851,10 @@ export function App() {
               </small>
               <div className="spacer" />
               {tools}
+              <button aria-label="Draw over desktop" title="Draw over desktop" disabled={!!approval || busy || running}
+                onClick={() => void invoke("open_ink").catch(() => fail("Could not open desktop ink."))}>
+                <PencilLine/>
+              </button>
               <button
                 title="Floating orb"
                 aria-label="Floating orb"
@@ -776,7 +922,7 @@ export function App() {
                       </button>
                     </div>
                     <TimetableTarget model={setup?.model || "ChatGPT"} select={dropTimetable}
-                      disabled={!setup || busy || running || closing || loadingImages || talking}/>
+                      disabled={!setup || pairing || busy || running || closing || loadingImages || talking}/>
                   </div>
                 </>
               ) : (
@@ -785,10 +931,11 @@ export function App() {
                     {orb}
                     <small>{status}</small>
                   </aside>}
-                  <article>
+                  <article className={page === "Settings" ? "desktop-settings" : undefined}>
                     {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
                       visible={page === "Timetable"} busy={busy || running || loadingImages}
-                      canRead={!!setup?.calendar?.reads} canWrite={!!setup?.calendar?.writes}
+                      chromeMode={chromeMode}
+                      canRead={!chromeMode && !!setup?.calendar?.reads} canWrite={!chromeMode && !!setup?.calendar?.writes}
                       request={requestTimetable} cancel={()=>void send("cancel")}
                       close={()=>go("Home")} settings={()=>go("Settings")}/>}
                     {page === "Tasks" && (
@@ -859,6 +1006,7 @@ export function App() {
                                 ))}
                               </div>
                             )}
+                            {m.diagram && <button onClick={() => showDiagram(m.diagram!)}>Reopen diagram</button>}
                             {m.usage && (
                               <details>
                                 <summary>Usage</summary>
@@ -900,6 +1048,7 @@ export function App() {
                           <button
                             disabled={
                               !folder.trim() ||
+                              chromeMode ||
                               !setup?.folders ||
                               running ||
                               busy
@@ -937,159 +1086,175 @@ export function App() {
                       <>
                         <h2>Settings</h2>
                         {timetable && <button disabled={busy} onClick={()=>go("Timetable")}>Return to timetable</button>}
-                        <h3>Appearance</h3>
-                        {themes.map((label, i) => (
-                          <button
-                            className="option"
-                            key={label}
-                            data-theme={i}
-                            onClick={() => setPrefs({ ...prefs, theme: i })}
-                          >
-                            <i />
-                            {label}
-                            {prefs.theme === i && <Check />}
+                        <section className="settings-block" id="shortcuts">
+                          <h3>Shortcuts</h3>
+                          <p>Works in any app. Press the shortcut again or Esc to close.</p>
+                          <ShortcutSettings shortcut={shortcut}/>
+                          <ShortcutSettings shortcut={inkShortcut}/>
+                          <p className="shortcut-note">Circle &amp; explain works while Chrome stays connected. Review crops before sharing. Use Desktop ink over an app for Guide this app or Ask about control.</p>
+                        </section>
+                        <ChromeSettings key={chrome.status} chrome={chrome} disabled={busy || running || !setup} send={send}/>
+                        <section className="settings-block" id="appearance">
+                          <h3>Appearance</h3>
+                          <div className="theme-options" role="group" aria-label="Color theme">
+                            {themes.map((label, i) => (
+                              <button
+                                className="option"
+                                aria-pressed={prefs.theme === i}
+                                key={label}
+                                data-theme={i}
+                                onClick={() => setPrefs({ ...prefs, theme: i })}
+                              >
+                                <i />
+                                {label}
+                                {prefs.theme === i && <Check />}
+                              </button>
+                            ))}
+                          </div>
+                          <label>
+                            Orb style
+                            <select
+                              value={prefs.particles ? "particles" : "glass"}
+                              onChange={(event) =>
+                                setPrefs({ ...prefs, particles: event.target.value === "particles" })
+                              }
+                            >
+                              <option value="glass">Cobalt glass</option>
+                              <option value="particles">Particles</option>
+                            </select>
+                          </label>
+                          {prefs.particles && <label>
+                            Particle density
+                            <select
+                              value={prefs.density}
+                              onChange={(e) =>
+                                setPrefs({ ...prefs, density: +e.target.value })
+                              }
+                            >
+                              <option value="2500">Light</option>
+                              <option value="6500">Balanced</option>
+                              <option value="10000">High</option>
+                            </select>
+                          </label>}
+                          <label>
+                            Reduce motion
+                            <input
+                              type="checkbox"
+                              checked={prefs.reduced}
+                              onChange={(e) =>
+                                setPrefs({ ...prefs, reduced: e.target.checked })
+                              }
+                            />
+                          </label>
+                          <label>
+                            Liquid Glass
+                            <input
+                              type="checkbox"
+                              checked={prefs.liquidGlass}
+                              onChange={(e) => setPrefs({ ...prefs, liquidGlass: e.target.checked })}
+                            />
+                          </label>
+                          <label>
+                            Keep floating orb on top
+                            <input
+                              type="checkbox"
+                              checked={prefs.pin}
+                              onChange={(e) =>
+                                setPrefs({ ...prefs, pin: e.target.checked })
+                              }
+                            />
+                          </label>
+                          <button type="button" onClick={() => go("Effects")}>
+                            Experimental Effects
                           </button>
-                        ))}
-                        <label>
-                          Orb style
-                          <select
-                            value={prefs.particles ? "particles" : "glass"}
-                            onChange={(event) =>
-                              setPrefs({ ...prefs, particles: event.target.value === "particles" })
-                            }
-                          >
-                            <option value="glass">Cobalt glass</option>
-                            <option value="particles">Particles</option>
-                          </select>
-                        </label>
-                        {prefs.particles && <label>
-                          Particle density
-                          <select
-                            value={prefs.density}
-                            onChange={(e) =>
-                              setPrefs({ ...prefs, density: +e.target.value })
-                            }
-                          >
-                            <option value="2500">Light</option>
-                            <option value="6500">Balanced</option>
-                            <option value="10000">High</option>
-                          </select>
-                        </label>}
-                        <label>
-                          Reduce motion
-                          <input
-                            type="checkbox"
-                            checked={prefs.reduced}
-                            onChange={(e) =>
-                              setPrefs({ ...prefs, reduced: e.target.checked })
-                            }
-                          />
-                        </label>
-                        <label>
-                          Liquid Glass
-                          <input
-                            type="checkbox"
-                            checked={prefs.liquidGlass}
-                            onChange={(e) => setPrefs({ ...prefs, liquidGlass: e.target.checked })}
-                          />
-                        </label>
-                        <label>
-                          Keep floating orb on top
-                          <input
-                            type="checkbox"
-                            checked={prefs.pin}
-                            onChange={(e) =>
-                              setPrefs({ ...prefs, pin: e.target.checked })
-                            }
-                          />
-                        </label>
-                        <button type="button" onClick={() => go("Effects")}>
-                          Experimental Effects
-                        </button>
-                        <h3>Access & providers</h3>
+                        </section>
+                        <section className="settings-block" id="lessons">
+                          <h3>Visual explanations</h3>
+                          <div className="lesson-library">
+                            <button type="button" className="sample-lesson" onClick={()=>showDiagram(sampleDiagram)}>
+                              <Play/>Preview visual explanation
+                            </button>
+                            {exampleGroups.map(({name,icon:Icon,items})=><details key={name}>
+                              <summary><Icon/>{name}<small>{items.length}</small><ChevronDown/></summary>
+                              <div>{items.map(example=>
+                                <button key={example.title} type="button" onClick={()=>showDiagram(example)}>
+                                  {example.title}{example.layout==="mindmap"?" · Mind map":example.layout==="guide"?" · Click tutorial":""}<ArrowUpRight/>
+                                </button>
+                              )}</div>
+                            </details>)}
+                          </div>
+                        </section>
+                        <section className="settings-block" id="providers">
+                          <h3>Access &amp; providers</h3>
                         <div className="skill-actions">
                           <button onClick={() => go("Skills")}>Manage skills</button>
                           <button onClick={() => go("Tools")}>Accounts & tools</button>
                         </div>
-                        <p>{setup?.model} · {setup?.effort}</p>
-                        <section className="gemini-access" aria-labelledby="gemini-heading">
-                          <h4 id="gemini-heading">Gemini Live</h4>
-                          <p role="status">
-                            {setup?.gemini_saved
-                              ? "Key saved securely for this Windows account. Use the microphone to start voice."
-                              : setup?.gemini_configured
-                                ? "API key available. Use the microphone button to start voice."
-                                : "Enter a Google AI Studio API key. Save it securely for future launches or use it for this session only."}
-                          </p>
-                          <form
-                            autoComplete="off"
-                            onSubmit={(event) => {
-                              event.preventDefault();
-                              const field = event.currentTarget.elements.namedItem("gemini") as HTMLInputElement;
-                              const key = field.value.trim();
-                              field.value = "";
-                              const remember = (event.nativeEvent as SubmitEvent).submitter?.id === "save-gemini";
-                              if (key) void send("set_gemini_key", { key, remember });
-                            }}
-                          >
-                            <input
-                              ref={geminiField}
-                              type="password"
-                              name="gemini"
-                              aria-label="Gemini API key"
-                              placeholder="Gemini API key"
+                          {setup && <p>{setup.model} · {setup.effort}</p>}
+                          <section className="gemini-access" aria-labelledby="gemini-heading">
+                            <h4 id="gemini-heading">Gemini Live</h4>
+                            <p role="status">
+                              {setup?.gemini_saved
+                                ? "Key saved securely for this Windows account. Use the microphone to start voice."
+                                : setup?.gemini_configured
+                                  ? "API key available. Use the microphone button to start voice."
+                                  : "Enter a Google AI Studio API key. Save it securely for future launches or use it for this session only."}
+                            </p>
+                            <form
                               autoComplete="off"
-                              maxLength={512}
-                              disabled={busy}
-                              required
-                            />
-                            <button type="submit" id="save-gemini" disabled={busy}>
-                              {setup?.gemini_saved ? "Replace saved key" : "Save securely"}
-                            </button>
-                            {!setup?.gemini_saved && (
-                              <button type="submit" disabled={busy}>Use for session</button>
-                            )}
-                          </form>
-                          {setup?.gemini_saved && (
-                            <button
-                              type="button"
-                              disabled={busy}
-                              onClick={() => void send("forget_gemini_key")}
+                              onSubmit={(event) => {
+                                event.preventDefault();
+                                const field = event.currentTarget.elements.namedItem("gemini") as HTMLInputElement;
+                                const key = field.value.trim();
+                                field.value = "";
+                                const remember = (event.nativeEvent as SubmitEvent).submitter?.id === "save-gemini";
+                                if (key) void send("set_gemini_key", { key, remember });
+                              }}
                             >
-                              Forget saved key
-                            </button>
-                          )}
-                        </section>
-                        {setup?.calendar && (
-                          <section
-                            className="calendar-access"
-                            aria-labelledby="calendar-heading"
-                          >
-                            <h4 id="calendar-heading">Google Calendar</h4>
-                            {connecting && googleDeadline ? (
-                              <GoogleCountdown deadline={googleDeadline} />
-                            ) : (
-                              <p role="status">
-                                {connecting
-                                  ? "Preparing Google sign-in. If prompted, select your Desktop OAuth client JSON."
-                                  : setup.calendar.message}
-                              </p>
-                            )}
-                            {googleError && <p role="alert">{googleError}</p>}
-                            {connecting ? (
-                              <button type="button" onClick={() => void send("cancel_google")}>
-                                Cancel sign-in
+                              <input
+                                ref={geminiField}
+                                type="password"
+                                name="gemini"
+                                aria-label="Gemini API key"
+                                placeholder="Gemini API key"
+                                autoComplete="off"
+                                maxLength={512}
+                                disabled={busy}
+                                required
+                              />
+                              <button type="submit" id="save-gemini" disabled={busy}>
+                                {setup?.gemini_saved ? "Replace saved key" : "Save securely"}
                               </button>
-                            ) : setup.calendar.action && (
+                              {!setup?.gemini_saved && (
+                                <button type="submit" disabled={busy}>Use for session</button>
+                              )}
+                            </form>
+                            {setup?.gemini_saved && (
                               <button
                                 type="button"
-                                disabled={busy || running}
-                                onClick={() => void send("connect_google")}
+                                disabled={busy}
+                                onClick={() => void send("forget_gemini_key")}
                               >
-                                {setup.calendar.action}
+                                Forget saved key
                               </button>
                             )}
-                            {setup.calendar.writes && <>
+                          </section>
+                          {setup?.calendar && (
+                            <section
+                              className="calendar-access"
+                              aria-labelledby="calendar-heading"
+                            >
+                              <h4 id="calendar-heading">Google Calendar</h4>
+                              {connecting && googleDeadline ? (
+                                <GoogleCountdown deadline={googleDeadline} />
+                              ) : (
+                                <p role="status">
+                                  {connecting
+                                    ? "Preparing Google sign-in. If prompted, select your Desktop OAuth client JSON."
+                                    : chromeMode ? "Disconnect Chrome to resume Google Workspace." : setup.calendar.message}
+                                </p>
+                              )}
+                            {!chromeMode && setup.calendar.writes && <>
                               <p>For one-confirmation imports, allow Calendar reads for this session.
                                 This also applies to chat and can share selected entries with ChatGPT.
                                 Writes still need approval.</p>
@@ -1098,25 +1263,41 @@ export function App() {
                                 {sessionReads ? "Ask before Calendar reads" : "Allow Calendar reads this session"}
                               </button>
                             </>}
-                          </section>
-                        )}
-                        <button onClick={() => void send("revoke")}>
-                          Revoke access & cancel
-                        </button>
-                        <button
-                          onClick={() => {
-                            setConsole(true);
-                            void send("checkpoint");
-                          }}
-                        >
-                          Checkpoint status
-                        </button>
+                              {googleError && <p role="alert">{googleError}</p>}
+                              {connecting ? (
+                                <button type="button" onClick={() => void send("cancel_google")}>
+                                  Cancel sign-in
+                                </button>
+                              ) : setup.calendar.action && (
+                                <button
+                                  type="button"
+                                  disabled={chromeMode || busy || running}
+                                  onClick={() => void send("connect_google")}
+                                >
+                                  {setup.calendar.action}
+                                </button>
+                              )}
+                            </section>
+                          )}
+                          <div className="session-actions">
+                            <button onClick={() => void send("revoke")}>
+                              Revoke access &amp; cancel
+                            </button>
+                            <button onClick={() => {
+                              setConsole(true);
+                              void send("checkpoint");
+                            }}>Checkpoint status</button>
+                          </div>
+                        </section>
                       </>
                     )}
                   </article>
                 </>
               )}
             </div>
+            {(shortcut.error || inkShortcut.error) && page !== "Settings" && <div className="error" role="alert">
+              {shortcut.error || inkShortcut.error} <button onClick={()=>go("Settings")}>Shortcut settings</button>
+            </div>}
             {problem && (
               <div className="error" role="alert">
                 {problem}
@@ -1194,8 +1375,11 @@ export function App() {
                     ))}
                   </div>
                   <small>
-                    Images stay local until you send. Sending shares the
-                    original files, including any metadata, with ChatGPT.
+                    {attachments.length === 1 && <button type="button" disabled={busy || loadingImages}
+                      onClick={()=>setCircling(attachments[0])}>Circle &amp; Ask</button>}{" "}
+                    {attachments.length===1 && attachments[0].transient
+                      ? "Only this crop will be shared with ChatGPT when you send."
+                      : "Images stay local until you send. Sending shares the original files, including any metadata, with ChatGPT."}
                   </small>
                 </div>
               )}
@@ -1219,23 +1403,7 @@ export function App() {
                   void addImages(files);
                 }}
               >
-                <span
-                  className="command-rim"
-                  aria-hidden="true"
-                  onAnimationIteration={(event) => {
-                    if (event.animationName !== "command-tint" || !(event.target instanceof HTMLElement)) return;
-                    // Each highlight returns to its original color before picking the next hue.
-                    const degrees = Math.round(Math.random() * 300 - 150);
-                    event.target.style.setProperty("--rim-hue", `${degrees}deg`);
-                  }}
-                >
-                  <span />
-                  <span />
-                  <span />
-                  <span className="tinted" />
-                  <span />
-                  <span className="tinted" />
-                </span>
+                <CommandRim/>
                 <input
                   ref={picker}
                   type="file"
@@ -1260,6 +1428,7 @@ export function App() {
                 </button>
                 <input
                   aria-label="Command"
+                  disabled={pairing}
                   placeholder={prefs.liquidGlass ? "Message J.A.R.V.I.S." : "What should I do?"}
                   value={draft}
                   maxLength={16384}
@@ -1267,10 +1436,10 @@ export function App() {
                 />
                 {!talking && (
                   <button
-                    title="Start Gemini Live"
+                    title={chromeMode ? "Disconnect Chrome to resume voice" : "Start Gemini Live"}
                     aria-label="Start voice"
                     type="button"
-                    disabled={busy || !setup}
+                    disabled={chromeMode || busy || !setup}
                     onClick={() => {
                       setProblem("");
                       if (setup?.gemini_configured === false) {
@@ -1322,6 +1491,12 @@ export function App() {
           </section>
         </>
       )}
+      {circling && !approval && !closing && <CircleAsk image={circling} onClose={crop=>{
+        setCircling(undefined);
+        if (!crop) return;
+        setAttachments([crop]);
+        if (!draft.trim()) setDraft("Explain what’s in this circled area.");
+      }}/>}
       {approval && !closing && (
         <Confirm
           key={approval.id}

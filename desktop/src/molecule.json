@@ -1,0 +1,131 @@
+{
+  "layout": "model",
+  "title": "Labelled methane",
+  "steps": [
+    {
+      "label": "Carbon",
+      "caption": "One carbon atom sits at the centre. Drag to rotate the model.",
+      "marks": [
+        {
+          "kind": "sphere",
+          "ink": "iris",
+          "xy": [
+            0,
+            0,
+            0,
+            32
+          ],
+          "text": "Carbon"
+        }
+      ]
+    },
+    {
+      "label": "Four bonds",
+      "caption": "The four bonds point towards the corners of a tetrahedron.",
+      "marks": [
+        {
+          "kind": "rod",
+          "ink": "sky",
+          "xy": [
+            0,
+            0,
+            0,
+            52,
+            52,
+            52
+          ],
+          "text": "Bond 1"
+        },
+        {
+          "kind": "rod",
+          "ink": "sky",
+          "xy": [
+            0,
+            0,
+            0,
+            -52,
+            -52,
+            52
+          ],
+          "text": "Bond 2"
+        },
+        {
+          "kind": "rod",
+          "ink": "sky",
+          "xy": [
+            0,
+            0,
+            0,
+            52,
+            -52,
+            -52
+          ],
+          "text": "Bond 3"
+        },
+        {
+          "kind": "rod",
+          "ink": "sky",
+          "xy": [
+            0,
+            0,
+            0,
+            -52,
+            52,
+            -52
+          ],
+          "text": "Bond 4"
+        }
+      ]
+    },
+    {
+      "label": "Hydrogen",
+      "caption": "The four hydrogen atoms are equally spaced around carbon. Each H–C–H angle is about 109.5°.",
+      "marks": [
+        {
+          "kind": "sphere",
+          "ink": "chalk",
+          "xy": [
+            52,
+            52,
+            52,
+            20
+          ],
+          "text": "Hydrogen 1"
+        },
+        {
+          "kind": "sphere",
+          "ink": "chalk",
+          "xy": [
+            -52,
+            -52,
+            52,
+            20
+          ],
+          "text": "Hydrogen 2"
+        },
+        {
+          "kind": "sphere",
+          "ink": "chalk",
+          "xy": [
+            52,
+            -52,
+            -52,
+            20
+          ],
+          "text": "Hydrogen 3"
+        },
+        {
+          "kind": "sphere",
+          "ink": "chalk",
+          "xy": [
+            -52,
+            52,
+            -52,
+            20
+          ],
+          "text": "Hydrogen 4"
+        }
+      ]
+    }
+  ]
+}

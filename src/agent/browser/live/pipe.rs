@@ -23,7 +23,7 @@ use windows_sys::Win32::{
 };
 
 const MAX: usize = 64 * 1024;
-const EXTENSION: &str = "chrome-extension://gpioompgcdpmkcomlfemglmlcggpcacg/";
+pub(crate) const EXTENSION: &str = "chrome-extension://gpioompgcdpmkcomlfemglmlcggpcacg/";
 fn name(key: &str) -> io::Result<String> {
     // Windows pipe names can be enumerated. Keep the private pairing code out of them.
     let digest =
@@ -70,34 +70,124 @@ pub(crate) fn native_host() -> Option<std::process::ExitCode> {
     if std::env::args_os().nth(1)?.to_str()? != EXTENSION {
         return None;
     }
-    Some(if relay(io::stdin(), io::stdout().lock()).is_ok() {
-        std::process::ExitCode::SUCCESS
-    } else {
-        std::process::ExitCode::FAILURE
-    })
+    #[cfg(feature = "desktop")]
+    let path = resume::path();
+    #[cfg(not(feature = "desktop"))]
+    let path: Option<std::path::PathBuf> = None;
+    Some(
+        if relay(io::stdin(), io::stdout().lock(), path.as_deref()).is_ok() {
+            std::process::ExitCode::SUCCESS
+        } else {
+            std::process::ExitCode::FAILURE
+        },
+    )
 }
 
-fn relay(mut input: impl Read + Send + 'static, mut output: impl Write) -> io::Result<()> {
+// Only the already paired native host receives this separate, random key.
+// The profile keeps it in memory. A different profile must pair explicitly.
+#[cfg(feature = "desktop")]
+pub(crate) mod resume {
+    use super::*;
+    use crate::chatgpt::vault::protect_local;
+    use std::path::{Path, PathBuf};
+
+    const PURPOSE: &[u8] = b"Jarvis desktop Chrome reconnect v1";
+
+    pub(crate) fn path() -> Option<PathBuf> {
+        Some(
+            dirs::data_local_dir()?
+                .join("Jarvis")
+                .join("ChromeHost")
+                .join("resume.dpapi"),
+        )
+    }
+
+    pub(crate) fn save(path: &Path, key: &str) -> io::Result<()> {
+        let mut data = key.as_bytes().to_vec();
+        let protected =
+            protect_local(&mut data, true, Some(PURPOSE)).map_err(|_| io::ErrorKind::Other)?;
+        let mut temp =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or(io::ErrorKind::InvalidInput)?)?;
+        temp.write_all(&protected)?;
+        temp.persist(path)?;
+        Ok(())
+    }
+
+    pub(crate) fn load(path: &Path) -> Option<String> {
+        let mut encrypted = Vec::new();
+        File::open(path)
+            .ok()?
+            .take(4097)
+            .read_to_end(&mut encrypted)
+            .ok()?;
+        if encrypted.len() > 4096 {
+            return None;
+        }
+        let data = protect_local(&mut encrypted, false, Some(PURPOSE)).ok()?;
+        String::from_utf8(data)
+            .ok()
+            .filter(|s| s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    }
+
+    pub(crate) fn forget(path: &Path) -> io::Result<()> {
+        match std::fs::remove_file(path) {
+            Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(()),
+            result => result,
+        }
+    }
+
+    pub(super) fn reconnect(
+        path: &Path,
+        key: &str,
+        replies: &std::sync::mpsc::Receiver<Vec<u8>>,
+    ) -> io::Result<File> {
+        loop {
+            if load(path).as_deref() != Some(key) {
+                return Err(io::ErrorKind::PermissionDenied.into());
+            }
+            match open_peer(key) {
+                Ok(pipe) if same_image(&pipe, false) => return Ok(pipe),
+                Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+                _ => return Err(io::ErrorKind::PermissionDenied.into()),
+            }
+            if !matches!(
+                replies.recv_timeout(Duration::from_secs(2)),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout)
+            ) {
+                return Err(io::ErrorKind::BrokenPipe.into());
+            }
+        }
+    }
+}
+
+fn open_peer(key: &str) -> io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
+        .open(name(key)?)
+}
+
+fn relay(
+    mut input: impl Read + Send + 'static,
+    mut output: impl Write,
+    _record: Option<&std::path::Path>,
+) -> io::Result<()> {
     let first: Value = serde_json::from_slice(&receive(&mut input)?)?;
     let key = first["pair"]
         .as_str()
         .filter(|key| key.len() == 32 && key.bytes().all(|b| b.is_ascii_hexdigit()))
         .ok_or(io::ErrorKind::InvalidData)?;
-    let mut pipe = match OpenOptions::new()
-        .read(true)
-        .write(true)
-        .security_qos_flags(SECURITY_SQOS_PRESENT | SECURITY_IDENTIFICATION)
-        .open(name(key)?)
-    {
+    let mut pipe = match open_peer(key) {
         Ok(pipe) => pipe,
         Err(error) => {
-            output.write_all(&frame(br#"{"pairError":"Console unavailable or pairing code expired. Start a fresh console and use its current code."}"#)?)?;
+            output.write_all(&frame(br#"{"pairError":"Pairing unavailable. Get a fresh code in Settings or the assistant console."}"#)?)?;
             output.flush()?;
             return Err(error);
         }
     };
     if !same_image(&pipe, false) {
-        output.write_all(&frame(br#"{"pairError":"Chrome host and console executable paths differ. Register the executable you launch."}"#)?)?;
+        output.write_all(&frame(br#"{"pairError":"Chrome host and assistant paths differ. Reconnect in Settings or register the executable you launch."}"#)?)?;
         output.flush()?;
         return Err(io::ErrorKind::PermissionDenied.into());
     }
@@ -115,8 +205,27 @@ fn relay(mut input: impl Read + Send + 'static, mut output: impl Write) -> io::R
                 }
             }
         })?;
+    #[cfg(feature = "desktop")]
+    let mut reconnect_key: Option<String> = None;
     loop {
-        let command = receive(&mut pipe)?;
+        let command = match receive(&mut pipe) {
+            Ok(command) => command,
+            #[cfg(feature = "desktop")]
+            Err(_) if reconnect_key.is_some() => {
+                let path = _record.ok_or(io::ErrorKind::NotFound)?;
+                pipe = resume::reconnect(path, reconnect_key.as_deref().unwrap(), &replies)?;
+                continue;
+            }
+            Err(e) => return Err(e),
+        };
+        #[cfg(feature = "desktop")]
+        if let Some(key) = serde_json::from_slice::<Value>(&command)?["resume"].as_str() {
+            if key.len() != 32 || !key.bytes().all(|b| b.is_ascii_hexdigit()) {
+                return Err(io::ErrorKind::InvalidData.into());
+            }
+            reconnect_key = Some(key.to_owned());
+            continue;
+        }
         output.write_all(&frame(&command)?)?;
         output.flush()?;
         loop {
@@ -168,7 +277,11 @@ impl Connection {
             "{:032x}",
             u128::from_le_bytes(crate::permissions::random()?)
         );
-        let wide: Vec<_> = name(&key).ok()?.encode_utf16().chain([0]).collect();
+        Some((Self::listen(&key)?, key))
+    }
+
+    pub(crate) fn listen(key: &str) -> Option<Self> {
+        let wide: Vec<_> = name(key).ok()?.encode_utf16().chain([0]).collect();
         let handle = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -185,13 +298,26 @@ impl Connection {
             return None;
         }
         let file = unsafe { File::from_raw_handle(handle) };
-        Some((
-            Self {
-                file: Mutex::new(Some(file)),
-                revoked: AtomicBool::new(false),
-            },
-            key,
-        ))
+        Some(Self {
+            file: Mutex::new(Some(file)),
+            revoked: AtomicBool::new(false),
+        })
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn remember(&self, path: &std::path::Path) -> io::Result<()> {
+        let mut slot = self.file.lock().unwrap();
+        let pipe = slot.as_mut().ok_or(io::ErrorKind::BrokenPipe)?;
+        let key = format!(
+            "{:032x}",
+            u128::from_le_bytes(crate::permissions::random().ok_or(io::ErrorKind::Other)?)
+        );
+        resume::save(path, &key)?;
+        if let Err(e) = pipe.write_all(&frame(json!({"resume":key}).to_string().as_bytes())?) {
+            resume::forget(path)?;
+            return Err(e);
+        }
+        Ok(())
     }
     pub(crate) fn revoke(&self) {
         self.revoked.store(true, Ordering::Release);
@@ -199,7 +325,24 @@ impl Connection {
             file.take();
         }
     }
-    pub(super) fn active(&self) -> bool {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn connected(&self) -> bool {
+        if !self.active() {
+            return false;
+        }
+        // A checked exchange owns the file lock while waiting for the extension.
+        let Ok(slot) = self.file.try_lock() else {
+            return self.active();
+        };
+        let Some(pipe) = slot.as_ref() else {
+            return false;
+        };
+        let handle = pipe.as_raw_handle();
+        let connected = unsafe { ConnectNamedPipe(handle, std::ptr::null_mut()) } != 0
+            || io::Error::last_os_error().raw_os_error() == Some(ERROR_PIPE_CONNECTED as i32);
+        connected && same_image(pipe, true)
+    }
+    pub(crate) fn active(&self) -> bool {
         !self.revoked.load(Ordering::Acquire)
     }
 
@@ -316,7 +459,7 @@ impl Connection {
 
 fn disconnected() -> ToolError {
     ToolError::Invalid(
-        "Chrome disconnected. Pair the extension with the current console code, or restart the session if revoked.",
+        "Chrome disconnected. Reconnect in Settings or pair with a fresh console code.",
     )
 }
 
@@ -347,12 +490,74 @@ mod tests {
         assert!(!server.active());
     }
 
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn chrome_reconnect_uses_a_separate_protected_key_and_stops_after_forget() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("resume.dpapi");
+        let (first, code) = Connection::new().unwrap();
+        let (input, mut sender) = io::pipe().unwrap();
+        let (mut receiver, output) = io::pipe().unwrap();
+        let record = path.clone();
+        let host = std::thread::spawn(move || relay(input, output, Some(&record)));
+        sender
+            .write_all(&frame(json!({"pair":code}).to_string().as_bytes()).unwrap())
+            .unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&receive(&mut receiver).unwrap()).unwrap(),
+            json!({"paired":true})
+        );
+        assert!(first.connected());
+        first.remember(&path).unwrap();
+        let key = resume::load(&path).unwrap();
+        assert_ne!(key, code);
+        assert!(
+            !std::fs::read(&path)
+                .unwrap()
+                .windows(key.len())
+                .any(|s| s == key.as_bytes())
+        );
+        first.revoke();
+        let second = Connection::listen(&key).unwrap();
+        let deadline = Instant::now() + Duration::from_secs(6);
+        while !second.connected() {
+            assert!(Instant::now() < deadline);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let extension = std::thread::spawn(move || {
+            let message: Value = serde_json::from_slice(&receive(&mut receiver).unwrap()).unwrap();
+            assert_eq!(message["action"], "list");
+            sender
+                .write_all(
+                    &frame(
+                        json!({"id":message["id"],"status":"verified"})
+                            .to_string()
+                            .as_bytes(),
+                    )
+                    .unwrap(),
+                )
+                .unwrap();
+            assert!(receive(&mut receiver).is_err());
+        });
+        assert_eq!(
+            second
+                .exchange(&json!({"action":"list"}), &|| Ok(()), |_| {})
+                .unwrap()["status"],
+            "verified"
+        );
+        resume::forget(&path).unwrap();
+        second.revoke();
+        assert!(host.join().unwrap().is_err());
+        extension.join().unwrap();
+        assert!(resume::load(&path).is_none());
+    }
+
     #[test]
     fn chrome_host_pairs_relays_and_disconnects_without_a_browser() {
         let (server, key) = Connection::new().unwrap();
         let (input, mut to_host) = io::pipe().unwrap();
         let (mut from_host, output) = io::pipe().unwrap();
-        let host = std::thread::spawn(move || relay(input, output));
+        let host = std::thread::spawn(move || relay(input, output, None));
         to_host
             .write_all(&frame(json!({"pair":key}).to_string().as_bytes()).unwrap())
             .unwrap();

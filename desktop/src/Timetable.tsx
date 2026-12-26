@@ -80,9 +80,9 @@ function Results({report,save}:{report:Report;save:boolean}) {
   </section>;
 }
 
-export function Timetable({image,data,busy,canWrite,canRead,visible,request,cancel,close,settings}:{
+export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,request,cancel,close,settings}:{
   image?:Attachment; data?:TimetableData; busy:boolean; canWrite:boolean; canRead:boolean;
-  visible:boolean; request:(body:Record<string,unknown>)=>void; cancel:()=>void;
+  visible:boolean; chromeMode:boolean; request:(body:Record<string,unknown>)=>void; cancel:()=>void;
   close:()=>void; settings:()=>void;
 }) {
   const [prefs,setPrefs] = useState(preferences);
@@ -165,7 +165,7 @@ export function Timetable({image,data,busy,canWrite,canRead,visible,request,canc
         </div>}
         <div>
           {busy && <p role="status">{!rows.length ? "Reading the screenshot…" : "Checking the schedule…"}</p>}
-          {!busy && !canWrite && <p>{canRead ? "Calendar reads only. Enable writes in Settings to save." : "You can review offline. Connect Google in Settings to check Calendar."}</p>}
+          {!busy && !canWrite && <p>{chromeMode ? "Disconnect Chrome in Settings to check or save to Calendar." : canRead ? "Calendar reads only. Enable writes in Settings to save." : "You can review offline. Connect Google in Settings to check Calendar."}</p>}
           <fieldset disabled={busy}>
             <legend>Term and destination</legend>
             <div className="timetable-fields">

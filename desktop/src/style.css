@@ -878,16 +878,35 @@ dialog code {
   color: var(--muted);
 }
 .gemini-access,
+.chrome-access,
 .calendar-access {
   border-block-start: 1px solid var(--line);
   margin: 16px 0;
   padding-top: 12px;
 }
 .gemini-access h4,
+.chrome-access h4,
 .calendar-access h4 {
   font-size: 15px;
   font-weight: 600;
   margin: 0;
+}
+.chrome-access .line {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+.chrome-remember {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  margin-bottom: 12px;
+}
+.chrome-access .line input {
+  flex: 1 1 32ch;
+  min-width: 0;
+  user-select: text;
+  font-family: monospace;
 }
 .gemini-access form {
   display: flex;
@@ -966,7 +985,7 @@ footer {
 }
 /* Glass surfaces catch light along their upper edge and refract the workspace behind them. */
 :is(.cards button, .option, .task, .console, .overlay > div, dialog, .voice button,
-  .calendar-access button, .gemini-access button, .experimental-effects button,
+  .chrome-access button, .calendar-access button, .gemini-access button, .experimental-effects button,
   .sidebar-link[aria-current="true"], .sidebar-rail > div > button, header button,
   .command button, article select, article input:not([type="checkbox"])) {
   background: var(--glass);

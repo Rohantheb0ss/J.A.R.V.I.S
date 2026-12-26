@@ -79,6 +79,19 @@ impl Inspection {
         self.alias(hwnd, identity, target, &cancel).unwrap()
     }
 
+    // The trusted desktop shell snapshots the foreground HWND before taking focus.
+    // Never enumerate neighbours or substitute the current foreground window.
+    #[cfg(feature = "desktop")]
+    pub(in crate::agent) fn guide_alias(
+        &self,
+        hwnd: HWND,
+        cancel: &ToolCancellation,
+    ) -> ToolResult<String> {
+        let target = InspectionTarget::guide_at(hwnd, cancel)?;
+        self.alias(hwnd, target.frame().identity, Some(target), cancel)
+            .ok_or(ToolError::StaleTarget)
+    }
+
     pub fn ui_window(&self, id: &str) -> ToolResult<InspectionTarget> {
         let index = id
             .strip_prefix("window-")
@@ -454,6 +467,24 @@ fn identity(hwnd: HWND) -> Option<WindowIdentity> {
         process_id,
         thread_id,
     })
+}
+
+#[cfg(feature = "desktop")]
+impl InspectionTarget {
+    pub(in crate::agent) fn guide_at(hwnd: HWND, cancel: &ToolCancellation) -> ToolResult<Self> {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{GA_ROOT, GetAncestor};
+        cancel.check()?;
+        let owner = identity(hwnd)
+            .filter(|id| {
+                id.process_id != std::process::id() && unsafe { GetAncestor(hwnd, GA_ROOT) } == hwnd
+            })
+            .ok_or(ToolError::StaleTarget)?;
+        let app = processes::open(owner.process_id)
+            .as_ref()
+            .and_then(processes::image_name)
+            .ok_or(ToolError::StaleTarget)?;
+        Self::discover(owner, Some(&app), cancel).ok_or(ToolError::StaleTarget)
+    }
 }
 
 fn is_current(hwnd: HWND, expected: WindowIdentity) -> bool {

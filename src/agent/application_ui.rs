@@ -1,5 +1,7 @@
 //! Foreground UI Automation for a locally approved application window.
 mod control;
+#[cfg(feature = "desktop")]
+pub(crate) mod guidance;
 pub(crate) use control::STALE_ACTION;
 mod vision;
 use super::{

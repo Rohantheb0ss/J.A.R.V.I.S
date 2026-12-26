@@ -2,6 +2,22 @@ importScripts("page.js");
 
 let paired;
 let ready = false;
+// The paired extension cannot run in Incognito. Only release a short-lived
+// scale label to the separate toolbar popup, never browser or profile data.
+let rating;
+const ratingsId = "pelpfilebddmhhieemoomjfbcocmddam";
+chrome.runtime.onMessageExternal.addListener((message,sender,respond)=>{
+    if (sender.id !== ratingsId || sender.url !== "chrome-extension://" + ratingsId + "/ratings.html") return;
+    if (!ready || !paired || !rating || rating.port !== paired || Date.now() >= rating.until) {
+        rating = null;
+        return respond(null);
+    }
+    if (message?.action === "review") return respond({label:rating.label, id:rating.id});
+    if (message?.action !== "consume" || message.id !== rating.id) return respond(null);
+    const label = rating.label;
+    rating = null;
+    respond({label});
+});
 let nextTab = 1;
 let nextWindow = 1;
 const tabs = new Map();
@@ -134,6 +150,11 @@ async function download(request, port) {
 async function perform(request,port) {
     if (paired !== port) return restricted;
     const {action, value} = request;
+    if (action === "prepare_rating") {
+        if (!ready || !["Very Poor","Poor","Fair","Average","Good","Very Good","Excellent"].includes(value)) return restricted;
+        rating = {port, label:value, id:crypto.randomUUID(), until:Date.now()+120000};
+        return verified({prepared:true});
+    }
     if (action === "list") return listing();
     if (action === "open") {
         if (!originOf({url:value}) || /[?#]/.test(value)) return restricted;
@@ -209,6 +230,7 @@ async function perform(request,port) {
 function disconnect(port) {
     if (!port || paired !== port) return;
     paired = null;
+    rating = null;
     ready = false;
     tabs.clear();
     windows.clear();
@@ -222,8 +244,8 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
     if (sender.id !== chrome.runtime.id || sender.url !== chrome.runtime.getURL("pair.html")) return;
     if (message.stop) disconnect(paired);
     if (!message.pair || paired || !/^[0-9a-f]{32}$/.test(message.pair)) {
-        respond(ready ? "Paired. Approve operations in your console." :
-            paired ? "Pairing is in progress." : "Disconnected. Enter the code from a current console.");
+        respond(ready ? "Paired. Approve operations in J.A.R.V.I.S." :
+            paired ? "Pairing is in progress." : "Disconnected. Enter the code from Settings or your assistant console.");
         return;
     }
     const port = chrome.runtime.connectNative("org.jarvis.paired");
@@ -248,7 +270,7 @@ chrome.runtime.onMessage.addListener((message,sender,respond)=>{
             chrome.tabs.onRemoved.addListener(removed);
             chrome.tabs.onReplaced.addListener(replaced);
             chrome.action.setBadgeText({text:"ON"});
-            respond("Paired. Approve operations in your console.");
+            respond("Paired. Approve operations in J.A.R.V.I.S.");
             return;
         }
         if (!ready || !request.id) return;

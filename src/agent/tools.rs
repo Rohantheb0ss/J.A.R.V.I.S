@@ -981,7 +981,7 @@ impl Registry {
             && self
                 .reporter
                 .as_ref()
-                .is_some_and(|r| r.permission_scope().0.chrome.get().is_some())
+                .is_some_and(|r| r.permission_scope().0.chrome().is_some())
     }
 
     pub fn browser_enabled(&self) -> bool {
@@ -1085,7 +1085,7 @@ impl Registry {
             return false;
         }
         let scope = self.reporter.as_ref().map(Reporter::permission_scope);
-        if scope.is_some_and(|(p, _)| p.chrome.get().is_some()) {
+        if scope.is_some_and(|(p, _)| p.chrome().is_some()) {
             return !self.is_goal()
                 && self.browser_enabled()
                 && matches!(tool, Tool::Browser(BrowserTool::Chrome));

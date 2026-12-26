@@ -1,8 +1,235 @@
 use super::*;
 use std::{path::PathBuf, process::ExitCode};
-use tauri::{Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow};
+use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
+
+mod quick;
+
+pub(super) mod board;
+
+#[tauri::command]
+async fn open_ink(window: WebviewWindow) -> Result<(), &'static str> {
+    board::toggle(window, false).await
+}
+
+#[derive(Default)]
+struct GuideLink(std::sync::Mutex<Option<Channel>>);
+struct Channel {
+    send: mpsc::Sender<guidance::Request>,
+    _stop: watch::Sender<bool>,
+}
+#[tauri::command]
+fn ink_external(window: WebviewWindow) -> bool {
+    window.label() == "ink" && board::target(&window).is_ok()
+}
+#[tauri::command]
+fn hide_pointer(window: WebviewWindow) -> Result<(), String> {
+    if window.label() != "ink" {
+        return Err("Unavailable".into());
+    }
+    board::mark(&window, None, &[])
+}
+#[tauri::command]
+async fn guide_request(
+    window: WebviewWindow,
+    link: tauri::State<'_, Link>,
+    live: tauri::State<'_, GuideLink>,
+    command: guidance::Command,
+) -> Result<guidance::Update, String> {
+    const FAIL: &str = "Guide unavailable. Use the drawing shortcut over an app. Check launch flags and finish any active task.";
+    if window.label() != "ink" {
+        return Err(FAIL.into());
+    }
+    let result = async {
+        if !matches!(command, guidance::Command::Tick) {
+            board::mark(&window, None, &[])?;
+        }
+        let hwnd = board::target(&window)?;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let pending = guidance::Request(command, tx);
+        let sender = {
+            let mut lock = live.0.lock().map_err(|_| FAIL)?;
+            if let Some(mode) = pending.0.start_mode()
+                && lock.as_ref().is_none_or(|c| c.send.is_closed())
+            {
+                let (send, input) = mpsc::channel(1);
+                let (cancel, stop) = watch::channel(false);
+                send.try_send(pending).map_err(|_| FAIL)?;
+                let ink = window.hwnd().map_err(|_| FAIL)?.0 as usize;
+                link.0
+                    .try_send(Input::Guide(guidance::Start {
+                        mode,
+                        hwnd,
+                        ink,
+                        input,
+                        stop,
+                    }))
+                    .map_err(|_| FAIL)?;
+                *lock = Some(Channel {
+                    send,
+                    _stop: cancel,
+                });
+            } else {
+                lock.as_ref()
+                    .ok_or(FAIL)?
+                    .send
+                    .try_send(pending)
+                    .map_err(|_| FAIL)?;
+            }
+            lock.as_ref().ok_or(FAIL)?.send.clone()
+        };
+        let reply = rx.await.map_err(|_| FAIL)??;
+        if sender.is_closed()
+            || !live
+                .0
+                .lock()
+                .map_err(|_| FAIL)?
+                .as_ref()
+                .is_some_and(|c| c.send.same_channel(&sender))
+            || board::target(&window)? != hwnd
+        {
+            return Err(FAIL.into());
+        }
+        board::mark(&window, reply.rect, &reply.marks)?;
+        if sender.is_closed() {
+            return Err(FAIL.into());
+        }
+        Ok(reply)
+    }
+    .await;
+    if result.is_err() {
+        let _ = board::mark(&window, None, &[]);
+    }
+    result
+}
+#[tauri::command]
+async fn guide_decide(
+    window: WebviewWindow,
+    link: tauri::State<'_, Link>,
+    id: String,
+    allow: bool,
+) -> Result<(), &'static str> {
+    if window.label() != "ink" {
+        return Err("Unavailable");
+    }
+    let placement = if allow {
+        board::clear_for_approval(&window)
+    } else {
+        Ok(())
+    };
+    link.0
+        .try_send(Input::GuideDecision {
+            id,
+            allow: allow && placement.is_ok(),
+        })
+        .map_err(|_| "Decision unavailable")?;
+    placement
+}
+#[tauri::command]
+fn lesson_draft(window: WebviewWindow, text: String) -> Result<(), &'static str> {
+    const ERR: &str = "Could not prepare the question.";
+    if window.label() != "diagram"
+        || text.trim().is_empty()
+        || text.chars().count() > 1200
+        || text.chars().any(char::is_control)
+    {
+        return Err(ERR);
+    }
+    let main = window.get_webview_window("main").ok_or(ERR)?;
+    main.emit_to("main", "lesson-draft", text)
+        .map_err(|_| ERR)?;
+    window.minimize().map_err(|_| ERR)?;
+    main.unminimize().map_err(|_| ERR)?;
+    main.show().map_err(|_| ERR)?;
+    main.set_focus().map_err(|_| ERR)
+}
+
+#[tauri::command]
+async fn close_ink(window: WebviewWindow) -> Result<(), &'static str> {
+    if window.label() != "ink" {
+        return Err("Unavailable");
+    }
+    window.close().map_err(|_| "Could not close overlay.")
+}
 
 struct Link(mpsc::Sender<Input>);
+
+type PendingDiagram = std::sync::Mutex<Option<diagram::Diagram>>;
+
+#[tauri::command]
+fn take_diagram(
+    window: WebviewWindow,
+    pending: tauri::State<'_, PendingDiagram>,
+) -> Option<diagram::Diagram> {
+    if window.label() != "diagram" {
+        return None;
+    }
+    pending.lock().ok()?.take()
+}
+
+// Only the explanation view may operate its own frameless window.
+#[tauri::command]
+async fn diagram_control(window: WebviewWindow, action: String) -> Result<(), &'static str> {
+    if window.label() != "diagram" {
+        return Err("Unavailable");
+    }
+    let err = "Window control unavailable.";
+    match action.as_str() {
+        "drag" => window.start_dragging(),
+        "minimize" => window.minimize(),
+        "maximize" if window.is_maximized().map_err(|_| err)? => window.unmaximize(),
+        "maximize" => window.maximize(),
+        "close" => window.close(),
+        _ => return Err(err),
+    }
+    .map_err(|_| err)
+}
+
+// Build on demand off the UI thread. On first load the listener may not yet
+// exist, so the window also takes the latest diagram after subscribing.
+#[tauri::command]
+async fn show_diagram(
+    window: WebviewWindow,
+    pending: tauri::State<'_, PendingDiagram>,
+    diagram: diagram::Diagram,
+) -> Result<(), &'static str> {
+    const ERR: &str = "Could not open the visual explanation.";
+    if window.label() != "main" || !diagram.valid() {
+        return Err(ERR);
+    }
+    let app = window.app_handle();
+    *pending.lock().map_err(|_| ERR)? = Some(diagram);
+    let open = || -> tauri::Result<()> {
+        if let Some(board) = app.get_webview_window("diagram") {
+            board.emit_to("diagram", "diagram-changed", ())?;
+            board.unminimize()?;
+            board.set_focus()?;
+        } else {
+            tauri::WebviewWindowBuilder::new(
+                app,
+                "diagram",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("J.A.R.V.I.S. · Visual explanation")
+            .theme(Some(tauri::Theme::Dark))
+            .decorations(false)
+            .transparent(true)
+            .shadow(false)
+            .inner_size(810., 610.)
+            .prevent_overflow()
+            .min_inner_size(510., 440.)
+            .center()
+            .always_on_top(true)
+            .build()?;
+        }
+        Ok(())
+    };
+    open().map_err(|_| {
+        if let Ok(mut slot) = pending.lock() {
+            slot.take();
+        }
+        ERR
+    })
+}
 
 pub(crate) async fn select_google_client() -> crate::error::Result<PathBuf> {
     use crate::error::Error;
@@ -42,8 +269,62 @@ pub(crate) async fn select_google_client() -> crate::error::Result<PathBuf> {
     .await
     .map_err(|_| Error::Turn("Google client file selection failed."))?
 }
+// Only route the current Quick Ask turn and its delegated task. The full
+// workspace remains the sole recipient of approvals and unrelated history.
+#[derive(Default)]
+struct QuickFeed {
+    active: bool,
+    task: Option<String>,
+}
+
+impl QuickFeed {
+    fn accepts(&mut self, event: &Event) -> bool {
+        match event {
+            Event::QuickSent { .. } => {
+                self.active = true;
+                self.task = None;
+                true
+            }
+            Event::Busy { active: false } => {
+                self.active = false;
+                true
+            }
+            Event::Busy { active: true } | Event::QuickRejected => true,
+            Event::Delta { .. } | Event::Answer { .. } | Event::Error { .. } => self.active,
+            Event::Task { id, state, .. } => {
+                if self.active
+                    && (self.task.is_none()
+                        || matches!(
+                            *state,
+                            "queued" | "running" | "awaiting_approval" | "cancelling"
+                        ))
+                {
+                    self.task = Some(id.clone());
+                }
+                self.task.as_ref() == Some(id)
+            }
+            _ => false,
+        }
+    }
+}
+
+fn routed(label: &str, input: Input) -> Result<Input, String> {
+    match (label, input) {
+        ("main", Input::QuickAsk { .. }) => Err("Invalid request".into()),
+        ("main", input) => Ok(input),
+        ("quick", Input::Ask { text, images }) if images.is_empty() => Ok(Input::QuickAsk { text }),
+        ("quick", Input::Cancel) => Ok(Input::Cancel),
+        _ => Err("Unavailable in Quick Ask".into()),
+    }
+}
+
 #[tauri::command]
-fn dispatch(link: tauri::State<'_, Link>, input: Input) -> Result<(), String> {
+fn dispatch(
+    window: WebviewWindow,
+    link: tauri::State<'_, Link>,
+    input: Input,
+) -> Result<(), String> {
+    let input = routed(window.label(), input)?;
     link.0
         .try_send(input)
         .map_err(|_| "Assistant busy or disconnected".into())
@@ -62,6 +343,9 @@ async fn layout(
     pin: bool,
     position: Option<[i32; 2]>,
 ) -> Result<[i32; 2], String> {
+    if window.label() != "main" {
+        return Err("Use the workspace for this action.".into());
+    }
     let apply = || -> tauri::Result<[i32; 2]> {
         let old = window.outer_position()?;
         if mode == "drag" {
@@ -77,7 +361,7 @@ async fn layout(
             return Ok([old.x, old.y]);
         }
         if mode == "quit" {
-            window.destroy()?;
+            window.app_handle().exit(0);
             return Ok([old.x, old.y]);
         }
         let small = mode == "orb";
@@ -134,8 +418,8 @@ pub(super) fn profiling() -> bool {
     cfg!(debug_assertions) && std::env::var("JARVIS_GUI_PROFILE").as_deref() == Ok("1")
 }
 #[tauri::command]
-fn probe(stats: Option<[u32; 6]>) -> bool {
-    if !profiling() {
+fn probe(window: WebviewWindow, stats: Option<[u32; 6]>) -> bool {
+    if window.label() != "main" || !profiling() {
         return false;
     }
     if let Some([ready, fps10, orb, expanded, restored, task]) = stats {
@@ -151,17 +435,76 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     let (shutdown, quit) = watch::channel(false);
     let app = tauri::Builder::default()
         .manage(Link(tx))
-        .invoke_handler(tauri::generate_handler![dispatch, layout, probe])
+        .manage(board::Board::default())
+        .manage(GuideLink::default())
+        .manage(PendingDiagram::default())
+        .setup(|app| Ok(quick::init(app)?))
+        .invoke_handler(tauri::generate_handler![
+            dispatch,
+            layout,
+            probe,
+            show_diagram,
+            take_diagram,
+            diagram_control,
+            open_ink,
+            close_ink,
+            board::ink_board,
+            board::pointer_ink,
+            lesson_draft,
+            guide_request,
+            hide_pointer,
+            ink_external,
+            guide_decide,
+            quick::quick_control
+        ])
         .on_window_event(|window, event| {
+            if window.label() == "pointer" {
+                return;
+            }
+            if window.label() == "ink" {
+                if matches!(event, tauri::WindowEvent::Destroyed) {
+                    window.state::<GuideLink>().0.lock().unwrap().take();
+                    board::destroyed(window);
+                }
+                return;
+            }
             if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() == "diagram" {
+                    return;
+                }
                 api.prevent_close();
-                let _ = window.emit("closing", ());
+                if window.label() == "quick" {
+                    let _ = window.emit_to("quick", "quick-close", ());
+                } else {
+                    let _ = window.emit_to("main", "closing", ());
+                }
             }
         })
         .build(tauri::generate_context!())?;
     // Configured windows are created on RunEvent::Ready, after build().
     let handle = app.handle().clone();
+    let feed = std::sync::Mutex::new(QuickFeed::default());
     let view: View = Arc::new(move |event| {
+        match &event {
+            Event::GuideApproval { .. } => {
+                let _ = handle.emit_to("ink", "guide-status", &event);
+                return;
+            }
+            Event::GuideEnded => {
+                if let Some(ink) = handle.get_webview_window("ink") {
+                    let _ = board::mark(&ink, None, &[]);
+                }
+                let _ = handle.emit_to("ink", "guide-status", &event);
+                return;
+            }
+            Event::Dismiss => {
+                let _ = handle.emit_to("ink", "guide-status", &event);
+            }
+            _ => {}
+        }
+        if feed.lock().unwrap().accepts(&event) {
+            let _ = handle.emit_to("quick", "assistant", &event);
+        }
         let _ = handle.emit_to("main", "assistant", event);
     });
     let runtime = tokio::runtime::Builder::new_current_thread()
@@ -191,6 +534,71 @@ pub(crate) fn launch(path: Option<PathBuf>, access: Access) -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_ask_can_submit_text_and_cancel_but_never_decide_or_read_other_turns() {
+        assert!(matches!(
+            routed(
+                "quick",
+                Input::Ask {
+                    text: "fixture".into(),
+                    images: vec![]
+                }
+            ),
+            Ok(Input::QuickAsk { .. })
+        ));
+        assert!(matches!(routed("quick", Input::Cancel), Ok(Input::Cancel)));
+        for input in [
+            Input::Voice,
+            Input::Decide {
+                id: "test".into(),
+                allow: true,
+            },
+            Input::ConnectGoogle {},
+            Input::ConnectChrome { remember: true },
+            Input::DisconnectChrome {},
+            Input::Ask {
+                text: String::new(),
+                images: vec!["private".into()],
+            },
+        ] {
+            assert!(routed("quick", input).is_err());
+        }
+        assert!(routed("diagram", Input::Cancel).is_err());
+        assert!(routed("ink", Input::Voice).is_err());
+        let mut feed = QuickFeed::default();
+        let delta = Event::Delta {
+            text: "Fixture".into(),
+        };
+        assert!(!feed.accepts(&delta));
+        assert!(feed.accepts(&Event::QuickSent {
+            text: "test".into()
+        }));
+        assert!(feed.accepts(&delta));
+        assert!(!feed.accepts(&Event::GoogleApproval {
+            id: "decision".into(),
+            preview: "secret".into(),
+            write: true,
+            seconds: 60
+        }));
+        assert!(!feed.accepts(&Event::Chrome {
+            status: "pairing",
+            code: Some("private".into()),
+            error: None
+        }));
+        let task = |id: &str, state| Event::Task {
+            id: id.to_owned(),
+            state,
+            objective: None,
+            steps: vec![],
+            result: None,
+            error: None,
+        };
+        assert!(feed.accepts(&task("one", "running")));
+        assert!(feed.accepts(&Event::Busy { active: false }));
+        assert!(feed.accepts(&task("one", "completed")));
+        assert!(!feed.accepts(&task("two", "running")));
+        assert!(!feed.accepts(&delta));
+    }
     #[test]
     fn monitor_edges_and_scaled_bounds() {
         assert_eq!(fit(-2000, -1920, 1920, 246), -1920);

@@ -24,7 +24,7 @@ pub(crate) struct ApprovedImage<'a> {
     pub(crate) dimensions: (i32, i32),
 }
 
-const PRIVATE: ToolError = ToolError::Unsupported(
+pub(super) const PRIVATE: ToolError = ToolError::Unsupported(
     "Possible credentials, password manager or authentication interface. Choose a non-sensitive window.",
 );
 
@@ -59,7 +59,7 @@ fn sensitive_app(app: &str) -> bool {
     .any(|marker| name.contains(marker))
 }
 
-fn sensitive_label(value: &str) -> bool {
+pub(super) fn sensitive_label(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
     looks_sensitive(value)
         || [
@@ -88,7 +88,7 @@ fn sensitive_label(value: &str) -> bool {
         .any(|marker| lower.contains(marker))
 }
 
-fn check_apps(target: &InspectionTarget) -> ToolResult<()> {
+pub(super) fn check_apps(target: &InspectionTarget) -> ToolResult<()> {
     for window in [target.frame(), target.content()?] {
         if window.app_name().is_none_or(|name| sensitive_app(&name)) {
             return Err(PRIVATE);
@@ -97,7 +97,11 @@ fn check_apps(target: &InspectionTarget) -> ToolResult<()> {
     Ok(())
 }
 
-fn safety_check(client: &Client, reader: &Reader<'_>, runtime: &[i32]) -> ToolResult<()> {
+pub(super) fn safety_check(
+    client: &Client,
+    reader: &Reader<'_>,
+    runtime: &[i32],
+) -> ToolResult<()> {
     let root = reader.probe(|| client.window(reader.hwnd))?;
     if !reader.eligible(&root)?
         || reader.probe(|| root.handle())? != reader.hwnd
@@ -316,7 +320,7 @@ impl Turn<'_> {
     }
 }
 
-fn decision(decision: Decision) -> ToolError {
+pub(super) fn decision(decision: Decision) -> ToolError {
     match decision {
         Decision::Denied => ToolError::ConfirmationDenied,
         Decision::Expired => ToolError::ConfirmationExpired,

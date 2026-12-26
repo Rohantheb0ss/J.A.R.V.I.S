@@ -513,6 +513,8 @@ struct State {
     mutations: bool,
     recycle_bin: bool,
     browser: bool,
+    chrome: Option<Arc<crate::agent::browser::live::Connection>>,
+    guiding: bool,
     visual: bool,
     application_ui: bool,
     ui_control: bool,
@@ -539,7 +541,6 @@ pub(crate) struct Permissions {
     state: Arc<Mutex<State>>,
     approvals: Arc<ApprovalGate>,
     browser: Arc<Mutex<crate::agent::browser::Session>>,
-    pub(crate) chrome: Arc<std::sync::OnceLock<crate::agent::browser::live::Connection>>,
     visual: Arc<Mutex<crate::agent::visual::Session>>,
 }
 
@@ -558,6 +559,15 @@ pub(crate) struct Request {
 
 impl State {
     fn available(&self, capability: Capability) -> bool {
+        // Keep the paired transport alive, but never combine its tools with a guide.
+        if self.guiding {
+            return self.enabled
+                && !self.closed
+                && self.application_ui
+                && !self.ui_control
+                && capability == Capability::ApplicationUi
+                && (!self.browser || self.chrome.as_ref().is_some_and(|c| c.active()));
+        }
         self.enabled
             && !self.closed
             && capability.browser() == self.browser
@@ -694,12 +704,15 @@ impl Permissions {
     }
     pub(crate) fn google_epoch(&self) -> Option<u64> {
         let state = self.state.lock().unwrap();
-        (state.google && !state.closed).then_some(state.google_epoch)
+        (state.google && !state.browser && !state.closed).then_some(state.google_epoch)
     }
 
     pub(crate) fn owns_google_turn(&self, epoch: u64) -> bool {
         let state = self.state.lock().unwrap();
-        state.google && state.google_epoch == epoch && state.owns(&TaskId::local_access())
+        state.google
+            && !state.browser
+            && state.google_epoch == epoch
+            && state.owns(&TaskId::local_access())
     }
 
     pub(crate) fn google_pending(&self, code: u64) -> bool {
@@ -775,9 +788,62 @@ impl Permissions {
         state.application_ui = state.enabled && !state.closed;
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn guide_pending(&self, code: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        !state.closed
+            && state.application_ui
+            && !state.ui_control
+            && state
+                .pending
+                .as_ref()
+                .is_some_and(|p| p.code == code && p.application_ui && p.lease.loss().is_none())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn begin_guidance(&self, vision: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed
+            || state.active.is_some()
+            || state.pending.is_some()
+            || state.application_ui
+            || state.ui_control
+            || state.guiding
+            || state.visual
+            || state.mutations
+            || state.web
+            || (state.browser && !state.chrome.as_ref().is_some_and(|c| c.connected()))
+        {
+            return false;
+        }
+        state.guiding = true;
+        state.enabled = true;
+        state.application_ui = true;
+        state.window_vision = vision;
+        true
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn end_guidance(&self, enabled: bool) {
+        self.cancel_ui_turn();
+        let mut state = self.state.lock().unwrap();
+        state.guiding = false;
+        state.enabled = (state.browser || enabled) && !state.closed;
+        state.application_ui = false;
+        state.window_vision = false;
+        state.grants.retain(|g| {
+            if g.proposal.capability == Capability::ApplicationUi {
+                g.access.lease.revoke();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub(crate) fn enable_ui_control(&self) {
         let mut state = self.state.lock().unwrap();
-        state.ui_control = state.available(Capability::ApplicationUi);
+        state.ui_control = !state.guiding && state.available(Capability::ApplicationUi);
     }
 
     pub(crate) fn enable_window_vision(&self) {
@@ -884,7 +950,7 @@ impl Permissions {
             let mut dependencies = Vec::new();
             let enabled = match scope {
                 Foreground::Web => state.web,
-                Foreground::Google => state.google,
+                Foreground::Google => state.google && !state.browser,
                 Foreground::Ui {
                     window,
                     grant,
@@ -1071,6 +1137,75 @@ impl Permissions {
         self.visual.clone()
     }
 
+    pub(crate) fn chrome(&self) -> Option<Arc<crate::agent::browser::live::Connection>> {
+        self.state.lock().unwrap().chrome.clone()
+    }
+
+    pub(crate) fn attach_chrome(
+        &self,
+        connection: crate::agent::browser::live::Connection,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed
+            || state.chrome.is_some()
+            || state.active.is_some()
+            || state.pending.is_some()
+            || state.visual
+            || state.mutations
+            || state.web
+            || state.application_ui
+        {
+            return false;
+        }
+        state.enabled = true;
+        state.browser = true;
+        state.chrome = Some(Arc::new(connection));
+        true
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn chrome_pending(&self, code: u64, exact: bool) -> bool {
+        let state = self.state.lock().unwrap();
+        state.browser
+            && !state.guiding
+            && state.chrome.as_ref().is_some_and(|c| c.active())
+            && state.pending.as_ref().is_some_and(|p| {
+                p.code == code
+                    && !p.google
+                    && !p.web
+                    && !p.application_ui
+                    && p.lease.loss().is_none()
+                    && exact != p.dependencies.is_empty()
+            })
+    }
+
+    // Never switch the executing worker to a different catalogue mid-task.
+    #[cfg(feature = "desktop")]
+    pub(crate) fn detach_chrome(&self, enabled: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if let Some(chrome) = &state.chrome {
+            chrome.revoke();
+        } else {
+            return true;
+        }
+        self.invalidate(&mut state);
+        state.grants.retain(|grant| {
+            if grant.proposal.capability.browser() {
+                grant.access.lease.revoke();
+                false
+            } else {
+                true
+            }
+        });
+        if state.active.is_some() || state.guiding {
+            return false;
+        }
+        state.chrome = None;
+        state.browser = false;
+        state.enabled = enabled;
+        true
+    }
+
     pub(crate) fn enable_browser(&self) {
         let mut state = self.state.lock().unwrap();
         state.browser = state.enabled && !state.closed && !state.visual;
@@ -1132,7 +1267,8 @@ impl Permissions {
     ) -> Option<Lease> {
         let mut state = self.state.lock().unwrap();
         state.expire();
-        if !(state.browser && capability.browser() || state.visual && capability.visual())
+        if state.guiding
+            || !(state.browser && capability.browser() || state.visual && capability.visual())
             || state.active.as_ref() != Some(task)
         {
             return None;
@@ -1212,7 +1348,8 @@ impl Permissions {
         dependencies: Vec<Lease>,
     ) -> Option<ActionConfirmation<'_>> {
         let mut state = self.state.lock().unwrap();
-        if !(state.mutations || state.visual || state.browser && self.chrome.get().is_some())
+        if state.guiding
+            || !(state.mutations || state.visual || state.browser && state.chrome.is_some())
             || state.closed
             || state.pending.is_some()
             || state.active.as_ref() != Some(task)
@@ -1333,7 +1470,7 @@ impl Permissions {
     }
 
     pub(crate) fn close(&self) {
-        if let Some(chrome) = self.chrome.get() {
+        if let Some(chrome) = self.chrome() {
             chrome.revoke();
         }
         let mut state = self.state.lock().unwrap();
@@ -1542,7 +1679,7 @@ impl Permissions {
 
     pub(crate) fn revoke(&self, id: Option<&str>) -> (usize, bool) {
         if id.is_none()
-            && let Some(chrome) = self.chrome.get()
+            && let Some(chrome) = self.chrome()
         {
             chrome.revoke();
         }

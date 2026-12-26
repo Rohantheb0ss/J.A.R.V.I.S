@@ -1,0 +1,15 @@
+.math-inputs {display:flex; align-items:center; gap:10px; flex:none; padding:6px 0; flex-wrap:wrap}
+.math-inputs label {display:flex; width:auto; margin:0; padding:0; align-items:center; gap:9px; color:var(--accent)}
+.math-inputs input {width:64px; color:inherit; background:#15151d; border:1px solid #ffffff35; border-radius:7px; padding:5px; font:inherit}
+.math-inputs button {padding:6px 10px; font-size:13px}
+.equation .radical > span {border-top:1px solid; padding-inline:2px}
+.equation sub {font-size:.68em}
+.equation small {display:block; font:13px "Space Grotesk Variable",sans-serif}
+.lesson-scene .equation {font-size:clamp(18px,4.4cqw,32px)}
+.lesson-scene:has(.math-inputs) .pen-label {font-size:19px}
+.lesson-scene:has(.math-inputs) > .sketch {min-height:106px}
+@container (height < 200px) {
+  .math-inputs {padding:2px 0; gap:6px}
+  .math-inputs input, .math-inputs button {font-size:12px; padding:3px 6px}
+  .lesson-scene .equation {font-size:18px}
+}

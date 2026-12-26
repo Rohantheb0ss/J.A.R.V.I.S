@@ -1,0 +1,28 @@
+{
+  "title":"Slider–crank · simplified piston",
+  "layout":"model",
+  "steps":[
+    {"label":"Crankshaft","caption":"The offset pin circles the shaft. Each full turn takes the piston down and back up once. Drag to see the offset from another angle.","marks":[
+      {"kind":"cylinder","xy":[0,-30,-20,0,-30,-6,6,6],"text":"Shaft","ink":"chalk"},
+      {"kind":"box","xy":[0,-26,-8,0,0,0,12,39,6],"text":"Crank web","ink":"iris"},
+      {"kind":"cylinder","xy":[0,-15,-8,0,-15,6,4,4],"text":"Offset pin","ink":"amber"},
+      {"kind":"spin","xy":[4,0,0,-30,0,3],"text":"Crank web","ink":"iris"},
+      {"kind":"spin","xy":[4,0,0,-30,0,3],"text":"Offset pin","ink":"amber"}
+    ]},
+    {"label":"Connecting rod","caption":"The rod keeps the two pins 40 units apart. Its lower end follows the circle. Its upper end slides along the cylinder axis.","marks":[
+      {"kind":"cylinder","xy":[0,-15,0,0,25,0,3.6,2.4],"text":"Rod","ink":"sky"},
+      {"kind":"ring","xy":[0,-15,0,0,0,0,5,1.6],"text":"Rod","ink":"sky"},
+      {"kind":"ring","xy":[0,25,0,0,0,0,4,1.6],"text":"Rod","ink":"sky"},
+      {"kind":"link","xy":[4,0,0,-30,0,15,40],"text":"Rod","ink":"sky"}
+    ]},
+    {"label":"Piston stroke","caption":"The piston moves only vertically. Its stroke equals twice the crank radius, 30 units here. The open cylinder wall exposes the linkage.","marks":[
+      {"kind":"lathe","xy":[0,20,0,0,90,0,180,14,-36,14,30,15,30,15,-36],"text":"Cylinder wall","ink":"iris"},
+      {"kind":"cylinder","xy":[0,29,0,0,42,0,13,13],"text":"Piston","ink":"mint"},
+      {"kind":"ring","xy":[0,38,0,90,0,0,13,0.6],"text":"Piston","ink":"chalk"},
+      {"kind":"box","xy":[0,27,-5,0,0,0,10,11,4],"text":"Piston","ink":"mint"},
+      {"kind":"cylinder","xy":[0,25,-7,0,25,7,3,3],"text":"Wrist pin","ink":"amber"},
+      {"kind":"piston","xy":[4,0,0,-30,0,15,40],"text":"Piston","ink":"mint"},
+      {"kind":"piston","xy":[4,0,0,-30,0,15,40],"text":"Wrist pin","ink":"amber"}
+    ]}
+  ]
+}

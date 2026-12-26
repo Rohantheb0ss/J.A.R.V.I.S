@@ -1,5 +1,15 @@
 # Security policy
 
+## Experimental read-only guidance
+
+Only the dedicated ink window can start a guide or answer its expiring approval challenge. The normal message dispatcher cannot deserialize either internal request. A hotkey pins the foreground identity. It grants no access. UIA inspection requires both launch switches, the existing broker and local confirmation. Named controls and IDs from the approved window may be sent to native ChatGPT with the question. Avoid sensitive applications. Password fields, sensitive labels and unsupported targets restrict access. Detection cannot identify every secret.
+
+A crop needs the additional vision launch switch, approval for local capture, a visible local preview and a separate one-use transmission decision. Only the cropped rectangle may leave the app. The source window frame is processed in memory. A circle selects its enclosing rectangle. Check it for private information. Occlusion checks sample nine points and cannot detect every covering surface. No screen history, logs of pixels, raw input monitoring or implicit control grant. Close the guide or revoke to stop. A completed transmission cannot be retracted.
+
+Chrome can remain paired and idle during desktop guidance. Guide this app and Ask about control require read-only approval for the selected window. Asking a question shares bounded control metadata with ChatGPT. These guides cannot capture images. Circle & explain keeps control labels local and requires separate approvals for image capture and sending the reviewed crop. Changing modes requires a new guide. Neither mode can call Chrome tools or perform desktop actions. Tab grants never authorize inspection, capture or transmission. Active tasks and incomplete pairing block startup.
+
+Guidance output is untrusted. A control guide can point only at checked UIA IDs. A separate image request can return text or up to five illustrated captions. Rust validates each stroke and the click-through view clips it to the approved crop. Visual coordinates are estimates and cannot verify a control, interact with it or authorize access. No interaction tool is registered in the guide. A lesson follow-up can create a bounded editable draft, never submit it. Review any generated draft before sending.
+
 ## Desktop preview
 
 Build only trusted frontend assets. The bundled local WebView is part of the trusted approval surface. It has event subscription and narrow application commands. There is no generic filesystem, shell or remote navigation interface. Treat any displayed response as untrusted text. Never enter credentials in the command box.

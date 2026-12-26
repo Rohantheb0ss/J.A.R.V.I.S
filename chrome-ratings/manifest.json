@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "J.A.R.V.I.S. Ratings",
+  "description": "Review a rating prepared in J.A.R.V.I.S. on one Incognito questionnaire. No submission.",
+  "version": "1.0.0",
+  "minimum_chrome_version": "116",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA4R62DESnKrXg1Jk5B5kAOMZGG6vnHWmI0Jz4hELZSHyJdxHGnlEGA9KNiA8r4xM5www+PHefEUys8xRQGYCD1+0tWodaMioNBl9zlWffIZOMB371L1iXAx7lQt4IzUVmzOnYpVSDmJPc603O4ltftSuybxHmlGS8unGGgy2dWBX7M+5prhqV9ojm3DdYvi6RapJquV5F0Nd9N2IxoaMV/qVjF7+ueE2pBLFRlO1frBZfxxjHkJaWY4IbrfkeL5CF1bogvkFAKgO+3STaCs6Tp1izSLsLPvcLPCHAAMbK00BK+lVxORG40KpVz29BDk6vJmkSiYH2y5XZSi46R4t6twIDAQAB",
+  "incognito": "spanning",
+  "permissions": [
+    "activeTab",
+    "scripting"
+  ],
+  "action": {
+    "default_popup": "ratings.html",
+    "default_title": "Review questionnaire ratings"
+  },
+  "content_security_policy": {
+    "extension_pages": "script-src 'self'; object-src 'none'; connect-src 'none'; base-uri 'none'"
+  }
+}

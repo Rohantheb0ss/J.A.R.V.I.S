@@ -19,7 +19,7 @@ function fixture() {
     const calls = [];
     const port = {postMessage:m=>calls.push(m)};
     const chrome = {
-        runtime:{onMessage:{addListener(){}}},
+        runtime:{onMessage:{addListener(){}},onMessageExternal:{addListener(fn){chrome.review=fn;}}},
         windows:{
             getLastFocused:async()=>({id:10}),
             update:async id=>calls.push(["focus",id]),
@@ -43,7 +43,7 @@ function fixture() {
         }},
         downloads:{}
     };
-    const context=vm.createContext({URL,TextEncoder,chrome,importScripts(){},inspectPage(){},port,
+    const context=vm.createContext({URL,TextEncoder,chrome,crypto:require("node:crypto"),importScripts(){},inspectPage(){},port,
         setTimeout:fn=>queueMicrotask(fn)});
     vm.runInContext(load("worker.js") + "\npaired = port;",context);
     return {context,rows,chrome,calls,port};
@@ -78,6 +78,40 @@ test("scoped tab discovery, switching, closed tabs, redirects and stale generati
     assert.equal((await context.afterNavigation(6,"https://example.org/other",-1,port)).status,"redirect");
     assert.equal((await context.perform({action:"open",value:"file:///secret"},port)).status,"restricted");
     assert.equal((await context.perform({action:"list"},{})).status,"restricted");
+});
+test("ratings handoff is popup-only, one-use, expires and never touches a tab",async()=>{
+    const {context,chrome,port,calls}=fixture();
+    const manifest=JSON.parse(load("../chrome-ratings/manifest.json"));
+    const hash=createHash("sha256").update(Buffer.from(manifest.key,"base64")).digest("hex");
+    const id=Array.from(hash.slice(0,32),c=>String.fromCharCode(97+parseInt(c,16))).join("");
+    assert.deepEqual(manifest.permissions,["activeTab","scripting"]);
+    for (const key of ["host_permissions","content_scripts","background"]) assert.equal(manifest[key],undefined);
+    const popup={id,url:"chrome-extension://"+id+"/ratings.html"};
+    function get(action="review",ticket,sender=popup) {
+        let reply;
+        chrome.review({action,id:ticket},sender,r=>{reply=r});
+        return reply;
+    }
+    const stage=(value="Good")=>context.perform({action:"prepare_rating",value},port);
+    assert.equal((await stage()).status,"restricted");
+    vm.runInContext("ready=true",context);
+    assert.equal((await stage("Submit")).status,"restricted");
+    assert.equal((await stage()).result.prepared,true);
+    assert.equal(get("review",null,{...popup,id:"other"}),undefined);
+    assert.equal(get("review",null,{...popup,url:"https://example.org/"}),undefined);
+    const first=get();
+    assert.equal(first.label,"Good");
+    await stage("Fair");
+    assert.equal(get("consume",first.id),null);
+    assert.equal(get("consume",get().id).label,"Fair");
+    assert.equal(get(),null);
+    await stage();
+    vm.runInContext("rating.until=0",context);
+    assert.equal(get(),null);
+    await stage();
+    vm.runInContext("paired=null",context);
+    assert.equal(get(),null);
+    assert.deepEqual(calls,[]);
 });
 test("an excluded active tab reveals neither its title nor its URL",async()=>{
     const {context,rows,port}=fixture();

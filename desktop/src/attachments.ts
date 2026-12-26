@@ -1,4 +1,4 @@
-export type Attachment = { name: string; url: string; size: number };
+export type Attachment = { name: string; url: string; size: number; transient?: boolean };
 const LIMIT = 2 * 1024 * 1024;
 const MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 

@@ -52,7 +52,7 @@ async fn desktop_calendar_uses_scoped_catalogue_and_exact_approval() {
                         break n;
                     }
                 };
-                dialog.present(&manager, &view, Some(notice), false);
+                dialog.present(&manager, &view, Some(notice), false, None);
                 let Event::Dismiss = events.recv().await.unwrap() else {
                     panic!("missing dismiss")
                 };
@@ -125,6 +125,148 @@ fn desktop_gemini_key_accepts_only_a_bounded_local_value() {
         )
         .is_err()
     );
+}
+
+#[tokio::test]
+async fn desktop_chrome_scopes_exact_actions_and_fresh_pairings() {
+    use crate::{
+        agent::browser::live::Connection,
+        permissions::{Decision, Proposal},
+    };
+    let (manager, _worker) = TaskManager::new();
+    let broker = manager.permissions();
+    Access {
+        google: true,
+        google_writes: true,
+        ..Access::default()
+    }
+    .enable(broker);
+    let (server, key) = Connection::new().unwrap();
+    assert!(!server.connected());
+    let peer = Connection::fixture_pipe(&key);
+    assert!(server.connected());
+    assert!(broker.attach_chrome(server));
+    assert!(broker.google_epoch().is_none());
+    let task = manager
+        .submit_task(crate::task::SubmitTask {
+            instruction: "Fixture".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    broker.start_task(&task);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let view: View = Arc::new(move |event| tx.send(event).unwrap());
+    let mut dialog = Dialog::default();
+    let mut notices = broker.notices();
+    let mut decide = |notice, session, allow| {
+        dialog.present(&manager, &view, Some(notice), true, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Dismiss)));
+        assert!(matches!(rx.try_recv(), Ok(Event::Activity { .. })));
+        let Event::ChromeApproval {
+            id,
+            preview,
+            session: actual,
+            ..
+        } = rx.try_recv().unwrap()
+        else {
+            panic!("Missing Chrome approval")
+        };
+        assert_eq!(actual, session);
+        assert!(preview.contains("https://example.org"));
+        assert!(broker.decide(dialog.take(&id).unwrap(), allow));
+        assert!(dialog.take(&id).is_none());
+    };
+    let cap = Capability::ChromeRead;
+    let label = "t1 / w1 / https://example.org";
+    let proposal = Proposal {
+        capability: cap,
+        path: label.into(),
+        label: label.into(),
+        directory: false,
+        lifetime: Lifetime::Session,
+        seconds: None,
+        purpose: "Fixture".into(),
+    };
+    let mut request = broker.request(&task, proposal.clone()).unwrap();
+    let notice = notices.borrow_and_update().clone().unwrap();
+    decide(notice, true, true);
+    assert_eq!(request.wait().await, Decision::Approved);
+    let id = request.install(Default::default()).unwrap();
+    let lease = broker.browser_lease(&task, &id, cap, label).unwrap();
+    for allow in [false, true] {
+        let action = broker.confirm_action(
+            &task,
+            "Chrome click https://example.org".into(),
+            vec![lease.clone()],
+        );
+        let (decision, ()) = tokio::join!(action, async {
+            let notice = loop {
+                timeout(Duration::from_secs(2), notices.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if let Some(notice) = notices.borrow_and_update().clone() {
+                    break notice;
+                }
+            };
+            decide(notice, false, allow);
+        });
+        assert_eq!(
+            decision,
+            if allow {
+                Decision::Approved
+            } else {
+                Decision::Denied
+            }
+        );
+    }
+    assert!(
+        !broker.begin_guidance(true),
+        "a Chrome task still owns the worker"
+    );
+    broker.end_task(&task);
+    let connection = broker.chrome().unwrap();
+    assert!(broker.begin_guidance(true));
+    assert!(broker.browser_enabled());
+    assert!(broker.google_epoch().is_none());
+    assert!(!broker.documents_enabled());
+    assert!(broker.application_ui_epoch().is_some());
+    assert!(broker.window_vision_enabled());
+    broker.enable_ui_control();
+    assert!(!broker.ui_control_enabled());
+    assert!(!broker.begin_guidance(true));
+    assert!(broker.application_ui_lease("window-1").is_none());
+    assert!(
+        broker
+            .matching(&crate::task::TaskId::local_access(), &proposal, cap)
+            .is_none()
+    );
+    broker.end_guidance(false);
+    assert!(broker.application_ui_epoch().is_none());
+    assert!(!broker.window_vision_enabled());
+    assert!(broker.google_epoch().is_none());
+    assert!(Arc::ptr_eq(&connection, &broker.chrome().unwrap()));
+    assert!(connection.connected());
+    broker.start_task(&task);
+    assert_eq!(
+        broker.matching(&task, &proposal, cap).as_deref(),
+        Some(id.as_str())
+    );
+    assert!(broker.browser_lease(&task, &id, cap, label).is_some());
+    drop(peer);
+    assert!(!broker.chrome().unwrap().connected());
+    broker.end_task(&task);
+    assert!(!broker.begin_guidance(true));
+    assert!(broker.detach_chrome(true));
+    assert!(broker.google_epoch().is_some());
+    assert!(lease.loss().is_some());
+    let (server, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    assert!(broker.attach_chrome(server));
+    broker.start_task(&task);
+    assert!(broker.matching(&task, &proposal, cap).is_none());
+    broker.revoke(None);
+    assert!(!broker.chrome().unwrap().connected());
 }
 
 #[test]

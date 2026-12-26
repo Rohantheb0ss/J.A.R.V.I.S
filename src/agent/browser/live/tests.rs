@@ -10,6 +10,52 @@ fn args(action: &str) -> Args {
     }
 }
 
+#[test]
+fn chrome_rating_preparation_is_exact_and_cannot_target_a_private_tab() {
+    let mut request = args("prepare_rating");
+    request.value = Some("Good".into());
+    assert!(request.validate().is_err());
+    request.tab = None;
+    request.validate().unwrap();
+    assert!(request.exact());
+    let mut flow = Workflow::default();
+    let command = flow.command(&request).unwrap();
+    assert_eq!(command, json!({"action":"prepare_rating","value":"Good"}));
+    assert!(preview(&command).contains("Good"));
+    let reply = |data: Value| json!({"status":"verified","result":data});
+    assert!(
+        flow.observe(&request, &reply(json!({"matched":true})))
+            .is_err()
+    );
+    assert!(
+        flow.observe(&request, &reply(json!({"prepared":true,"page":"private"})))
+            .is_err()
+    );
+    flow.observe(&request, &reply(json!({"prepared":true})))
+        .unwrap();
+    assert!(flow.command(&request).is_err());
+    assert!(
+        !flow
+            .finish("Everything submitted!", true)
+            .unwrap()
+            .contains("submitted!")
+    );
+    for bad in [
+        "",
+        "Good;submit",
+        "password",
+        "Good\n",
+        "Good & Next",
+        "01234567",
+    ] {
+        request.value = Some(bad.into());
+        assert!(request.validate().is_err());
+    }
+    request.value = Some("Very Good".into());
+    request.remaining.push("click".into());
+    assert!(request.validate().is_err());
+}
+
 fn populated() -> Workflow {
     let mut state = Workflow::default();
     let tabs = json!({"status":"verified","result":{"tabs":[{"tab":"t1","window":"w1","revision":1,"title":"Owned","origin":"https://example.org"}]}});

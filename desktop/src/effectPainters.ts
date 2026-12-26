@@ -1,5 +1,5 @@
 export type Effect = "rings" | "waves" | "ascii";
-type Pointer = { x: number; y: number; active: boolean; pullX?: number; pullY?: number };
+type Pointer = { x: number; y: number; active: boolean; pullX?: number; pullY?: number; ripples?: Ripple[]; ink?: string; rippleInk?: string };
 type Painter = (
   ctx: CanvasRenderingContext2D,
   width: number,
@@ -84,10 +84,32 @@ const hoverGlyphs = [
   "アイカキクサシスセソタツナネハフミメモラリルレロワン",
   "∑∫∂∇∞√≠±⊕×∴",
 ].join("");
+export type Ripple = {
+  x: number;
+  y: number;
+  start: number;
+  lobes: number;
+  angle: number;
+  rotation: number;
+  spacing: number;
+};
+
+export function createRipple(x: number, y: number, start: number, previousLobes?: number): Ripple {
+  // Pick the shape once per click so the contour moves smoothly between frames.
+  let lobes = 3 + Math.floor(Math.random() * 5);
+  if (lobes === previousLobes) lobes = lobes === 7 ? 3 : lobes + 1;
+  return {
+    x, y, start, lobes,
+    angle: Math.random() * Math.PI * 2,
+    rotation: (Math.random() < 0.5 ? -1 : 1) * (0.6 + Math.random() * 0.8),
+    spacing: 24 + Math.random() * 12,
+  };
+}
+export const rippleDuration = 0.7;
+
 const ascii: Painter = (ctx, width, height, time, pointer) => {
-  if (!pointer.active) return;
+  if (!pointer.active && !pointer.ripples?.length) return;
   const radius = Math.min(110, Math.min(width, height) * 0.19);
-  const reach = radius * 1.32;
   const pullX = pointer.pullX ?? 0;
   const pullY = pointer.pullY ?? 0;
   const columnWidth = 10;
@@ -95,33 +117,86 @@ const ascii: Painter = (ctx, width, height, time, pointer) => {
   ctx.font = '500 13px Consolas, "MS Gothic", "Segoe UI Symbol", monospace';
   ctx.textAlign = "center";
   ctx.textBaseline = "middle";
-  ctx.fillStyle = "#595959";
-
-  // The boundary moves through the fixed grid. A cell is either inside or outside.
   ctx.globalAlpha = 1;
-  const firstRow = Math.max(0, Math.floor((pointer.y - reach) / rowHeight));
-  const firstColumn = Math.max(0, Math.floor((pointer.x - reach) / columnWidth));
-  const lastRow = Math.ceil(Math.min(height, pointer.y + reach) / rowHeight);
-  const lastColumn = Math.ceil(Math.min(width, pointer.x + reach) / columnWidth);
-  for (let row = firstRow; row < lastRow; row++) {
-    const y = (row + 0.5) * rowHeight;
-    for (let column = firstColumn; column < lastColumn; column++) {
-      const x = (column + 0.5) * columnWidth;
-      const dx = x - pointer.x;
-      const dy = y - pointer.y;
-      const distance = Math.hypot(dx, dy);
-      if (distance > reach) continue;
-      if (distance > radius * 0.68) {
-        const angle = Math.atan2(dy, dx);
-        const ripple = 0.09 * Math.sin(3 * angle - time * 2.2)
-          + 0.055 * Math.cos(5 * angle + time * 1.7);
-        const stretch = (dx * pullX + dy * pullY) / distance;
-        if (distance > radius * (1 + ripple + stretch)) continue;
+
+  // Both effects reveal the same stationary cells, with no per-letter fading.
+  function reveal(cx: number, cy: number, reach: number, inside: (distance: number, dx: number, dy: number) => boolean) {
+    const firstRow = Math.max(0, Math.floor((cy - reach) / rowHeight));
+    const firstColumn = Math.max(0, Math.floor((cx - reach) / columnWidth));
+    const lastRow = Math.ceil(Math.min(height, cy + reach) / rowHeight);
+    const lastColumn = Math.ceil(Math.min(width, cx + reach) / columnWidth);
+    for (let row = firstRow; row < lastRow; row++) {
+      const y = (row + 0.5) * rowHeight;
+      for (let column = firstColumn; column < lastColumn; column++) {
+        const x = (column + 0.5) * columnWidth;
+        const dx = x - cx;
+        const dy = y - cy;
+        const distance = Math.sqrt(dx * dx + dy * dy);
+        if (distance > reach || !inside(distance, dx, dy)) continue;
+        const seed = (row * 73856093) ^ (column * 19349663);
+        ctx.fillText(hoverGlyphs[(seed >>> 0) % hoverGlyphs.length], x, y, columnWidth - 1);
       }
-      const seed = (row * 73856093) ^ (column * 19349663);
-      const glyph = hoverGlyphs[(seed >>> 0) % hoverGlyphs.length];
-      ctx.fillText(glyph, x, y, columnWidth - 1);
     }
+  }
+
+  ctx.fillStyle = pointer.ink || "#595959";
+  if (pointer.active) {
+    reveal(pointer.x, pointer.y, radius * 1.32, (distance, dx, dy) => {
+      if (distance <= radius * 0.68) return true;
+      const angle = Math.atan2(dy, dx);
+      const ripple = 0.09 * Math.sin(3 * angle - time * 2.2)
+        + 0.055 * Math.cos(5 * angle + time * 1.7);
+      const stretch = (dx * pullX + dy * pullY) / distance;
+      return distance <= radius * (1 + ripple + stretch);
+    });
+  }
+
+  const waves = pointer.ripples ?? [];
+  if (!waves.length) return;
+  ctx.fillStyle = pointer.rippleInk || pointer.ink || "#646464";
+
+  // Blend nearby contours in the same fixed grid, drawing each wave cell once.
+  const fields = waves.length > 1 ? new Map<number, number>() : undefined;
+  const columns = Math.ceil(width / columnWidth);
+  const blend = 44;
+  for (const wave of waves) {
+    const progress = (time - wave.start) / rippleDuration;
+    if (progress < 0 || progress >= 1) continue;
+    // The click starts as a filled patch at the scale of the hover blob.
+    // As its center opens, the filled patch breaks into two outward waves.
+    const startRadius = radius * 0.8;
+    const endRadius = 10 + Math.min(190, Math.max(width, height) * 0.25);
+    const crest = startRadius + (endRadius - startRadius) * progress * (2 - progress);
+    const thickness = 17 * (1 - progress);
+    const amplitude = Math.min(20, crest * 0.15);
+    const phase = progress * Math.PI * 2 * wave.rotation;
+    const opening = Math.min(1, progress / 0.28);
+    const margin = fields ? blend / 4 : 0;
+    const reach = amplitude + thickness + margin;
+    reveal(wave.x, wave.y, crest + reach, (distance, dx, dy) => {
+      if (opening === 1 && distance < crest - reach - wave.spacing) return false;
+      const angle = Math.atan2(dy, dx) + wave.angle;
+      const bend = amplitude * (
+        0.7 * Math.sin(wave.lobes * angle - phase) +
+        0.3 * Math.cos((wave.lobes + 3) * angle + phase)
+      );
+      const edge = crest + bend;
+      const behind = edge - distance;
+      let field = Math.min(Math.abs(behind) - thickness, Math.abs(behind - wave.spacing) - thickness * 0.55);
+      if (opening < 1) {
+        field = Math.min(field, Math.max(-behind - thickness, (edge - thickness) * opening ** 2 - distance));
+      }
+      if (!fields) return field < 0;
+      const cell = Math.floor((wave.y + dy) / rowHeight) * columns + Math.floor((wave.x + dx) / columnWidth);
+      const previous = fields.get(cell);
+      if (previous !== undefined) {
+        if (previous < 0) return false;
+        const overlap = Math.max(0, blend - Math.abs(previous - field));
+        field = Math.min(previous, field) - overlap ** 2 / (4 * blend);
+      }
+      fields.set(cell, field);
+      return field < 0;
+    });
   }
 };
 

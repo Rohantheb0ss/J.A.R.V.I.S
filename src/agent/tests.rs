@@ -1069,7 +1069,7 @@ async fn paired_chrome_task_uses_scoped_reads_exact_confirmation_and_bounded_con
     manager.permissions().enable();
     manager.permissions().enable_browser();
     let (server, key) = Connection::new().unwrap();
-    manager.permissions().chrome.set(server).ok().unwrap();
+    assert!(manager.permissions().attach_chrome(server));
     let mut pipe = Connection::fixture_pipe(&key);
     let transport = std::thread::spawn(move || {
         let tab = |id: &str, revision: u32| json!({"tab":id,"title":"Owned","origin":"https://example.org","window":"w1","active":id=="t1","revision":revision});

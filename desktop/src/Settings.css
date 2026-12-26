@@ -1,0 +1,105 @@
+/* Scope to the Settings article so global chrome and the composer stay unchanged. */
+article.desktop-settings {
+  container-type:inline-size;
+  color:var(--text);
+  padding:12px 16px 32px 4px;
+  font-variant-numeric:tabular-nums;
+}
+.desktop-settings h2 {margin:0 0 20px; font-size:26px; font-weight:550; letter-spacing:-.02em}
+.desktop-settings .settings-block {
+  margin:0; padding:24px 0; border-top:1px solid var(--line);
+}
+.desktop-settings .settings-block:first-of-type {border:0; padding-top:0}
+.desktop-settings h3 {font-size:17px; line-height:24px; font-weight:550; margin:0 0 12px}
+.desktop-settings h4 {font-weight:550; margin:0}
+.desktop-settings p {
+  font-size:14px; line-height:1.5; color:var(--muted); white-space:normal;
+  margin:8px 0 12px; max-width:76ch;
+}
+.desktop-settings p[role=status] {color:#d0d2d9}
+.desktop-settings p[role=alert] {color:var(--error)}
+.desktop-settings p.shortcut-note {font-size:13px; margin:12px 0 0}
+.desktop-settings svg {width:16px; height:16px; stroke-width:1.6; flex:none}
+.desktop-settings .settings-block :is(button,select,input:not([type=checkbox])) {
+  min-height:36px; margin:0; padding:6px 12px; border-radius:8px;
+  background:var(--panel); border:1px solid var(--line);
+  box-shadow:none; font-size:14px; color:var(--text);
+}
+.desktop-settings .settings-block button.primary {background:var(--accent); color:#101113}
+.desktop-settings .settings-block button:enabled:not(.primary):hover,
+.desktop-settings .settings-block summary:hover {background:#ffffff0a}
+.desktop-settings .settings-block :is(input:not([type=checkbox]),select) {background:#101113; border-color:#ffffff26}
+.desktop-settings .settings-block label select {margin-left:auto}
+.desktop-settings .settings-block input[type=checkbox] {margin:0 0 0 auto; flex:none; cursor:pointer}
+.desktop-settings label {font-size:14px; min-height:40px; padding:4px 0; margin:0; cursor:pointer}
+.desktop-settings .quick-settings {margin:0}
+.desktop-settings :is(details,summary) {color:inherit}
+.desktop-settings details {border-bottom:1px solid var(--line)}
+.desktop-settings summary {
+  list-style:none; display:flex; align-items:center; gap:12px;
+  min-height:48px; border-radius:8px; font-size:14px; padding:8px;
+}
+.desktop-settings summary::-webkit-details-marker {display:none}
+.desktop-settings summary strong {font-weight:500}
+.desktop-settings summary svg {color:var(--muted)}
+.desktop-settings summary svg:last-child {transition:transform .16s ease-out}
+.desktop-settings details[open] > summary svg:last-child {transform:rotate(180deg)}
+[data-reduced=true] .desktop-settings summary svg:last-child {transition:none}
+.desktop-settings .key-group {
+  margin-left:auto; display:flex; flex-wrap:wrap; justify-content:flex-end;
+  gap:4px; color:var(--muted); font-size:13px;
+}
+.desktop-settings kbd {
+  display:inline-grid; place-items:center; min-width:24px; height:24px; padding:0 6px;
+  font:500 12px/1 "Space Grotesk Variable",sans-serif;
+  background:#ffffff09; border:1px solid #ffffff1f;
+  border-bottom-width:2px; border-radius:6px; color:#dcdee4;
+}
+.desktop-settings .quick-settings .line {padding:4px 8px 12px; gap:8px}
+.desktop-settings .quick-settings .line select {margin:0}
+.desktop-settings .quick-settings .line button:last-child {margin-left:auto}
+.desktop-settings .chrome-access .chrome-remember {gap:8px; margin:0 0 12px}
+.desktop-settings .chrome-access .chrome-remember input {margin:0}
+.desktop-settings .chrome-access .line {margin-block:12px}
+.desktop-settings .theme-options {
+  display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:8px; margin-bottom:16px;
+}
+.desktop-settings .theme-options button.option {
+  min-height:44px; gap:8px; font-size:13px; font-weight:500;
+  background:transparent; text-align:left;
+}
+.desktop-settings .theme-options .option[aria-pressed=true] {background:#ffffff0c; border-color:#ffffff38}
+.desktop-settings .option i {height:12px; width:12px; flex:none; background:var(--tone); box-shadow:8px 0 0 var(--accent)}
+.desktop-settings #appearance > button {margin-top:12px}
+.desktop-settings .lesson-library .sample-lesson {margin-bottom:8px}
+.lesson-library summary small {margin-left:auto; color:var(--muted); font:inherit; font-size:13px}
+.lesson-library details > div {
+  display:grid; gap:4px; padding:0 4px 12px 32px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,240px),1fr));
+}
+.desktop-settings .settings-block .lesson-library details button {
+  justify-content:space-between; text-align:left; padding:6px 8px;
+  color:#d1d3db; background:none; border-color:transparent;
+}
+.lesson-library button svg {color:var(--muted)}
+.desktop-settings #providers section {margin:16px 0; padding-top:16px}
+.desktop-settings #providers form,.session-actions {display:flex; flex-wrap:wrap; gap:8px}
+.desktop-settings .gemini-access > button {margin-top:12px}
+.desktop-settings .session-actions {padding-top:16px; border-top:1px solid var(--line)}
+@container (max-width:560px) {
+  .desktop-settings .theme-options button.option {padding:6px 8px; gap:4px; font-size:12px}
+  .desktop-settings .theme-options svg {width:14px}
+}
+@container (max-width:472px) {
+  .desktop-settings .theme-options {grid-template-columns:1fr; gap:4px}
+  .desktop-settings .theme-options button.option {padding-inline:12px; font-size:13px; gap:8px}
+}
+@container (max-width:420px) {
+  .desktop-settings summary {gap:8px; padding-inline:4px}
+  .desktop-settings .quick-settings .line {padding-inline:0}
+  .desktop-settings .quick-settings .line button:last-child {margin-left:0}
+  .desktop-settings .settings-block label {flex-wrap:wrap}
+  .desktop-settings .chrome-access label.chrome-remember {flex-wrap:nowrap; align-items:baseline}
+  .desktop-settings .lesson-library details > div {padding-left:8px}
+}

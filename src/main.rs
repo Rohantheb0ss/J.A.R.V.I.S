@@ -61,6 +61,10 @@ enum Action {
         allow_system_details: bool,
         #[arg(long)]
         allow_folder_metadata: bool,
+        #[arg(long, requires = "allow_system_details")]
+        allow_ui_inspection: bool,
+        #[arg(long, requires = "allow_ui_inspection")]
+        allow_window_vision: bool,
         #[arg(long)]
         allow_google: bool,
         #[arg(long, requires = "allow_google")]
@@ -138,6 +142,8 @@ fn main() -> ExitCode {
     if let Some(Action::Gui {
         allow_system_details,
         allow_folder_metadata,
+        allow_ui_inspection,
+        allow_window_vision,
         allow_google,
         allow_google_writes,
     }) = &args.action
@@ -146,6 +152,8 @@ fn main() -> ExitCode {
             args.config,
             desktop::Access {
                 details: *allow_system_details,
+                inspection: *allow_ui_inspection,
+                vision: *allow_window_vision,
                 folders: *allow_system_details && *allow_folder_metadata,
                 google: *allow_google,
                 google_writes: *allow_google_writes,

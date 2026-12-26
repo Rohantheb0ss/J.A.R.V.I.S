@@ -46,7 +46,13 @@ pub(crate) fn assert_strict_namespace<'a>(request: &'a Value, name: &str) -> &'a
                 assert_strict_namespace(&inner, name);
             } else if kind == "array" {
                 let items = &property["items"];
-                if items["type"] == "string" {
+                if items["type"] == "number" {
+                    assert_eq!(
+                        items,
+                        &serde_json::json!({"type":"number"}),
+                        "{name}.{field}.items"
+                    );
+                } else if items["type"] == "string" {
                     if let Some(choices) = items.get("enum") {
                         let values = choices.as_array().expect("string array enum choices");
                         assert!(

@@ -3,6 +3,10 @@ import { it, expect, vi, beforeEach, afterEach } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { App, type Update } from "./App";
+import lessons from "./lessons.json";
+import type { Diagram } from "./Diagram";
+import { QuickAsk } from "./QuickAsk";
+import { Illustration, sampleDiagram } from "./Diagram";
 const mock = vi.hoisted(() => ({
   invoke: vi.fn(async () => [10, 20]),
   hooks: new Map<string, (event: { payload: Update }) => void>(),
@@ -15,6 +19,120 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 let root: Root;
+it("opts into Chrome reconnection without saving a code or a grant in the UI", async () => {
+  await click("Settings");
+  const remember = document.querySelector<HTMLInputElement>(".chrome-remember input")!;
+  expect(remember.checked).toBe(false);
+  act(() => remember.click());
+  await click("Connect Chrome");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {input:{kind:"connect_chrome",remember:true}});
+  update({kind:"chrome",status:"reconnecting"});
+  expect(document.querySelector('[aria-label="Private pairing code"]')).toBeNull();
+  expect(document.querySelector("dialog")).toBeNull();
+  await click("Cancel pairing");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {input:{kind:"disconnect_chrome"}});
+});
+it("keeps pairing private and distinguishes session access from an exact Chrome action",async()=>{
+  await click("Settings");
+  await click("Connect Chrome");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"connect_chrome",remember:false}});
+  const code="a".repeat(32);
+  update({kind:"chrome",status:"pairing",code});
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Private pairing code"]')?.value).toBe(code);
+  expect(JSON.stringify(localStorage)).not.toContain(code);
+  update({kind:"chrome",status:"connected"});
+  expect(document.body.textContent).toContain("Circle & explain works while Chrome stays connected");
+  expect(document.body.textContent).not.toContain("Disconnect Chrome first for live guidance");
+  expect(document.body.textContent).toContain("Guide this app");
+  expect(document.body.textContent).not.toContain("Control-label guides require Chrome to be disconnected");
+  expect(document.querySelector('[aria-label="Private pairing code"]')).toBeNull();
+  update({kind:"chrome_approval",id:"list",seconds:60,session:true,preview:"List HTTPS tabs"});
+  expect(document.querySelector("dialog")?.textContent).toContain("List HTTPS tabs");
+  await click("Approve for session");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"list",allow:true}});
+  update({kind:"chrome_approval",id:"click",seconds:60,session:false,preview:"Chrome click https://example.org"});
+  expect(document.querySelector("dialog")?.textContent).toContain("Approve once");
+  await click("Deny");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"click",allow:false}});
+  await click("Disconnect Chrome");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
+
+it("remaps or disables Quick Ask and preserves the saved combination on conflict",async()=>{
+  await click("Settings");
+  const key=document.querySelector<HTMLSelectElement>('[aria-label="Shortcut key"]')!;
+  await act(async()=>{
+    key.value="Q";
+    key.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  mock.invoke.mockRejectedValueOnce("Shortcut in use");
+  await click("Apply shortcut");
+  expect(document.body.textContent).toContain("Shortcut in use");
+  expect(localStorage.getItem("quick-ask.binding")).toBe("Ctrl+Alt+Space");
+  await click("Apply shortcut");
+  expect(localStorage.getItem("quick-ask.binding")).toBe("Ctrl+Alt+Q");
+  await click("Disable Quick Ask");
+  expect(localStorage.getItem("quick-ask.binding")).toBe("");
+});
+
+it("opens the shared conversation and confines exact decisions to the main dialog",async()=>{
+  update({kind:"quick_sent",text:"Synthetic quick question"});
+  update({kind:"answer",text:"**Synthetic answer**",usage:""});
+  expect(document.body.textContent).toContain("Synthetic quick question");
+  expect(document.body.textContent).toContain("Synthetic answer");
+  update({kind:"google_approval",id:"bound",seconds:60,preview:"Exact appointment",write:true});
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"block",blocked:true}});
+  expect(document.querySelector("dialog")?.textContent).toContain("Exact appointment");
+  await click("Deny");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"bound",allow:false}});
+});
+
+it("keeps a hidden draft, streams the shared reply and cancels only on an explicit click",async()=>{
+  await act(async()=>root.render(null));
+  await act(async()=>root.render(<QuickAsk/>));
+  const show=(above:boolean|null)=>act(()=>mock.hooks.get("quick-visible")!({payload:above as unknown as Update}));
+  localStorage.setItem("display.liquid-glass",JSON.stringify({reduced:true}));
+  show(true);
+  const field=document.querySelector<HTMLInputElement>('[aria-label="Quick Ask"]')!;
+  expect(document.activeElement).toBe(field);
+  expect(document.querySelector(".command")?.getAttribute("data-reduced")).toBe("true");
+  act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,"fixture");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+    field.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape",bubbles:true}));
+  });
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"hide"}});
+  show(null);
+  expect(document.querySelector("canvas")).toBeNull();
+  show(false);
+  expect(document.querySelector<HTMLInputElement>("input")?.value).toBe("fixture");
+  mock.invoke.mockClear();
+  act(()=>{
+    const form=document.querySelector("form")!;
+    form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
+    form.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
+  });
+  expect(mock.invoke.mock.calls.filter(args=>(args as unknown[])[0]==="dispatch")).toHaveLength(1);
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"ask",text:"fixture"}});
+  update({kind:"quick_sent",text:"fixture"});
+  update({kind:"busy",active:true});
+  update({kind:"delta",text:"**Hel"});
+  expect(document.body.textContent).toContain("Hel");
+  await click("Hide");
+  show(null);
+  update({kind:"answer",text:"**Hello**",usage:""});
+  update({kind:"task",id:"1",objective:"Test task",state:"running",steps:[]});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"cancel"}});
+  show(true);
+  expect(document.querySelector("strong")?.textContent).toBe("Hello");
+  expect(document.body.textContent).toContain("Test task");
+  await click("Cancel");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"cancel"}});
+  await click("Open in J.A.R.V.I.S.");
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"open"}});
+});
+
 it("keeps the Gemini key out of conversation, display preferences and visible errors", async () => {
   update({ kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: false });
   await click("Start voice");
@@ -162,6 +280,175 @@ it("withdraws the current prompt on close without accepting a replaced prompt", 
   });
   expect(button("Quit")).toBeTruthy();
 });
+it("opens and reopens the Quick Ask diagram without a second model request", async () => {
+  update({kind:"quick_sent",text:"Draw the water cycle"});
+  update({kind:"diagram",diagram:sampleDiagram});
+  update({kind:"answer",text:"Water cycle",usage:""});
+  expect(mock.invoke).toHaveBeenCalledWith("show_diagram", {diagram:sampleDiagram});
+  mock.invoke.mockClear();
+  await click("Reopen diagram");
+  expect(mock.invoke).toHaveBeenCalledWith("show_diagram", {diagram:sampleDiagram});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",expect.anything());
+  expect(JSON.stringify(localStorage)).not.toContain(sampleDiagram.title);
+  await click("Settings");
+  await click("Preview visual explanation");
+  expect(mock.invoke).toHaveBeenCalledWith("show_diagram", {diagram:sampleDiagram});
+});
+
+it("draws closed cycles and open flows, treats labels as text and respects reduced motion", async () => {
+  localStorage.setItem("display.liquid-glass", '{"theme":2,"reduced":true}');
+  const cycle = {...sampleDiagram, layout: "cycle" as const, steps:sampleDiagram.steps.map(({label,caption}) => ({label,caption}))};
+  await act(async () => root.render(<Illustration diagram={cycle}/>));
+  expect(document.querySelector(".diagram")?.getAttribute("data-theme")).toBe("2");
+  expect(document.querySelectorAll(".diagram-field g")).toHaveLength(4);
+  expect(button("Play")).toBeDefined();
+  await click("Next step");
+  expect(document.querySelector(".diagram-notes strong")?.textContent).toBe("Condensation");
+  const steps = [{label:"<img src=x>",caption:"<script>bad()</script>"}, sampleDiagram.steps[1]];
+  await act(async () => root.render(<Illustration key="flow" diagram={{title:"Test",layout:"flow",steps}}/>));
+  expect(document.querySelectorAll(".diagram-field g")).toHaveLength(1);
+  expect(document.querySelector(".diagram :is(img,script)")).toBeNull();
+  expect(document.querySelector(".diagram-notes p")?.textContent).toBe(steps[0].caption);
+});
+
+it("traces the subject in layers, pauses and replays without drawing future stages", async () => {
+  await act(async () => root.render(<Illustration diagram={sampleDiagram}/>));
+  const count = () => document.querySelectorAll(".pen-line").length;
+  const initial = count();
+  expect(initial).toBeGreaterThan(10);
+  expect(document.querySelector(".diagram-field button")).toBeNull();
+  expect(document.querySelector(".tracing .pen-tip")).not.toBeNull();
+  await click("Pause");
+  expect(document.querySelector(".sketch")?.getAttribute("data-paused")).toBe("true");
+  await click("Precipitation");
+  expect(count()).toBeGreaterThan(initial);
+  expect(document.querySelector(".sketch")?.textContent).toContain("Rain");
+  expect(document.querySelector(".sketch")?.textContent).not.toContain("Runoff");
+  await click("Collection");
+  expect(document.querySelector(".sketch")?.textContent).toContain("Runoff");
+  await click("Replay");
+  expect(count()).toBe(initial);
+  expect(document.querySelector(".tracing")).not.toBeNull();
+});
+
+it("shows complete ink without autoplay under reduced motion", async () => {
+  localStorage.setItem("display.liquid-glass", '{"reduced":true}');
+  await act(async () => root.render(<Illustration diagram={sampleDiagram}/>));
+  expect(document.querySelector(".tracing")).toBeNull();
+  expect(document.querySelector(".pen-line")).not.toBeNull();
+  await click("Next step");
+  expect(document.querySelector(".tracing")).toBeNull();
+  expect(document.querySelector(".sketch")?.textContent).toContain("Wind");
+});
+
+it("stops automatic progression on manual selection and clears pending timers", async () => {
+  await act(async () => root.render(null));
+  vi.useFakeTimers();
+  try {
+    await act(async () => root.render(<Illustration diagram={sampleDiagram}/>));
+    act(() => { vi.advanceTimersByTime(12000); });
+    expect(document.querySelector(".diagram-notes strong")?.textContent).toBe("Condensation");
+    await click("Previous step");
+    act(() => { vi.advanceTimersByTime(12000); });
+    expect(document.querySelector(".diagram-notes strong")?.textContent).toBe("Evaporation");
+    await click("Play");
+    await act(async () => root.render(null));
+    expect(vi.getTimerCount()).toBe(0);
+  } finally { vi.useRealTimers(); }
+});
+
+it("draws the explanation frame and confines title-bar commands to the presentation window",async()=>{
+  await act(async()=>root.render(<Illustration diagram={sampleDiagram}/>));
+  expect(document.querySelectorAll(".edge-trace")).toHaveLength(2);
+  const title=document.querySelector(".diagram-drag")!;
+  mock.invoke.mockClear();
+  for(const detail of [1,2]){
+    act(()=>{title.dispatchEvent(new MouseEvent("mousedown",{bubbles:true,detail}));});
+  }
+  await click("Minimize explanation");
+  await click("Maximize or restore explanation");
+  await click("Close explanation");
+  expect(mock.invoke.mock.calls).toEqual(["drag","maximize","minimize","maximize","close"].map(action=>["diagram_control",{action}]));
+});
+
+it("keeps the frame still with motion disabled and preserves the chosen theme",async()=>{
+  localStorage.setItem("display.liquid-glass", '{"theme":1,"reduced":true}');
+  await lesson("model");
+  expect(document.querySelector(".drawing-frame")?.getAttribute("data-theme")).toBe("1");
+  expect(document.querySelector(".glass-rim")).toBeTruthy();
+  expect(document.querySelector(".edge-trace")).toBeNull();
+  expect(button("Close explanation")).toBeTruthy();
+});
+
+async function lesson(layout: string) {
+  const diagram = (lessons as Diagram[]).find(d=>d.layout===layout)!;
+  await act(async()=>root.render(<Illustration diagram={diagram}/>));
+}
+
+it("draws a shaded 3D structure with a pausable camera and successive bonds", async()=>{
+  localStorage.setItem("display.liquid-glass", '{"reduced":true}');
+  await lesson("model");
+  expect(button("Rotate")).toBeTruthy();
+  expect(document.querySelectorAll(".solid-model circle")).toHaveLength(1);
+  await click("Next");
+  expect(document.querySelectorAll(".solid-model line")).toHaveLength(4);
+  await click("Next");
+  expect(document.querySelectorAll(".solid-model circle")).toHaveLength(5);
+});
+
+it("pairs a typeset equation with its geometric construction",async()=>{
+  await lesson("math");
+  expect(document.querySelectorAll(".equation sup")).toHaveLength(3);
+  await click("Next");
+  expect(document.querySelector(".equation")?.textContent).toContain("25");
+  expect(document.querySelectorAll(".pen-line").length).toBeGreaterThan(2);
+});
+
+it("requires the highlighted click at every tutorial stage",async()=>{
+  await lesson("guide");
+  expect(button("Next")).toBeUndefined();
+  await click("Select Light source");
+  await click("Select Mirror");
+  expect(document.body.textContent).not.toContain("Tutorial complete");
+  await click("Select Reflection");
+  expect(document.body.textContent).toContain("Tutorial complete");
+  await click("Restart");
+  expect(button("Select Light source")).toBeTruthy();
+});
+
+it("scores a quiz once per question and reveals feedback only after selection",async()=>{
+  await lesson("quiz");
+  expect(button("Next").disabled).toBe(true);
+  expect(document.querySelector("[data-answer=right]")).toBeNull();
+  await click("8 seconds");
+  expect(button("About 8 minutes").disabled).toBe(true);
+  expect(document.body.textContent).toContain("0 / 3 correct");
+  await click("Next");
+  await click("Gravity");
+  expect(document.body.textContent).toContain("1 / 3 correct");
+});
+
+it("switches mind map branches without an inference",async()=>{
+  await lesson("mindmap");
+  mock.invoke.mockClear();
+  await click("Chemical");
+  expect(document.querySelector(".leaves")?.textContent).toContain("Fuel");
+  expect(mock.invoke).not.toHaveBeenCalled();
+});
+
+it("opens desktop ink only from the local control and sends nothing on crop cancellation",async()=>{
+  mock.invoke.mockClear();
+  mockImageRead();
+  await click("Draw over desktop");
+  expect(mock.invoke).toHaveBeenCalledWith("open_ink");
+  await act(async()=>transfer(document.querySelector("main")!,"drop",[imageFile("fixture.png")]));
+  await click("Circle & Ask");
+  expect(button("Use circled area").disabled).toBe(true);
+  await act(async()=>document.querySelector<HTMLButtonElement>(".circle-ask button")!.click());
+  expect(document.querySelector(".attachment-preview img")?.getAttribute("alt")).toBe("fixture.png");
+  expect(mock.invoke).toHaveBeenCalledTimes(1);
+});
+
 function update(e: Update) {
   act(() => mock.hooks.get("assistant")!({ payload: e }));
 }
@@ -203,6 +490,21 @@ afterEach(() => {
   act(() => root.unmount());
   vi.restoreAllMocks();
 });
+it("groups all 14 local examples and keeps shortcut editing out of Home",async()=>{
+  await click("Settings");
+  const library=document.querySelector(".lesson-library")!;
+  expect(library.querySelectorAll("details")).toHaveLength(3);
+  expect(library.querySelectorAll("button")).toHaveLength(14);
+  expect(document.querySelector(".quick-settings kbd")?.textContent).toBe("Ctrl");
+  expect(button("Apply shortcut")).toBeUndefined();
+  await act(async()=>library.querySelectorAll("summary")[2].click());
+  await click("A quick space quiz");
+  expect(mock.invoke).toHaveBeenCalledWith("show_diagram",{diagram:lessons.find(lesson=>lesson.layout==="quiz")});
+  await click("Home");
+  expect(document.querySelector(".desktop-settings")).toBeNull();
+  expect(document.querySelector(".command-rim")).toBeTruthy();
+});
+
 it("isolates the glass preference and restores the standard appearance on request", async () => {
   localStorage.setItem("display", '{"theme":2}');
   expect(document.querySelector("main")?.dataset.liquid).toBe("true");
@@ -259,7 +561,7 @@ it("switches pages, theme, motion and floating layout with fallback rendering", 
   await click("Blue / Tangerine");
   expect(document.querySelector("main")?.dataset.theme).toBe("1");
   act(() =>
-    document.querySelector<HTMLInputElement>("input[type=checkbox]")!.click(),
+    [...document.querySelectorAll("label")].find(label => label.textContent?.trim() === "Reduce motion")!.querySelector("input")!.click(),
   );
   expect(JSON.parse(localStorage["display.liquid-glass"]).reduced).toBe(true);
   await click("Home");

@@ -1,0 +1,51 @@
+main.quick-ask {
+  background:transparent;
+  width:100%;
+  flex-direction:column;
+}
+main.quick-ask[data-above=true] { flex-direction:column-reverse; }
+.quick-bar {
+  display:flex;
+  align-items:center;
+  gap:4px;
+  height:80px;
+  flex-shrink:0;
+}
+.quick-ask .quick-orb, .quick-ask .glass-orb {
+  width:80px;
+  height:80px;
+  flex-shrink:0;
+}
+.quick-ask .command { height:56px; min-width:0; flex:1; margin:0; }
+.quick-ask .command input { min-width:0; font-size:16px; padding-left:10px; }
+.quick-ask .command button { width:32px; height:34px; flex-shrink:0; }
+.quick-ask .command button svg { width:17px; }
+.quick-response {
+  flex:1;
+  min-height:0;
+  margin-left:84px;
+  padding:14px 18px;
+  background:linear-gradient(145deg,#24262bf9,#121318fc);
+  border:1px solid var(--line);
+  border-radius:16px;
+  overflow:auto;
+  scrollbar-width:thin;
+  scrollbar-color:#ffffff32 transparent;
+  overflow-wrap:anywhere;
+}
+.quick-response [role=alert], .quick-settings [role=alert] { color:var(--error); }
+.quick-settings .line { flex-wrap:wrap; }
+.quick-settings { margin-bottom:24px; }
+@media (prefers-reduced-motion:no-preference) {
+  .quick-ask[data-reduced=false] .quick-orb {
+    animation: quick-arrive .28s ease-out both, quick-hover 3s ease-in-out .28s infinite alternate;
+  }
+}
+@keyframes quick-arrive {
+  from { opacity:0; transform:translateY(10px) scale(.66); }
+  to { opacity:1; transform:translateY(0) scale(.96); }
+}
+@keyframes quick-hover {
+  from {transform:translateY(-1px) scale(.96);}
+  to {transform:translateY(1px) scale(.96);}
+}

@@ -1,0 +1,126 @@
+[
+  {
+    "title": "Right triangle",
+    "layout": "math",
+    "steps": [
+      {
+        "label": "Perpendicular legs",
+        "caption": "Edit the parameters in the diagram.",
+        "marks": [
+          {
+            "kind": "right_triangle",
+            "xy": [
+              3,
+              4
+            ],
+            "text": "",
+            "ink": "sky"
+          }
+        ]
+      },
+      {
+        "label": "Sum of squares",
+        "caption": "Substitute the current values.",
+        "marks": []
+      },
+      {
+        "label": "Hypotenuse",
+        "caption": "Read the calculated result.",
+        "marks": []
+      }
+    ]
+  },
+  {
+    "title": "Area of a circle",
+    "layout": "math",
+    "steps": [
+      {
+        "label": "Radius",
+        "caption": "Edit the parameters in the diagram.",
+        "marks": [
+          {
+            "kind": "circle_area",
+            "xy": [
+              3
+            ],
+            "text": "",
+            "ink": "sky"
+          }
+        ]
+      },
+      {
+        "label": "Square the radius",
+        "caption": "Substitute the current values.",
+        "marks": []
+      },
+      {
+        "label": "Area",
+        "caption": "Read the calculated result.",
+        "marks": []
+      }
+    ]
+  },
+  {
+    "title": "Solve a quadratic",
+    "layout": "math",
+    "steps": [
+      {
+        "label": "Set y to zero",
+        "caption": "Edit the parameters in the diagram.",
+        "marks": [
+          {
+            "kind": "quadratic",
+            "xy": [
+              1,
+              -5,
+              6
+            ],
+            "text": "",
+            "ink": "sky"
+          }
+        ]
+      },
+      {
+        "label": "Discriminant",
+        "caption": "Substitute the current values.",
+        "marks": []
+      },
+      {
+        "label": "Real roots",
+        "caption": "Read the calculated result.",
+        "marks": []
+      }
+    ]
+  },
+  {
+    "title": "Straight line",
+    "layout": "math",
+    "steps": [
+      {
+        "label": "Slope and intercept",
+        "caption": "Edit the parameters in the diagram.",
+        "marks": [
+          {
+            "kind": "graph",
+            "xy": [
+              2,
+              1
+            ],
+            "text": "",
+            "ink": "sky"
+          }
+        ]
+      },
+      {
+        "label": "Two sample points",
+        "caption": "Substitute the current values.",
+        "marks": []
+      },
+      {
+        "label": "Check the line",
+        "caption": "Read the calculated result.",
+        "marks": []
+      }
+    ]
+  }
+]

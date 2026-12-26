@@ -82,7 +82,8 @@ main[data-liquid="true"] {
   background: transparent;
 }
 [data-liquid="true"] .experimental-background[data-effect="ascii"] {
-  opacity: 0.16;
+  --ascii-ink: #1c1d1e;
+  --ascii-ripple: #353638;
 }
 [data-liquid="true"] .body:has(.experimental-background[data-effect="ascii"]) :is(h1, h2, h3, h4, p, small, header b, .line, label, details) {
   -webkit-text-stroke: 0;

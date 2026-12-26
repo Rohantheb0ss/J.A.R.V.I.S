@@ -93,7 +93,7 @@ impl Mode {
                     && !permissions.browser_enabled()
                     && !permissions.visual_enabled()
             }
-            Self::Research => permissions.browser_enabled() && permissions.chrome.get().is_none(),
+            Self::Research => permissions.browser_enabled() && permissions.chrome().is_none(),
         }
     }
 

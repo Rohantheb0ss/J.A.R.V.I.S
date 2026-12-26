@@ -51,6 +51,47 @@ it("requests protected storage explicitly and offers removal after a fresh launc
   expect(button("Forget saved key")).toBeUndefined();
   expect(button("Save securely")).toBeTruthy();
 });
+it("reviews a bundled skill locally before installing it disabled", async () => {
+  await click("Skills");
+  const data = { name:"example", description:"Use evidence", version:"1.0.0" };
+  const list = { discovery:true, available:[data], installed:[] };
+  update({kind:"skills",data:list});
+  await click("Review & install");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"skills",request:{action:"example",name:"example"}}});
+  update({kind:"skills", data:{...list, review:{id:"review-id",action:"install",name:"example", files:[{path:"SKILL.md",text:"<script>fake()</script>"}]}}});
+  expect(document.querySelector(".skill-review code")?.textContent).toBe("<script>fake()</script>");
+  expect(document.querySelector(".skill-review script")).toBeNull();
+  await click("Install disabled");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"skills",request:{action:"decide",id:"review-id",allow:true}}});
+  update({kind:"skills",data:{...list,available:[],installed:[{data,enabled:false}]}});
+  await click("Enable");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"skills",request:{action:"enable",name:"example"}}});
+  update({kind:"skills",data:{...list,available:[],installed:[{data,enabled:true}]}});
+  await click("Disable");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"skills",request:{action:"disable",name:"example"}}});
+});
+
+it("browses memory only on request and never sends an arbitrary command", async () => {
+  await click("Tools");
+  update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,memory:true,notifications:false,automation:null}});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"memory",page:0,search:""}}});
+  await click("Show memories");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"memory",page:0,search:""}}});
+  update({kind:"toolbox",data:{memory_text:"Example memory"}});
+  expect(document.querySelector(".tool-page")?.textContent).toContain("Example memory");
+  await click("Home");
+  expect(document.body.textContent).not.toContain("Example memory");
+});
+
+it("keeps checkpoint deletion behind a local confirmation", async () => {
+  await click("Tools");
+  update({kind:"toolbox", data:{profiles:[],grants:[],checkpoint:{id:"0123456789abcdef",state:"completed",verified_steps:2,total_steps:2},memory:false,notifications:false,automation:null}});
+  await click("Discard checkpoint");
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"discard",id:"0123456789abcdef"}}});
+  await click("Confirm discard");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"discard",id:"0123456789abcdef"}}});
+});
+
 it("keeps Files gated and opens the narrow navigation menu", async () => {
   update({ kind: "ready", model: "test", effort: "medium", details: false, folders: false });
   expect(button("Files").disabled).toBe(true);

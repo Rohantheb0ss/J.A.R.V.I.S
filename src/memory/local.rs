@@ -84,6 +84,18 @@ impl Clear {
 }
 
 impl Memory {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop_list(&self, page: u16, search: &str) -> Result<String> {
+        if page > 999 || search.len() > 300 || search.chars().any(char::is_control) {
+            return Err(Error::Invalid);
+        }
+        if search.trim().is_empty() {
+            self.command(&format!("list {page}"))
+        } else {
+            self.command(&format!("search {}", search.trim()))
+        }
+    }
+
     pub(super) fn command(&self, input: &str) -> Result<String> {
         let (verb, arg) = input.split_once(char::is_whitespace).unwrap_or((input, ""));
         let arg = arg.trim();

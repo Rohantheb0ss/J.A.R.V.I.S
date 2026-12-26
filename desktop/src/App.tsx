@@ -23,9 +23,13 @@ import {
   GripHorizontal,
   Minus,
   Paperclip,
+  BookOpen,
+  Wrench,
 } from "lucide-react";
 import { Orb } from "./Orb";
 import { GlassOrb } from "./GlassOrb";
+import { Skills, type SkillData } from "./Skills";
+import { Toolbox, type ToolData } from "./Toolbox";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
 import { ResponseMarkdown } from "./Markdown";
 import {
@@ -39,7 +43,7 @@ import {
   type Attachment,
 } from "./attachments";
 
-type Page = "Home" | "Tasks" | "Files" | "Settings" | "Effects";
+type Page = "Home" | "Tasks" | "Files" | "Skills" | "Tools" | "Settings" | "Effects";
 type CalendarStatus = { message: string; action: string | null };
 type Setup = {
   kind: "ready";
@@ -82,11 +86,16 @@ export type Update =
   | { kind: "delta"; text: string }
   | { kind: "answer"; text: string; usage: string }
   | { kind: "error"; message: string }
+  | { kind: "skills"; data: SkillData }
+  | { kind: "profile_changed" }
+  | { kind: "toolbox"; data: Partial<ToolData> }
   | { kind: "dismiss" };
 const pages = [
   ["Home", Home],
   ["Tasks", Layers],
   ["Files", Folder],
+  ["Skills", BookOpen],
+  ["Tools", Wrench],
   ["Settings", Settings],
 ] as const;
 const themes = ["Violet / Lime", "Blue / Tangerine", "Purple / Solar"];
@@ -224,6 +233,8 @@ function Confirm({
 export function App() {
   const [prefs, setPrefs] = useState(preferences);
   const [page, setPage] = useState<Page>("Home");
+  const [skills, setSkills] = useState<SkillData>();
+  const [toolbox, setToolbox] = useState<ToolData>();
   const [setup, setSetup] = useState<Setup>();
   const focusGemini = useRef(false);
   const geminiField = useRef<HTMLInputElement>(null);
@@ -326,6 +337,19 @@ export function App() {
       listen<Update>("assistant", ({ payload: e }) => {
         if (!live) return;
         switch (e.kind) {
+          case "profile_changed":
+            setMessages([]);
+            setStream("");
+            setDraft("");
+            setAttachments([]);
+            setProblem("");
+            break;
+          case "skills":
+            setSkills(e.data);
+            break;
+          case "toolbox":
+            setToolbox(previous => previous || e.data.grants ? ({ ...previous, ...e.data } as ToolData) : undefined);
+            break;
           case "ready":
             setSetup(e);
             break;
@@ -525,6 +549,12 @@ export function App() {
     setAttachments([]);
   }
   function go(next: Page) {
+    if (next === "Skills") {
+      setSkills(undefined);
+      if (!busy && !running) void send("skills", { request: { action: "list" } });
+    }
+    if (next !== "Tools") setToolbox(undefined);
+    if (next === "Tools" && !busy) void send("toolbox", { request: { action: "status" } });
     setPage(next);
     setConsole(false);
   }
@@ -829,6 +859,14 @@ export function App() {
                         </form>
                       </>
                     )}
+                    {page === "Skills" && (
+                      <Skills data={skills} busy={busy || running}
+                        request={request => void send("skills", { request })} />
+                    )}
+                    {page === "Tools" && (
+                      <Toolbox data={toolbox} busy={busy || running}
+                        request={request => void send("toolbox", { request })} />
+                    )}
                     {page === "Effects" && (
                       <EffectsPage
                         back={() => go("Settings")}
@@ -916,6 +954,10 @@ export function App() {
                           Experimental Effects
                         </button>
                         <h3>Access & providers</h3>
+                        <div className="skill-actions">
+                          <button onClick={() => go("Skills")}>Manage skills</button>
+                          <button onClick={() => go("Tools")}>Accounts & tools</button>
+                        </div>
                         <p>{setup?.model} · {setup?.effort}</p>
                         <section className="gemini-access" aria-labelledby="gemini-heading">
                           <h4 id="gemini-heading">Gemini Live</h4>

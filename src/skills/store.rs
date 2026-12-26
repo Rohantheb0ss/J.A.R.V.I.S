@@ -149,6 +149,15 @@ impl Store {
     }
 
     pub(super) fn enable(&self, key: &str, enable: bool) -> Result<()> {
+        self.set_enabled(key, enable, None)
+    }
+
+    pub(super) fn set_enabled(
+        &self,
+        key: &str,
+        enable: bool,
+        reviewed: Option<&Package>,
+    ) -> Result<()> {
         let dir = self.path(key)?;
         let _writer = self.writer()?;
         let _pin = pin_dir(&dir, true)?;
@@ -159,8 +168,10 @@ impl Store {
         let marker = dir.join(DISABLED);
         if enable {
             let package = Package::read(&dir, true)?;
-            if package.data != state.data {
-                return Err(invalid("The skill metadata changed during enablement."));
+            if package.data != state.data || reviewed.is_some_and(|old| old != &package) {
+                return Err(invalid(
+                    "The skill changed. Review it again before enabling.",
+                ));
             }
             fs::remove_file(marker)?;
         } else {
@@ -173,9 +184,20 @@ impl Store {
     }
 
     pub(super) fn remove(&self, key: &str) -> Result<()> {
+        self.remove_reviewed(key, None)
+    }
+
+    pub(super) fn remove_reviewed(&self, key: &str, reviewed: Option<&Package>) -> Result<()> {
         let path = self.path(key)?;
         let _writer = self.writer()?;
         self.entry(key)?;
+        if let Some(old) = reviewed
+            && self.package(key)? != *old
+        {
+            return Err(invalid(
+                "The skill changed. Review it again before removing.",
+            ));
+        }
         let stage = tempfile::Builder::new()
             .prefix(".skill-removed-")
             .tempdir_in(&self.0)?;
@@ -211,6 +233,7 @@ pub(super) struct Entry {
     pub(super) enabled: bool,
 }
 
+#[derive(PartialEq, Eq)]
 pub(super) struct Package {
     pub(super) data: Metadata,
     pub(super) body: String,
@@ -218,6 +241,25 @@ pub(super) struct Package {
 }
 
 impl Package {
+    #[cfg(feature = "desktop")]
+    pub(super) fn bundled(manifest: &str, resource: Option<(&str, &str)>) -> Result<Self> {
+        let (data, body, text) = parse_manifest(manifest.to_owned())?;
+        let mut files = BTreeMap::from([(MANIFEST.into(), text)]);
+        if let Some((path, content)) = resource {
+            if resource_path(path).is_none() {
+                return Err(invalid("Invalid bundled skill resource."));
+            }
+            files.insert(path.into(), content.into());
+        }
+        if files
+            .values()
+            .any(|text| text.len() > MAX_TEXT || !ordinary_text(text))
+        {
+            return Err(invalid("Invalid bundled skill text."));
+        }
+        Ok(Self { data, body, files })
+    }
+
     pub(super) fn read(dir: &Path, managed: bool) -> Result<Self> {
         let _pin = pin_dir(dir, managed)?;
         let (data, body, text) = manifest(&dir.join(MANIFEST), managed)?;

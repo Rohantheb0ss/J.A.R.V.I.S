@@ -61,6 +61,120 @@ version = "1.0.0"
     }
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_reviews_bind_exact_bytes_and_consume_each_decision_once() {
+    use desktop::{Catalog, Command};
+    let (temp, config) = fixture();
+    let mut catalog = Catalog::default();
+    let sample = source(temp.path(), "sample", "Use approved evidence.");
+    let file = sample.join(MANIFEST);
+    let review = catalog
+        .run(&config, Command::Browse {}, Some(file.clone()))
+        .unwrap();
+    let id = review["review"]["id"].as_str().unwrap().to_string();
+    let decide = || Command::Decide {
+        id: id.clone(),
+        allow: true,
+    };
+    assert!(Store::new(&config).unwrap().list().unwrap().is_empty());
+    fs::write(&file, "Replaced after review").unwrap();
+    let installed = catalog.run(&config, decide(), None).unwrap();
+    assert_eq!(installed["installed"][0]["enabled"], false);
+    assert!(catalog.run(&config, decide(), None).is_err());
+    let store = Store::new(&config).unwrap();
+    assert_eq!(
+        store.package("sample").unwrap().body.trim(),
+        "Use approved evidence."
+    );
+    let review = catalog
+        .run(
+            &config,
+            Command::Enable {
+                name: "sample".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let id = review["review"]["id"].as_str().unwrap().to_string();
+    let manifest = temp
+        .path()
+        .join("installed")
+        .join(STORE_NAME)
+        .join("sample")
+        .join(MANIFEST);
+    let original = fs::read_to_string(&manifest).unwrap();
+    fs::write(
+        &manifest,
+        original.replace("approved evidence", "changed evidence"),
+    )
+    .unwrap();
+    assert!(
+        catalog
+            .run(&config, Command::Decide { id, allow: true }, None)
+            .is_err()
+    );
+    assert!(!store.list().unwrap()["sample"].enabled);
+    let review = catalog
+        .run(
+            &config,
+            Command::Enable {
+                name: "sample".into(),
+            },
+            None,
+        )
+        .unwrap();
+    let id = review["review"]["id"].as_str().unwrap().to_string();
+    catalog
+        .run(&config, Command::Decide { id, allow: true }, None)
+        .unwrap();
+    assert!(store.list().unwrap()["sample"].enabled);
+    catalog
+        .run(
+            &config,
+            Command::Disable {
+                name: "sample".into(),
+            },
+            None,
+        )
+        .unwrap();
+    assert!(!store.list().unwrap()["sample"].enabled);
+}
+
+#[cfg(feature = "desktop")]
+#[test]
+fn desktop_bundled_skills_are_reviewed_and_cancel_discards_pending_install() {
+    use desktop::{Catalog, Command};
+    let (_temp, config) = fixture();
+    let mut catalog = Catalog::default();
+    let list = catalog.run(&config, Command::List {}, None).unwrap();
+    assert_eq!(list["available"].as_array().unwrap().len(), 4);
+    let command = || Command::Example {
+        name: "company-research".into(),
+    };
+    let review = catalog.run(&config, command(), None).unwrap();
+    assert_eq!(review["review"]["files"].as_array().unwrap().len(), 2);
+    let id = review["review"]["id"].as_str().unwrap().to_string();
+    catalog.clear();
+    assert!(
+        catalog
+            .run(&config, Command::Decide { id, allow: true }, None)
+            .is_err()
+    );
+    assert!(Store::new(&config).unwrap().list().unwrap().is_empty());
+    assert!(
+        catalog
+            .run(
+                &config,
+                Command::Example {
+                    name: "../other".into()
+                },
+                None
+            )
+            .is_err()
+    );
+}
+
 #[test]
 fn shipped_examples_are_valid_external_packages() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("skills");

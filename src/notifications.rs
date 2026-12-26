@@ -35,7 +35,7 @@ impl Attention {
         match self {
             Self::Approval(_) => (
                 "J.A.R.V.I.S. — Approval Required",
-                "Review the pending approval in the terminal.",
+                "Review the pending approval in J.A.R.V.I.S.",
             ),
             Self::UserInput => (
                 "J.A.R.V.I.S. — Input Required",
@@ -43,7 +43,7 @@ impl Attention {
             ),
             Self::Failure => (
                 "J.A.R.V.I.S. — Task Stopped",
-                "A task stopped with an error. Check the terminal.",
+                "A task stopped with an error. Check J.A.R.V.I.S.",
             ),
             Self::Completion(_) => (
                 "J.A.R.V.I.S. — Task Complete",
@@ -115,6 +115,12 @@ struct NotifierState {
 }
 
 impl Notifier {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn settings(&self) -> Option<NotificationConfig> {
+        self.0
+            .as_ref()
+            .map(|state| state.filter.lock().unwrap().config)
+    }
     pub(crate) fn start(config: NotificationConfig) -> Self {
         let (queue, commands) = mpsc::sync_channel(16);
         if std::thread::Builder::new()

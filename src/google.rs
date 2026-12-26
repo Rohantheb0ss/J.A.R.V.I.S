@@ -1,6 +1,8 @@
 //! Locally approved Google Workspace operations for typed conversations.
 mod oauth;
 mod workspace;
+#[cfg(feature = "desktop")]
+pub(crate) use workspace::timetable;
 
 #[cfg(feature = "desktop")]
 pub(crate) use oauth::{CalendarStatus, calendar_setup, connect_desktop};

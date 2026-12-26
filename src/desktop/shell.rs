@@ -5,6 +5,14 @@ use tauri::{Emitter, LogicalSize, PhysicalPosition, PhysicalSize, WebviewWindow}
 struct Link(mpsc::Sender<Input>);
 
 pub(crate) async fn select_google_client() -> crate::error::Result<PathBuf> {
+    pick_file(false).await
+}
+
+pub(super) async fn select_skill() -> crate::error::Result<PathBuf> {
+    pick_file(true).await
+}
+
+async fn pick_file(skill: bool) -> crate::error::Result<PathBuf> {
     use crate::error::Error;
     use std::{ffi::OsString, os::windows::ffi::OsStringExt};
     use windows_sys::{
@@ -14,12 +22,20 @@ pub(crate) async fn select_google_client() -> crate::error::Result<PathBuf> {
         },
         core::w,
     };
-    tokio::task::spawn_blocking(|| {
+    tokio::task::spawn_blocking(move || {
         let mut file = vec![0u16; 32768];
         let mut dialog = OPENFILENAMEW {
             lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
-            lpstrTitle: w!("Select a Google Desktop OAuth client JSON file"),
-            lpstrFilter: w!("OAuth client JSON\0*.json\0"),
+            lpstrTitle: if skill {
+                w!("Select SKILL.md in a local skill folder")
+            } else {
+                w!("Select a Google Desktop OAuth client JSON file")
+            },
+            lpstrFilter: if skill {
+                w!("Skill manifest\0SKILL.md\0")
+            } else {
+                w!("OAuth client JSON\0*.json\0")
+            },
             lpstrFile: file.as_mut_ptr(),
             nMaxFile: file.len() as u32,
             Flags: OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR | OFN_DONTADDTORECENT,
@@ -30,17 +46,17 @@ pub(crate) async fn select_google_client() -> crate::error::Result<PathBuf> {
             return Err(if unsafe { CommDlgExtendedError() } == 0 {
                 Error::Cancelled
             } else {
-                Error::Turn("Could not open the Google client file picker.")
+                Error::Turn("Could not open the file picker.")
             });
         }
         let length = file
             .iter()
             .position(|&unit| unit == 0)
-            .ok_or(Error::Turn("Invalid client file selection."))?;
+            .ok_or(Error::Turn("Invalid file selection."))?;
         Ok(PathBuf::from(OsString::from_wide(&file[..length])))
     })
     .await
-    .map_err(|_| Error::Turn("Google client file selection failed."))?
+    .map_err(|_| Error::Turn("File selection failed."))?
 }
 #[tauri::command]
 fn dispatch(link: tauri::State<'_, Link>, input: Input) -> Result<(), String> {

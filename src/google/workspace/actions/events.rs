@@ -5,7 +5,7 @@ const EVENT: Fault = Fault(
     "Only complete, organizer-owned, non-recurring timed events are editable. Check the event in Calendar.",
 );
 
-fn target(args: &Value) -> Result<&str> {
+pub(super) fn target(args: &Value) -> Result<&str> {
     let id = if args["calendar_id"].is_null() {
         "primary"
     } else {

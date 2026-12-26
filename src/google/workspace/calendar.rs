@@ -352,6 +352,16 @@ pub(super) struct Instant {
 }
 
 impl Instant {
+    #[cfg(feature = "desktop")]
+    pub(super) fn before_minutes(self, minutes: u16) -> Result<Self> {
+        Ok(Self {
+            seconds: self
+                .seconds
+                .checked_sub(u64::from(minutes) * 60)
+                .ok_or(INVALID)?,
+            nanos: self.nanos,
+        })
+    }
     pub(super) fn parse(text: &str) -> Option<Self> {
         if !(20..=35).contains(&text.len()) || !text.is_ascii() {
             return None;

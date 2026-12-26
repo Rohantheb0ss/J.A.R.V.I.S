@@ -129,6 +129,14 @@ fn desktop_gemini_key_accepts_only_a_bounded_local_value() {
 
 #[test]
 fn command_boundary_and_stale_decisions() {
+    for request in [
+        r#"{"kind":"skills","request":{"action":"browse","path":"C:\\unapproved"}}"#,
+        r#"{"kind":"skills","request":{"action":"install","name":"sample"}}"#,
+        r#"{"kind":"toolbox","request":{"action":"memory","page":0,"search":"","verb":"clear"}}"#,
+        r#"{"kind":"toolbox","request":{"action":"shell","command":"cmd"}}"#,
+    ] {
+        assert!(serde_json::from_str::<Input>(request).is_err());
+    }
     assert!(serde_json::from_str::<Input>(r#"{"kind":"connect_google"}"#).is_ok());
     assert!(
         serde_json::from_str::<Input>(r#"{"kind":"connect_google","client":"file.json"}"#).is_err()

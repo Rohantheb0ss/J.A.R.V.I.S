@@ -55,6 +55,8 @@ pub(super) struct Receipt {
     pub operation: String,
     pub event_id: Option<String>,
     pub outcome: Option<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub verified: Vec<String>,
 }
 
 pub(super) const SIGN_IN: Fault = Fault(
@@ -171,6 +173,8 @@ pub(super) struct Connection {
 #[cfg(feature = "desktop")]
 #[derive(Clone, Copy, Serialize)]
 pub(crate) struct CalendarStatus {
+    pub reads: bool,
+    pub writes: bool,
     pub message: &'static str,
     pub action: Option<&'static str>,
 }
@@ -179,6 +183,8 @@ pub(crate) struct CalendarStatus {
 pub(crate) fn calendar_setup(enabled: bool, writes_enabled: bool) -> CalendarStatus {
     if !enabled {
         return CalendarStatus {
+            reads: false,
+            writes: false,
             message: "Google access is off for this session. Enable Google access at launch to connect.",
             action: None,
         };
@@ -186,6 +192,8 @@ pub(crate) fn calendar_setup(enabled: bool, writes_enabled: bool) -> CalendarSta
     match Vault::open_google().and_then(|vault| vault.load_value::<State>()) {
         Ok(state) => state.calendar_status(writes_enabled),
         Err(_) => CalendarStatus {
+            reads: false,
+            writes: false,
             message: "The protected Google credential store is unavailable. Close other sessions and try again.",
             action: None,
         },
@@ -218,7 +226,13 @@ impl State {
                 None,
             ),
         };
-        CalendarStatus { message, action }
+        let reads = self.connection.is_some();
+        CalendarStatus {
+            message,
+            action,
+            reads,
+            writes: reads && writes_enabled && self.writes().calendar,
+        }
     }
     pub(super) fn writes(&self) -> Writes {
         self.connection
@@ -553,6 +567,12 @@ pub(crate) async fn run(command: Command) -> Result<()> {
                         .unwrap_or("UNCERTAIN - check Google before using google reviewed ID"),
                     r.event_id.as_deref().unwrap_or("-")
                 );
+                if !r.verified.is_empty() {
+                    println!(
+                        "Earlier verified series in this batch: {}",
+                        r.verified.join(", ")
+                    );
+                }
             }
             let writes = state.writes();
             if let Some(connection) = state.connection {

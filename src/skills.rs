@@ -1,6 +1,8 @@
 //! Local, data-only skill packages.
 mod cli;
 mod context;
+#[cfg(feature = "desktop")]
+pub(crate) mod desktop;
 mod store;
 #[cfg(test)]
 mod tests;
@@ -123,6 +125,10 @@ fn resource_component(part: &str) -> bool {
 
 fn manifest(path: &Path, managed: bool) -> Result<(Metadata, String, String)> {
     let text = store::read_text(path, managed)?;
+    parse_manifest(text)
+}
+
+fn parse_manifest(text: String) -> Result<(Metadata, String, String)> {
     let mut bytes = text.as_bytes();
     let data = metadata(&mut bytes)?;
     let body = std::str::from_utf8(bytes).expect("metadata consumed whole UTF-8 lines");

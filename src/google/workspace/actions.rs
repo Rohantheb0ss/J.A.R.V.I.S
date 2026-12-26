@@ -1,8 +1,11 @@
-//! One foreground mutation per user turn. No path from a model call to a write
+//! One foreground mutation per model turn. The desktop timetable has a separate exact batch.
+//! No path from a model call to a write
 //! without a live connection, local opt-in and an exact single-use ticket.
 mod events;
 mod mail;
 mod preview;
+#[cfg(feature = "desktop")]
+pub(crate) mod timetable;
 pub(super) use mail::DraftList;
 
 use super::*;
@@ -180,6 +183,11 @@ enum Verify {
     Send,
     Draft(Option<String>),
     Delete,
+    #[cfg(feature = "desktop")]
+    Series {
+        id: String,
+        path: String,
+    },
     Event {
         id: String,
         path: String,
@@ -389,9 +397,35 @@ impl Turn<'_> {
                 return Err(CHANGED);
             }
         }
+        let mut output = self.commit_plan(name, *plan, &reader, &[]).await?;
+        drop(grant);
+        if let Some(resource) = retired_resource {
+            self.references.retire(name, &resource, &selected_calendar);
+        }
+        if output.get("event_id").is_some() {
+            output["calendar_id"] = json!(selected_calendar);
+        }
+        redact(&mut output, &current, &state);
+        Ok(output)
+    }
+
+    async fn commit_plan(
+        &self,
+        name: &str,
+        plan: Plan,
+        reader: &Reader<'_, '_>,
+        verified: &[String],
+    ) -> Result<Value> {
+        let account = reader.account;
+        let lease = reader.grant;
+        self.check(account, lease)?;
+        if !self.permissions.google_writes() {
+            return Err(SCOPE);
+        }
+        let vault = self.vault.as_ref().ok_or(STORE)?;
         let lock = vault.lock().map_err(|_| STORE)?;
         let mut durable: State = lock.load_value().map_err(|_| STORE)?;
-        if durable.account()? != &account || !permitted(name, durable.writes()) {
+        if durable.account()? != account || !permitted(name, durable.writes()) {
             return Err(DENIED);
         }
         if durable
@@ -407,17 +441,20 @@ impl Turn<'_> {
             operation: name.into(),
             event_id: match &plan.verify {
                 Verify::Event { id, .. } => Some(id.clone()),
+                #[cfg(feature = "desktop")]
+                Verify::Series { id, .. } => Some(id.clone()),
                 _ => None,
             },
             outcome: None,
+            verified: verified.to_vec(),
         });
-        self.check(&account, &grant.lease)?;
+        self.check(account, lease)?;
         lock.save_value(&durable).map_err(|_| STORE)?;
         // Leave the durable uncertain marker on crash, transport failure or failed commit.
-        let result = if self.check(&account, &grant.lease).is_err() {
+        let result = if self.check(account, lease).is_err() {
             Err(DENIED)
         } else {
-            self.transition.finish(plan.commit(&reader)).await
+            self.transition.finish(plan.commit(reader)).await
         };
         let status = match &result {
             Ok(v) => v["outcome"].as_str().unwrap_or("accepted"),
@@ -432,17 +469,13 @@ impl Turn<'_> {
             }
         }
         eprintln!("[google] {name} {status}. Check google status for the receipt.");
-        self.check(&account, &grant.lease)?;
+        #[cfg(feature = "desktop")]
+        if name == timetable::OPERATION && self.check(account, lease).is_err() {
+            return Err(UNCERTAIN);
+        }
+        self.check(account, lease)?;
         let mut output = result?;
-        drop(grant);
-        if let Some(resource) = retired_resource {
-            self.references.retire(name, &resource, &selected_calendar);
-        }
         output["receipt"] = json!(id);
-        if output.get("event_id").is_some() {
-            output["calendar_id"] = json!(selected_calendar);
-        }
-        redact(&mut output, &current, &state);
         Ok(output)
     }
 }
@@ -466,6 +499,18 @@ impl Plan {
             )
         {
             return Err(r.workspace().err().unwrap_or(BAD_REPLY));
+        }
+        #[cfg(feature = "desktop")]
+        if let Verify::Series { id, path } = &self.verify {
+            if let Ok(response) = reply
+                && let Ok(saved) = response.workspace()
+                && saved["id"] == *id
+                && let Ok(event) = reader.get(Endpoint::Events(path.clone())).await
+                && timetable::matches_series(&event, &self.body)
+            {
+                return Ok(json!({"outcome":"created","event_id":id}));
+            }
+            return Err(UNCERTAIN);
         }
         if let Ok(response) = reply
             && let Some(verified) = self.verify.confirm(&response, &self.body)

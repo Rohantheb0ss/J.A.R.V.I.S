@@ -8,6 +8,8 @@ mod store;
 mod tests;
 
 pub(crate) use cli::approve as confirm_local;
+#[cfg(feature = "desktop")]
+pub(crate) use cli::desktop_ack;
 pub(crate) use cli::{Command, inbox, run, stop};
 pub(crate) use goal::{Run, drive};
 
@@ -19,6 +21,20 @@ use std::{
 };
 
 const MAX_STEPS: usize = 5;
+
+#[cfg(feature = "desktop")]
+pub(crate) fn desktop_status(config: &crate::config::Config) -> Result<serde_json::Value> {
+    let state = store::Store::new(config)?.snapshot()?;
+    let inbox: Vec<_> = state.inbox.iter().filter(|notice| !notice.acknowledged)
+        .map(|n| serde_json::json!({"id":n.id,"label":crate::terminal::safe_text(&n.label),"detail":crate::terminal::safe_text(&n.detail)})).collect();
+    Ok(serde_json::json!({
+        "stopped":state.stop,"goals":state.goals.len(),"schedules":state.schedules.len(),
+        "workflows":state.workflows.len(),"inbox":inbox,
+        "goal_list":state.goals.iter().rev().map(|g|format!("{} · {:?} · {}",g.id,g.state,crate::terminal::safe_text(&g.plan.objective))).collect::<Vec<_>>(),
+        "workflow_list":state.workflows.iter().map(|w|format!("{} · revision {}",w.name,w.revision)).collect::<Vec<_>>(),
+        "schedule_list":state.schedules.iter().map(|s|format!("{} · {:?} · next {}",s.id,s.target,s.next.map_or_else(||"none".into(),schedule::utc))).collect::<Vec<_>>()
+    }))
+}
 const MAX_GOALS: usize = 32;
 const MAX_WORKFLOWS: usize = 24;
 const MAX_SCHEDULES: usize = 32;

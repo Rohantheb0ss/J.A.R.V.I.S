@@ -1,8 +1,10 @@
 //! One local view over the same conversation, worker and permission broker.
-mod attachments;
+pub(crate) mod attachments;
+mod controls;
 mod shell;
 #[cfg(test)]
 mod tests;
+mod timetable;
 use crate::{
     agent::{
         WindowsAccess,
@@ -24,7 +26,19 @@ use tokio::sync::{mpsc, watch};
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
     Ready,
+    Timetable {
+        request: timetable::Request,
+    },
+    Skills {
+        request: crate::skills::desktop::Command,
+    },
+    Toolbox {
+        request: controls::Command,
+    },
     ConnectGoogle {},
+    CalendarReads {
+        session: bool,
+    },
     CancelGoogle {},
     #[cfg(debug_assertions)]
     Sample,
@@ -58,6 +72,19 @@ enum Input {
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
+    Skills {
+        data: serde_json::Value,
+    },
+    ProfileChanged,
+    CalendarReads {
+        session: bool,
+    },
+    Timetable {
+        data: serde_json::Value,
+    },
+    Toolbox {
+        data: serde_json::Value,
+    },
     Ready {
         model: String,
         effort: String,
@@ -311,9 +338,15 @@ fn progress(view: &View, progress: Progress) {
     activity(view, area, progress.to_string());
 }
 enum Foreground {
+    Timetable(timetable::Request),
+    ClearReview,
+    Skills(crate::skills::desktop::Command),
+    ChatGptLogin { new: bool },
+    SelectProfile(u32),
     Prompt(String, Vec<String>),
     Voice(Option<Arc<crate::voice::GeminiKey>>),
     ConnectGoogle,
+    CalendarReads(bool),
 }
 
 async fn serve(
@@ -354,10 +387,68 @@ async fn serve(
             desktop: Default::default(),
         };
         let mut session = conversation::Session::new(&config);
+        let mut catalogue = crate::skills::desktop::Catalog::default();
+        let mut toolbox = controls::Toolbox::new(config.notifications);
         let (finished, mut done) = mpsc::channel(1);
         let foreground = async {
             while let Some(message) = prompts.recv().await {
-                if let Foreground::ConnectGoogle = message {
+                if matches!(message, Foreground::ClearReview) {
+                    catalogue.clear();
+                    continue;
+                }
+                if let Foreground::Timetable(request) = message {
+                    let data =
+                        timetable::run(request, &mut session, &config, &actions, &mut signal).await;
+                    view(Event::Timetable { data });
+                } else if let Foreground::CalendarReads(session) = message {
+                    let input = if session {
+                        "calendar session"
+                    } else {
+                        "calendar ask"
+                    };
+                    match crate::google::local_policy(broker, input, false).await {
+                        Ok(_) => view(Event::CalendarReads { session }),
+                        Err(_) => view(Event::Error {
+                            message: "Calendar read policy was not changed. Check the account and permissions.",
+                        }),
+                    }
+                } else if let Foreground::Skills(command) = message {
+                    if let Some(event) =
+                        controls::skills(&mut catalogue, &config.skills, command, &mut signal).await
+                    {
+                        view(event);
+                    }
+                } else if let Foreground::SelectProfile(number) = message {
+                    if crate::chatgpt::Client::new(&config)
+                        .and_then(|client| client.select_profile(number))
+                        .is_ok()
+                    {
+                        session = conversation::Session::new(&config);
+                        view(Event::ProfileChanged);
+                    } else {
+                        view(Event::Error {
+                            message: "Could not change profiles.",
+                        });
+                    }
+                    view(controls::profiles(&config));
+                } else if let Foreground::ChatGptLogin { new } = message {
+                    let result = match crate::chatgpt::Client::new(&config) {
+                        Ok(client) => tokio::select! {
+                            _ = signal.changed() => Err(crate::error::Error::Cancelled),
+                            result = client.login(None, new, true) => result,
+                        },
+                        Err(error) => Err(error),
+                    };
+                    if result.is_ok() {
+                        session = conversation::Session::new(&config);
+                        view(Event::ProfileChanged);
+                    } else {
+                        view(Event::Error {
+                            message: "ChatGPT sign-in cancelled or unsuccessful. Check your connection and try again.",
+                        });
+                    }
+                    view(controls::profiles(&config));
+                } else if let Foreground::ConnectGoogle = message {
                     let result =
                         crate::google::connect_desktop(google.google_writes, &mut signal).await;
                     let error = result.err().map(|error| match error {
@@ -456,12 +547,18 @@ async fn serve(
                     Ok(())=notices.changed()=>{
                         let notice=notices.borrow_and_update().clone();
                         dialog.present(&manager,&view,notice,folders);
+                        if let Some((_, code)) = dialog.0.as_ref() {
+                            toolbox.notify(crate::notifications::Attention::Approval(*code));
+                        }
                     }
                     event=events.recv()=>match event {
                         Ok(event)=>{
                             let id=event.id.as_str();
                             match event.kind {
                                 TaskEventKind::State(state)=>{
+                                    if state == TaskState::Failed {
+                                        toolbox.notify(crate::notifications::Attention::Failure);
+                                    }
                                     if let Some(task)=snapshot(&manager,id){
                                         if matches!(state,TaskState::Completed|TaskState::Failed|TaskState::Cancelled)
                                             && let Event::Task{steps,..}=&task {
@@ -506,8 +603,11 @@ async fn serve(
                         }
                         Some(Input::CancelGoogle {}) if connecting=>{stop.send_modify(|v|*v+=1);}
                         Some(Input::Cancel|Input::Revoke)=>{
+                            if let Some((_,code))=dialog.0.take(){broker.decide(code,false);}
+                            if !busy {let _=messages.try_send(Foreground::ClearReview);}
                             if matches!(command,Some(Input::Revoke)){
                                 broker.revoke(None);activity(&view,"permission","Runtime access revoked");
+                                view(Event::CalendarReads{session:false});
                             }
                             manager.cancel_all();
                             if busy && !speaking {stop.send_modify(|v|*v+=1);}
@@ -525,6 +625,29 @@ async fn serve(
                             activity(&view,"checkpoint",status);
                         }
                         Some(_) if busy=>view(Event::Error{message:"Finish or cancel the current turn first."}),
+                        Some(Input::CalendarReads{session}) if google.google_writes && !manager.has_active()=>{
+                            busy=messages.try_send(Foreground::CalendarReads(session)).is_ok();
+                            view(Event::Busy{active:busy});
+                        }
+                        Some(Input::Timetable{request}) if !manager.has_active()=>{
+                            busy=messages.try_send(Foreground::Timetable(request)).is_ok();
+                            view(Event::Busy{active:busy});
+                        }
+                        Some(Input::Skills{request}) if !manager.has_active()=>{
+                            busy=messages.try_send(Foreground::Skills(request)).is_ok();
+                            view(Event::Busy{active:busy});
+                        }
+                        Some(Input::Toolbox{request}) if !manager.has_active() || request.read_only()=>{
+                            if let controls::Command::Select{number}=request {
+                                busy=messages.try_send(Foreground::SelectProfile(number)).is_ok();
+                                view(Event::Busy{active:busy});
+                            } else if let controls::Command::Login{new}=request {
+                                busy=messages.try_send(Foreground::ChatGptLogin{new}).is_ok();
+                                view(Event::Busy{active:busy});
+                            } else {
+                                view(toolbox.handle(&config,&actions,request));
+                            }
+                        }
                         Some(Input::SetGeminiKey{key,remember})=>{
                             if !key.valid(){
                                 view(Event::Error{message:"Enter only the Gemini API key from Google AI Studio, without internal spaces."});

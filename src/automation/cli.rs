@@ -238,15 +238,7 @@ pub(crate) async fn run(command: Command, config: &Config) -> Result<()> {
         }
         Command::Ack { id } => {
             local()?;
-            store.edit(|state| {
-                state
-                    .inbox
-                    .iter_mut()
-                    .find(|notice| notice.id == id)
-                    .ok_or_else(|| fail("Unknown notification."))?
-                    .acknowledged = true;
-                Ok(())
-            })
+            acknowledge(&store, id)
         }
         Command::Inbox { all } => inbox(config, all),
         Command::Status => {
@@ -276,6 +268,23 @@ pub(crate) async fn run(command: Command, config: &Config) -> Result<()> {
             Ok(())
         }
     }
+}
+
+fn acknowledge(store: &Store, id: u64) -> Result<()> {
+    store.edit(|state| {
+        state
+            .inbox
+            .iter_mut()
+            .find(|notice| notice.id == id)
+            .ok_or_else(|| fail("Unknown notification."))?
+            .acknowledged = true;
+        Ok(())
+    })
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn desktop_ack(config: &Config, id: u64) -> Result<()> {
+    acknowledge(&Store::new(config)?, id)
 }
 
 pub(crate) fn stop(config: &Config) -> Result<()> {

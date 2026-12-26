@@ -842,6 +842,41 @@ dialog code {
 .approval small {
   font-variant-numeric: tabular-nums;
 }
+.skill-page, .tool-page {
+  overflow-wrap: anywhere;
+}
+.skill-page h2, .tool-page h2 {
+  margin-bottom: 0;
+}
+.skill-row {
+  border-top: 1px solid var(--line);
+  padding: 16px 0;
+}
+.skill-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.skill-review {
+  width: min(680px, 88vw);
+  max-height: 82vh;
+  overflow: auto;
+}
+.skill-review footer {
+  position: sticky;
+  bottom: -28px;
+  padding: 12px 0;
+  background: var(--panel);
+}
+.skill-review code {
+  max-height: none;
+  overflow-wrap: anywhere;
+  font-size: 14px;
+}
+.skill-review h3 {
+  font-size: 14px;
+  color: var(--muted);
+}
 .gemini-access,
 .calendar-access {
   border-block-start: 1px solid var(--line);

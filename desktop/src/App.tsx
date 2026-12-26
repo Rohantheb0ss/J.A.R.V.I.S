@@ -23,9 +23,14 @@ import {
   GripHorizontal,
   Minus,
   Paperclip,
+  BookOpen,
+  Wrench,
 } from "lucide-react";
 import { Orb } from "./Orb";
 import { GlassOrb } from "./GlassOrb";
+import { Skills, type SkillData } from "./Skills";
+import { Timetable, TimetableTarget, type TimetableData } from "./Timetable";
+import { Toolbox, type ToolData } from "./Toolbox";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
 import { ResponseMarkdown } from "./Markdown";
 import {
@@ -39,8 +44,8 @@ import {
   type Attachment,
 } from "./attachments";
 
-type Page = "Home" | "Tasks" | "Files" | "Settings" | "Effects";
-type CalendarStatus = { message: string; action: string | null };
+type Page = "Home" | "Tasks" | "Files" | "Skills" | "Tools" | "Settings" | "Effects" | "Timetable";
+type CalendarStatus = { message: string; action: string | null; reads?: boolean; writes?: boolean };
 type Setup = {
   kind: "ready";
   model: string;
@@ -82,11 +87,18 @@ export type Update =
   | { kind: "delta"; text: string }
   | { kind: "answer"; text: string; usage: string }
   | { kind: "error"; message: string }
+  | { kind: "skills"; data: SkillData }
+  | { kind: "timetable"; data: TimetableData }
+  | { kind: "calendar_reads"; session: boolean }
+  | { kind: "profile_changed" }
+  | { kind: "toolbox"; data: Partial<ToolData> }
   | { kind: "dismiss" };
 const pages = [
   ["Home", Home],
   ["Tasks", Layers],
   ["Files", Folder],
+  ["Skills", BookOpen],
+  ["Tools", Wrench],
   ["Settings", Settings],
 ] as const;
 const themes = ["Violet / Lime", "Blue / Tangerine", "Purple / Solar"];
@@ -158,7 +170,7 @@ function Confirm({
   const google = request.kind === "google_approval";
   const title = google
     ? request.write
-      ? "Confirm exact Google Workspace change"
+      ? request.preview.startsWith("Timetable · ") ? "Approve this timetable batch?" : "Confirm exact Google Workspace change"
       : "Allow Google Workspace access?"
     : "Allow folder inspection?";
   function act(allow: boolean) {
@@ -224,6 +236,8 @@ function Confirm({
 export function App() {
   const [prefs, setPrefs] = useState(preferences);
   const [page, setPage] = useState<Page>("Home");
+  const [skills, setSkills] = useState<SkillData>();
+  const [toolbox, setToolbox] = useState<ToolData>();
   const [setup, setSetup] = useState<Setup>();
   const focusGemini = useRef(false);
   const geminiField = useRef<HTMLInputElement>(null);
@@ -237,6 +251,9 @@ export function App() {
   const [tasks, setTasks] = useState<Task[]>([]);
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
+  const [timetable, setTimetable] = useState<Attachment>();
+  const [sessionReads,setSessionReads] = useState(false);
+  const [timetableData, setTimetableData] = useState<TimetableData>();
   const [loadingImages, setLoadingImages] = useState(false);
   const readingImages = useRef(false);
   const picker = useRef<HTMLInputElement>(null);
@@ -326,6 +343,29 @@ export function App() {
       listen<Update>("assistant", ({ payload: e }) => {
         if (!live) return;
         switch (e.kind) {
+          case "calendar_reads":
+            setSessionReads(e.session);
+            break;
+          case "timetable":
+            setTimetableData(e.data);
+            if (e.data.stage === "report" && e.data.save) setTimetable(undefined);
+            break;
+          case "profile_changed":
+            setTimetable(undefined);
+            setTimetableData(undefined);
+            setPage(current => current === "Timetable" ? "Home" : current);
+            setMessages([]);
+            setStream("");
+            setDraft("");
+            setAttachments([]);
+            setProblem("");
+            break;
+          case "skills":
+            setSkills(e.data);
+            break;
+          case "toolbox":
+            setToolbox(previous => previous || e.data.grants ? ({ ...previous, ...e.data } as ToolData) : undefined);
+            break;
           case "ready":
             setSetup(e);
             break;
@@ -446,6 +486,30 @@ export function App() {
   useEffect(() => {
     bottom.current?.scrollIntoView?.({ block: "nearest" });
   }, [messages, stream]);
+  function requestTimetable(request: Record<string, unknown>) {
+    setBusy(true);
+    void send("timetable", { request });
+  }
+  async function dropTimetable(files: File[]) {
+    if (!setup || busy || running || closing || approval || readingImages.current) return;
+    readingImages.current = true;
+    setLoadingImages(true);
+    try {
+      if (files.length !== 1) throw new Error("Choose one timetable image.");
+      checkAttachmentBatch(files);
+      const [image] = await readAttachments(files);
+      setProblem("");
+      setTimetableData(undefined);
+      setTimetable(image);
+      setPage("Timetable");
+      requestTimetable({action:"analyze", image:image.url.split(",")[1]});
+    } catch (error) {
+      fail(error instanceof Error ? error.message : "Could not read that timetable.");
+    } finally {
+      readingImages.current = false;
+      setLoadingImages(false);
+    }
+  }
   async function addImages(files: File[]) {
     if (!files.length || busy || readingImages.current) return;
     readingImages.current = true;
@@ -525,6 +589,17 @@ export function App() {
     setAttachments([]);
   }
   function go(next: Page) {
+    if (next !== "Settings" && next !== "Timetable") {
+      if (page === "Timetable" && busy) return;
+      setTimetable(undefined);
+      setTimetableData(undefined);
+    }
+    if (next === "Skills") {
+      setSkills(undefined);
+      if (!busy && !running) void send("skills", { request: { action: "list" } });
+    }
+    if (next !== "Tools") setToolbox(undefined);
+    if (next === "Tools" && !busy) void send("toolbox", { request: { action: "status" } });
     setPage(next);
     setConsole(false);
   }
@@ -606,7 +681,7 @@ export function App() {
                   label={name}
                   icon={<Icon />}
                   active={page === name || (page === "Effects" && name === "Settings")}
-                  disabled={name === "Files" && !setup?.folders}
+                  disabled={(name === "Files" && !setup?.folders) || (page === "Timetable" && busy)}
                   onClick={() => go(name)}
                 />
               ))}
@@ -700,15 +775,22 @@ export function App() {
                         Recent tasks
                       </button>
                     </div>
+                    <TimetableTarget model={setup?.model || "ChatGPT"} select={dropTimetable}
+                      disabled={!setup || busy || running || closing || loadingImages || talking}/>
                   </div>
                 </>
               ) : (
                 <>
-                  <aside>
+                  {page !== "Timetable" && <aside>
                     {orb}
                     <small>{status}</small>
-                  </aside>
+                  </aside>}
                   <article>
+                    {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
+                      visible={page === "Timetable"} busy={busy || running || loadingImages}
+                      canRead={!!setup?.calendar?.reads} canWrite={!!setup?.calendar?.writes}
+                      request={requestTimetable} cancel={()=>void send("cancel")}
+                      close={()=>go("Home")} settings={()=>go("Settings")}/>}
                     {page === "Tasks" && (
                       <>
                         <h2>Workspace</h2>
@@ -829,6 +911,14 @@ export function App() {
                         </form>
                       </>
                     )}
+                    {page === "Skills" && (
+                      <Skills data={skills} busy={busy || running}
+                        request={request => void send("skills", { request })} />
+                    )}
+                    {page === "Tools" && (
+                      <Toolbox data={toolbox} busy={busy || running}
+                        request={request => void send("toolbox", { request })} />
+                    )}
                     {page === "Effects" && (
                       <EffectsPage
                         back={() => go("Settings")}
@@ -846,6 +936,7 @@ export function App() {
                     {page === "Settings" && (
                       <>
                         <h2>Settings</h2>
+                        {timetable && <button disabled={busy} onClick={()=>go("Timetable")}>Return to timetable</button>}
                         <h3>Appearance</h3>
                         {themes.map((label, i) => (
                           <button
@@ -916,6 +1007,10 @@ export function App() {
                           Experimental Effects
                         </button>
                         <h3>Access & providers</h3>
+                        <div className="skill-actions">
+                          <button onClick={() => go("Skills")}>Manage skills</button>
+                          <button onClick={() => go("Tools")}>Accounts & tools</button>
+                        </div>
                         <p>{setup?.model} · {setup?.effort}</p>
                         <section className="gemini-access" aria-labelledby="gemini-heading">
                           <h4 id="gemini-heading">Gemini Live</h4>
@@ -994,6 +1089,15 @@ export function App() {
                                 {setup.calendar.action}
                               </button>
                             )}
+                            {setup.calendar.writes && <>
+                              <p>For one-confirmation imports, allow Calendar reads for this session.
+                                This also applies to chat and can share selected entries with ChatGPT.
+                                Writes still need approval.</p>
+                              <button disabled={busy || running}
+                                onClick={()=>void send("calendar_reads",{session:!sessionReads})}>
+                                {sessionReads ? "Ask before Calendar reads" : "Allow Calendar reads this session"}
+                              </button>
+                            </>}
                           </section>
                         )}
                         <button onClick={() => void send("revoke")}>
@@ -1067,7 +1171,7 @@ export function App() {
                 </div>
               </section>
             )}
-            <div className="composer">
+            <div className="composer" hidden={page === "Timetable"}>
               {!!attachments.length && (
                 <div className="attachment-draft">
                   <div className="attachment-strip">

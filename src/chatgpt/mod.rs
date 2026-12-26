@@ -74,6 +74,21 @@ pub(crate) struct Client {
 }
 
 impl Client {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop_profiles(&self) -> Result<serde_json::Value> {
+        let state = self.auth.state()?;
+        let profiles: Vec<_> = state
+            .profiles
+            .iter()
+            .map(|profile| {
+                serde_json::json!({
+                    "number":profile.number,"active":state.active==Some(profile.number),
+                    "label":profile_label(profile)
+                })
+            })
+            .collect();
+        Ok(serde_json::json!(profiles))
+    }
     pub fn new(cfg: &Config) -> Result<Self> {
         let request_timeout = Duration::from_secs(cfg.request_timeout_secs);
         Ok(Self {

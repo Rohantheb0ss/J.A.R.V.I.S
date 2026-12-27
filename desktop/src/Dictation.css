@@ -1,0 +1,25 @@
+.dictation {
+  display:inline-flex;
+  flex:none;
+  gap:2px;
+  align-items:center;
+  color:var(--muted);
+  font-size:12px;
+}
+.quick-ask .command button.dictate, .live-guide form button.dictate {
+  width:auto;
+  gap:4px;
+  font-size:12px;
+  padding:0 6px;
+}
+.quick-ask .dictation button.dictate, .live-guide .dictation button.dictate {
+  color:var(--accent);
+}
+@media(max-width:425px) {
+  button.dictate span {display:none}
+  .quick-ask .command:has(.dictation) input {display:none}
+  .quick-ask .command:has(.dictation) {justify-content:flex-end}
+  .live-guide form:has(.dictation) input {display:none}
+  .quick-ask .command:has(.dictation) {gap:0; padding-inline:4px}
+  .quick-ask .command:has(.dictation) button[aria-label="Open in J.A.R.V.I.S."] {display:none}
+}

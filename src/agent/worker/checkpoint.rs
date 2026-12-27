@@ -1,5 +1,5 @@
 //! One DPAPI-protected checkpoint for an allowlisted read-only plan.
-use super::{Evidence, Plan, StepState, now_ms};
+use super::{Evidence, Plan, StepState, now_ms, proposal::Inspection};
 use crate::chatgpt::vault::protect_local;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -21,6 +21,7 @@ mod folder_tests;
 const VERSION: u32 = 1;
 const FOLDER_VERSION: u32 = 2;
 const PLANNED_VERSION: u32 = 3;
+const MIXED_VERSION: u32 = 4;
 const LIMIT: usize = 64 * 1024;
 const PURPOSE: &[u8] = b"JARVIS worker checkpoint";
 const CORRUPT: &str = "The worker checkpoint is corrupted or unreadable.";
@@ -37,7 +38,8 @@ enum Kind {
     Arithmetic,
     System,
     Folder,
-    PlannedSystem(Vec<super::proposal::Inspection>),
+    PlannedSystem(Vec<Inspection>),
+    PlannedMixed(Vec<Inspection>),
 }
 
 impl Kind {
@@ -46,16 +48,28 @@ impl Kind {
             Self::Arithmetic | Self::System => VERSION,
             Self::Folder => FOLDER_VERSION,
             Self::PlannedSystem(_) => PLANNED_VERSION,
+            Self::PlannedMixed(_) => MIXED_VERSION,
         }
     }
 
+    fn requires_folder(&self) -> bool {
+        matches!(self, Self::Folder | Self::PlannedMixed(_))
+    }
+
     fn plan(&self) -> Option<Plan> {
-        Some(match self {
-            Self::Arithmetic => super::demo(),
-            Self::System => super::system_demo(),
-            Self::Folder => super::folder_template(),
-            Self::PlannedSystem(operations) => return super::proposal::system(operations),
-        })
+        match self {
+            Self::Arithmetic => Some(super::demo()),
+            Self::System => Some(super::system_demo()),
+            Self::Folder => Some(super::folder_template()),
+            Self::PlannedSystem(operations) | Self::PlannedMixed(operations) => {
+                if operations.contains(&Inspection::Folder) != self.requires_folder()
+                    || matches!(operations.as_slice(), [Inspection::Folder])
+                {
+                    return None;
+                }
+                super::proposal::ordered(operations)
+            }
+        }
     }
 }
 
@@ -78,11 +92,19 @@ impl Request {
         matches!(self.entry, Entry::Resume { .. })
     }
 
-    fn plan(self) -> Plan {
-        let mut plan = self.kind.plan().expect("validated checkpoint plan");
+    fn try_plan(self) -> Result<Plan> {
+        let mut plan = self.kind.plan().ok_or(CORRUPT)?;
+        if self.folder_path.is_some() != self.kind.requires_folder() {
+            return Err("The worker checkpoint requires a matching folder scope.");
+        }
         plan.folder_path = self.folder_path.clone();
         plan.checkpoint = Some(self);
-        plan
+        Ok(plan)
+    }
+
+    #[cfg(test)]
+    fn plan(self) -> Plan {
+        self.try_plan().expect("validated test plan")
     }
 }
 
@@ -161,7 +183,7 @@ impl Record {
             Phase::Failed | Phase::Blocked | Phase::Uncertain
         );
         self.version == self.kind.version()
-            && self.folder_scope.is_some() == (self.kind == Kind::Folder)
+            && self.folder_scope.is_some() == self.kind.requires_folder()
             && self.id.len() == 16
             && self.id.bytes().all(|b| b.is_ascii_hexdigit())
             && self.updated_unix_ms != 0
@@ -252,6 +274,7 @@ impl Record {
         let next_step = self.completed.len() + 1;
         json!({
             "id": self.id, "plan": self.kind, "state": state,
+            "requires_folder": self.kind.requires_folder(),
             "resumable": self.can_resume(), "verified_steps": self.completed.len(),
             "total_steps": self.kind.plan().expect("validated checkpoint plan").steps.len(),
             "next_step": (self.phase == Phase::Ready).then_some(next_step),
@@ -346,7 +369,7 @@ impl Store {
             version: u64,
         }
         let header: Header = serde_json::from_slice(&clear).map_err(|_| CORRUPT)?;
-        if ![VERSION, FOLDER_VERSION, PLANNED_VERSION]
+        if ![VERSION, FOLDER_VERSION, PLANNED_VERSION, MIXED_VERSION]
             .iter()
             .any(|version| u64::from(*version) == header.version)
         {
@@ -442,7 +465,7 @@ impl Session {
         request: &Request,
         folder_scope: Option<super::folder::Binding>,
     ) -> Result<Self> {
-        if folder_scope.is_some() != (request.kind == Kind::Folder) {
+        if folder_scope.is_some() != request.kind.requires_folder() {
             return Err("Folder checkpoint access is unavailable.");
         }
         let starting = matches!(request.entry, Entry::Start { .. });
@@ -567,26 +590,26 @@ fn directory() -> Result<PathBuf> {
 }
 
 pub(super) fn start_folder(path: PathBuf, pause_after_first: bool) -> Result<Plan> {
-    Ok(Request {
-        root: directory()?,
-        kind: Kind::Folder,
-        entry: Entry::Start { pause_after_first },
-        folder_path: Some(path),
-    }
-    .plan())
+    start_planned(vec![Inspection::Folder], Some(path), pause_after_first)
 }
 
-pub(super) fn start_system(
-    operations: Vec<super::proposal::Inspection>,
+pub(super) fn start_planned(
+    operations: Vec<Inspection>,
+    folder_path: Option<PathBuf>,
     pause_after_first: bool,
 ) -> Result<Plan> {
-    Ok(Request {
+    let kind = match operations.as_slice() {
+        [Inspection::Folder] => Kind::Folder,
+        ops if ops.contains(&Inspection::Folder) => Kind::PlannedMixed(operations),
+        _ => Kind::PlannedSystem(operations),
+    };
+    Request {
         root: directory()?,
-        kind: Kind::PlannedSystem(operations),
+        kind,
         entry: Entry::Start { pause_after_first },
-        folder_path: None,
+        folder_path,
     }
-    .plan())
+    .try_plan()
 }
 
 fn command_at(root: PathBuf, input: &str) -> Result<Command> {
@@ -623,7 +646,7 @@ fn command_at(root: PathBuf, input: &str) -> Result<Command> {
                 entry: Entry::Resume { id: record.id },
                 folder_path,
             }
-            .plan(),
+            .try_plan()?,
         ));
     }
     let parts: Vec<_> = input.split_ascii_whitespace().take(3).collect();
@@ -675,7 +698,7 @@ fn command_at(root: PathBuf, input: &str) -> Result<Command> {
             entry,
             folder_path: None,
         }
-        .plan(),
+        .try_plan()?,
     ))
 }
 
@@ -728,7 +751,7 @@ mod tests {
 
     #[tokio::test]
     async fn model_system_checkpoint_revalidates_gates_and_never_repeats_committed_steps() {
-        use super::super::proposal::{self, Inspection};
+        use super::super::proposal;
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path().join("worker");
         let model_plan = proposal::validate(
@@ -840,6 +863,68 @@ mod tests {
         let status = manager.get_task_status(Some(id.as_str())).unwrap();
         manager.shutdown();
         (status, starts)
+    }
+
+    #[test]
+    fn mixed_checkpoint_requires_one_bound_folder_and_a_consistent_verified_prefix() {
+        use Inspection::{Cpu, Folder, Memory};
+        let kind = Kind::PlannedMixed(vec![Folder, Memory]);
+        let mut record = Record::new(kind.clone()).unwrap();
+        assert!(!record.valid());
+        record.folder_scope = Some(
+            serde_json::from_value(json!({
+                "path_digest": vec![0;32], "windows_identity":[1,2,3]
+            }))
+            .unwrap(),
+        );
+        let scan = serde_json::from_value::<super::super::folder::Observation>(json!({
+            "logical_bytes": 115, "categories":{"media":115},
+            "coverage": {
+                "entries":2,"files":1,"directories":1,"inaccessible_directories":0,
+                "unreadable_entries":0,"excluded":1,"links_or_placeholders":0,
+                "hardlink_names_skipped":0,"depth_skipped":0,"stop":null
+            }
+        }))
+        .unwrap();
+        let summary = scan.summarize();
+        record.completed = vec![
+            Observation {
+                result: Evidence::Folder { folder_scan: scan },
+                observed_unix_ms: record.updated_unix_ms - 1,
+            },
+            Observation {
+                result: Evidence::FolderSummary {
+                    folder_summary: summary,
+                },
+                observed_unix_ms: record.updated_unix_ms,
+            },
+        ];
+        let temp = tempfile::tempdir().unwrap();
+        let store = Store::open(temp.path(), true).unwrap().unwrap();
+        store.save(&record).unwrap();
+        let saved = store.load().unwrap().unwrap();
+        assert_eq!(saved.status()["next_step"], 3);
+        assert_eq!(saved.status()["requires_folder"], true);
+        for invalid in [
+            Kind::PlannedMixed(vec![Folder]),
+            Kind::PlannedMixed(vec![Cpu, Memory]),
+            Kind::PlannedMixed(vec![Folder, Folder, Cpu]),
+            Kind::PlannedMixed(vec![Folder, Cpu, Cpu]),
+            Kind::PlannedMixed(vec![Memory, Folder]),
+            Kind::PlannedSystem(vec![Folder, Memory]),
+        ] {
+            record.version = invalid.version();
+            record.kind = invalid;
+            assert_eq!(store.save(&record), Err(CORRUPT));
+        }
+        record.kind = kind;
+        assert_eq!(store.save(&record), Err(CORRUPT)); // Wrong version.
+        record.version = MIXED_VERSION;
+        let Evidence::FolderSummary { folder_summary } = &mut record.completed[1].result else {
+            unreachable!()
+        };
+        folder_summary.partial = false;
+        assert_eq!(store.save(&record), Err(CORRUPT));
     }
 
     #[test]

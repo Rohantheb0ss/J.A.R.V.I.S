@@ -1,0 +1,31 @@
+.skill-editor {
+  display: grid;
+  gap: 14px;
+  padding-block: 18px;
+  border-block: 1px solid var(--line);
+}
+.skill-editor :is(h3, p) {
+  margin: 0;
+}
+.skill-editor p, .skill-editor small {
+  color: var(--muted);
+}
+.skill-editor label {
+  display: grid;
+  gap: 5px;
+  min-width: 0;
+}
+.skill-editor :is(input, textarea) {
+  width: 100%;
+  min-width: 0;
+  padding: 10px 12px;
+  font: inherit;
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  resize: vertical;
+}
+.skill-editor input:read-only {
+  color: var(--muted);
+}

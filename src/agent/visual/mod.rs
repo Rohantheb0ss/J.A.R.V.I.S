@@ -197,7 +197,7 @@ struct Read {
     element: String,
 }
 
-#[derive(Clone, Copy, Deserialize)]
+#[derive(Clone, Copy, Deserialize, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub(super) enum Operation {
     Invoke,

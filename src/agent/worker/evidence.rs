@@ -132,7 +132,7 @@ enum CounterScope {
 pub(crate) struct Storage {
     drives: Vec<Volume>,
     requested_drive_mounted: Option<bool>,
-    partial: bool,
+    pub(super) partial: bool,
 }
 
 impl Storage {

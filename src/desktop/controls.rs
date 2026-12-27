@@ -65,17 +65,38 @@ pub(super) async fn skills(
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
     Status {},
-    Login { new: bool },
-    Select { number: u32 },
+    Login {
+        new: bool,
+    },
+    Select {
+        number: u32,
+    },
     TestNotification {},
-    Notify { enabled: bool },
-    Revoke { id: String },
-    Resume { id: String, path: String },
-    Discard { id: String },
+    Notify {
+        enabled: bool,
+    },
+    Revoke {
+        id: String,
+    },
+    Resume {
+        id: String,
+        path: String,
+    },
+    Discard {
+        id: String,
+    },
     Demo {},
+    Schedules {
+        request: crate::automation::desktop::Command,
+    },
     StopAutomation {},
-    Acknowledge { id: u64 },
-    Memory { page: u16, search: String },
+    Acknowledge {
+        id: u64,
+    },
+    Memory {
+        page: u16,
+        search: String,
+    },
 }
 
 impl Command {
@@ -102,6 +123,7 @@ pub(super) fn profiles(config: &Config) -> Event {
 pub(super) struct Toolbox {
     notifications: crate::config::NotificationConfig,
     notifier: Option<Notifier>,
+    pub(super) schedules: crate::automation::desktop::Panel,
 }
 
 impl Toolbox {
@@ -109,6 +131,7 @@ impl Toolbox {
         Self {
             notifications,
             notifier: None,
+            schedules: Default::default(),
         }
     }
 
@@ -118,7 +141,17 @@ impl Toolbox {
         }
     }
 
-    fn snapshot(&self, config: &Config, broker: &crate::permissions::Permissions) -> Value {
+    pub(super) fn schedule_status(&mut self, config: &Config) -> Event {
+        let state = crate::automation::desktop_status(config, &mut self.schedules);
+        if state.is_err() {
+            self.schedules.clear();
+        }
+        Event::Toolbox {
+            data: json!({"automation":state.ok(),"message":null,"error":null}),
+        }
+    }
+
+    fn snapshot(&mut self, config: &Config, broker: &crate::permissions::Permissions) -> Value {
         let checkpoint = match worker::checkpoint::command("status") {
             Ok(worker::checkpoint::Command::Show(text)) => {
                 serde_json::from_str::<Value>(&text).unwrap_or(Value::Null)
@@ -131,7 +164,8 @@ impl Toolbox {
             "checkpoint":checkpoint,
             "notifications":self.notifier.as_ref().and_then(Notifier::settings).is_some_and(|n|n.enabled),
             "memory":config.memory.enabled,
-            "automation":crate::automation::desktop_status(config).ok(),
+            "automation":crate::automation::desktop_status(config,&mut self.schedules).ok(),
+            "error":null,"message":null,
         })
     }
 
@@ -188,9 +222,25 @@ impl Toolbox {
                     Err("Permission expired or unavailable.")
                 }
             }
-            Command::StopAutomation {} => crate::automation::stop(config)
-                .map(|_| "Automation stopped.")
-                .map_err(|_| "Could not stop automation."),
+            Command::Schedules { request } => {
+                // Schedule changes need only local automation state, never profiles or checkpoints.
+                let result = self.schedules.dispatch(config, request);
+                let mut event = self.schedule_status(config);
+                if let Event::Toolbox { data } = &mut event {
+                    match result {
+                        Ok(message) => data["message"] = json!(message),
+                        Err(Error::Setup(message)) => data["error"] = json!(message),
+                        Err(_) => data["error"] = json!("Could not access local schedules."),
+                    }
+                }
+                return event;
+            }
+            Command::StopAutomation {} => {
+                self.schedules.clear();
+                crate::automation::stop(config)
+                    .map(|_| "Automation stopped.")
+                    .map_err(|_| "Could not stop automation.")
+            }
             Command::Demo {} => actions
                 .submit_workflow(&mut actions.begin_turn(), worker::demo())
                 .map(|_| "Demo queued. Open Tasks to see the result.")

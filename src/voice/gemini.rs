@@ -128,24 +128,32 @@ pub(super) async fn worker(
     input: mpsc::Receiver<Input>,
     events: mpsc::Sender<Event>,
 ) {
-    if let Err(error) = exchange(key, model, handle, delegation_options, input, &events).await {
+    let options = setup(model, handle, delegation_options);
+    if let Err(error) = exchange(key, options, input, &events).await {
         let _ = events.send(Event::Failed(error)).await;
     }
 }
 
-async fn exchange(
+#[cfg(feature = "desktop")]
+pub(super) fn dictation_setup(model: &str) -> Value {
+    let mut packet = setup(model, None, None);
+    let options = packet["setup"].as_object_mut().unwrap();
+    options.remove("sessionResumption");
+    options.remove("contextWindowCompression");
+    options.remove("outputAudioTranscription");
+    options.insert("systemInstruction".into(),json!({"parts":[{"text":"This is dictation. Acknowledge only with OK. Do not answer the request."}]}));
+    packet
+}
+
+pub(super) async fn exchange(
     key: &str,
-    model: &str,
-    handle: Option<&str>,
-    delegation_options: Option<delegate::DelegationOptions>,
+    options: Value,
     input: mpsc::Receiver<Input>,
     events: &mpsc::Sender<Event>,
 ) -> LiveResult<()> {
     let socket = timeout(Duration::from_secs(35), async {
         let socket = Socket::connect(key).await?;
-        socket
-            .send(setup(model, handle, delegation_options).to_string())
-            .await?;
+        socket.send(options.to_string()).await?;
         let ready = message(&socket.receive().await?)?;
         if !ready["setupComplete"].is_object() {
             return Err(Failure::retry("Gemini did not acknowledge session setup."));

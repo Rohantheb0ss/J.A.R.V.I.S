@@ -29,7 +29,22 @@ pub(super) struct Auth {
     network_timeout: Duration,
 }
 
+#[cfg(feature = "desktop")]
+pub(super) fn profile_key(profile: &Profile) -> Result<[u8; 32]> {
+    crypto::sha256(
+        &serde_json::to_vec(&(
+            profile.number,
+            &profile.identity.issuer,
+            &profile.identity.subject,
+            &profile.client_id,
+        ))
+        .map_err(|_| fail("Profile identity unavailable."))?,
+    )
+}
+
 pub(super) struct Authorization {
+    #[cfg(feature = "desktop")]
+    pub profile_key: Option<[u8; 32]>,
     pub profile: u32,
     pub token: String,
 }
@@ -178,6 +193,8 @@ impl Auth {
         match expiry(tokens, now())? {
             Expiry::Usable => {
                 return Ok(Authorization {
+                    #[cfg(feature = "desktop")]
+                    profile_key: profile_key(profile).ok(),
                     profile: number,
                     token: tokens.access.clone(),
                 });
@@ -194,8 +211,11 @@ impl Auth {
         if matches!(expiry(tokens, now())?, Expiry::Refresh) {
             self.refresh(&locked, &mut state, number).await?;
         }
-        let tokens = permitted(find_profile(&state, number)?)?;
+        let profile = find_profile(&state, number)?;
+        let tokens = permitted(profile)?;
         Ok(Authorization {
+            #[cfg(feature = "desktop")]
+            profile_key: profile_key(profile).ok(),
             profile: number,
             token: tokens.access.clone(),
         })

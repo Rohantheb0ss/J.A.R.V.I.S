@@ -239,6 +239,56 @@ fn partial_survey_reports_budget_denial_and_hardlinks() {
 }
 
 #[test]
+fn native_filter_skips_unrelated_files_but_walks_nested_directories() {
+    let dir = fixture();
+    let root = dir.path();
+    let nested = root.join("nested.data");
+    fs::create_dir(&nested).unwrap();
+    let count = if crate::agent::benchmark_enabled() {
+        1024
+    } else {
+        16
+    };
+    for i in 0..count {
+        fs::write(root.join(format!("unrelated-{i}.bin")), b"fixture").unwrap();
+    }
+    let hit = nested.join("Exam.PDF");
+    fs::write(&hit, b"match").unwrap();
+    fs::write(root.join("second.pdf"), b"unrelated").unwrap();
+    let mut filter: Filter = serde_json::from_value(json!({
+        "kind":"file", "sort":"largest", "extension":"pdf", "name":"EXAM", "path_contains":"nested"
+    }))
+    .unwrap();
+    filter.validate().unwrap();
+    let run = |paths| {
+        let start = Instant::now();
+        let result = survey(
+            root,
+            Some(&filter),
+            &ToolCancellation::default(),
+            None,
+            TIME,
+            &Mock(paths),
+        )
+        .unwrap();
+        eprintln!(
+            "filtered {} {} us",
+            result["source"],
+            start.elapsed().as_micros()
+        );
+        assert_eq!(result["matches"].as_array().unwrap().len(), 1);
+        assert_eq!(result["matches"][0]["logical"], 5);
+        result
+    };
+    run(Some(vec![hit]));
+    let result = run(None);
+    assert_eq!(result["partial"], false);
+    assert_eq!(result["coverage"]["entries"], count + 3);
+    assert_eq!(result["coverage"]["filtered_files"], count + 1);
+    assert_eq!(result["coverage"]["files"], 1);
+}
+
+#[test]
 fn search_verifies_mock_index_and_native_fallback() {
     let dir = fixture();
     let root = dir.path().join("approved");

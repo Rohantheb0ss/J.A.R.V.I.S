@@ -65,10 +65,19 @@ enum Action {
         allow_ui_inspection: bool,
         #[arg(long, requires = "allow_ui_inspection")]
         allow_window_vision: bool,
+        /// Allow exact, locally confirmed native actions in the desktop overlay
+        #[arg(long, requires = "allow_ui_inspection")]
+        allow_ui_control: bool,
         #[arg(long)]
         allow_google: bool,
         #[arg(long, requires = "allow_google")]
         allow_google_writes: bool,
+        /// Offer separately approved public research from Tools
+        #[arg(long)]
+        allow_web: bool,
+        /// Allow approved goal reads and disabled reminder drafts
+        #[arg(long, requires = "allow_google")]
+        allow_productivity: bool,
     },
     /// Check each provider independently without sending prompts
     Doctor,
@@ -134,6 +143,10 @@ enum Action {
 
 fn main() -> ExitCode {
     #[cfg(windows)]
+    if let Some(exit) = agent::application_ui::inspection_helper() {
+        return exit;
+    }
+    #[cfg(windows)]
     if let Some(exit) = agent::browser::live::native_host() {
         return exit;
     }
@@ -144,8 +157,11 @@ fn main() -> ExitCode {
         allow_folder_metadata,
         allow_ui_inspection,
         allow_window_vision,
+        allow_ui_control,
         allow_google,
         allow_google_writes,
+        allow_web,
+        allow_productivity,
     }) = &args.action
     {
         return desktop::launch(
@@ -154,9 +170,12 @@ fn main() -> ExitCode {
                 details: *allow_system_details,
                 inspection: *allow_ui_inspection,
                 vision: *allow_window_vision,
+                control: *allow_ui_control,
                 folders: *allow_system_details && *allow_folder_metadata,
                 google: *allow_google,
                 google_writes: *allow_google_writes,
+                web: *allow_web,
+                productivity: *allow_productivity,
             },
         );
     }

@@ -27,6 +27,9 @@ pub(crate) async fn local_policy(
         return Err(Error::Setup(USAGE.into()));
     };
     let scope = WorkspaceScope::parse(category).ok_or_else(|| Error::Setup(USAGE.into()))?;
+    if permissions.paired_workspace() && scope != WorkspaceScope::Calendar {
+        return Err(crate::google::setup(DENIED));
+    }
     let access = match mode {
         "ask" => WorkspaceAccess::Ask,
         "session" => WorkspaceAccess::Session,

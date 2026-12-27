@@ -24,20 +24,59 @@ struct Binding {
     ink: usize,
     external: bool,
     anchor: Option<Anchor>,
+    intro: Option<screen::Intro>,
     marks: Vec<diagram::Mark>,
     selection: Option<[i32; 4]>,
     cursor: Option<[i32; 2]>,
 }
 
 pub(super) async fn toggle(main: WebviewWindow, external: bool) -> Result<(), &'static str> {
+    open(main, external, None).await
+}
+
+#[tauri::command]
+pub(super) fn guide_intro(window: WebviewWindow) -> Option<screen::Intro> {
+    if window.label() != "ink" {
+        return None;
+    }
+    let hwnd = window.hwnd().ok()?.0 as usize;
+    window
+        .state::<Board>()
+        .0
+        .lock()
+        .ok()?
+        .as_mut()
+        .filter(|binding| binding.ink == hwnd)?
+        .intro
+        .take()
+}
+
+pub(super) async fn open(
+    main: WebviewWindow,
+    external: bool,
+    request: Option<screen::Launch>,
+) -> Result<(), &'static str> {
     if main.label() != "main" {
         return Err(ERR);
     }
     if let Some(ink) = main.get_webview_window("ink") {
+        if request.is_some() {
+            return Err("Close the existing drawing or guide before opening another one.");
+        }
         return ink.close().map_err(|_| ERR);
     }
     let foreground = unsafe { GetForegroundWindow() } as usize;
-    let cursor = if external {
+    let cursor = if let Some(launch) = &request {
+        let hwnd = launch.anchor.current().ok_or(STALE)?;
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(hwnd as HWND, &mut r) } == 0 {
+            return Err(STALE);
+        }
+        Some(PhysicalPosition::new(
+            f64::from(r.left.midpoint(r.right)),
+            f64::from(r.top.midpoint(r.bottom)),
+        ))
+    } else if external {
         Some(main.cursor_position().map_err(|_| ERR)?)
     } else {
         None
@@ -51,7 +90,9 @@ pub(super) async fn toggle(main: WebviewWindow, external: bool) -> Result<(), &'
     .flatten()
     .ok_or(ERR)?;
     let area = monitor.work_area();
-    let anchor = if external {
+    let anchor = if let Some(launch) = &request {
+        Some(launch.anchor.clone())
+    } else if external {
         Anchor::pin(foreground)
     } else {
         None
@@ -78,6 +119,7 @@ pub(super) async fn toggle(main: WebviewWindow, external: bool) -> Result<(), &'
             ink: handle,
             external,
             anchor,
+            intro: request.map(|r| r.intro),
             marks: vec![],
             selection: None,
             cursor: cursor.map(|p| {
@@ -102,6 +144,10 @@ pub(super) async fn toggle(main: WebviewWindow, external: bool) -> Result<(), &'
 }
 
 pub(super) fn target(window: &WebviewWindow) -> Result<usize, String> {
+    anchor(window)?.current().ok_or_else(|| STALE.into())
+}
+
+pub(super) fn anchor(window: &WebviewWindow) -> Result<Anchor, String> {
     if !matches!(window.label(), "ink" | "main") {
         return Err(STALE.into());
     }
@@ -116,7 +162,7 @@ pub(super) fn target(window: &WebviewWindow) -> Result<usize, String> {
         .filter(|b| b.ink == handle)
         .and_then(|b| b.anchor.clone())
         .ok_or(STALE)?;
-    anchor.current().ok_or_else(|| STALE.into())
+    Ok(anchor)
 }
 
 fn dock_bounds([x, y, w, h]: [i32; 4], scale: f64, right: bool) -> [i32; 4] {

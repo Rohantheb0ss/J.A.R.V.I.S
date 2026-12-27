@@ -1,5 +1,7 @@
 //! Session-owned capabilities and local approval receipts.
 mod daily;
+#[cfg(feature = "desktop")]
+pub(crate) use daily::timestamp;
 mod workspace;
 pub(crate) use daily::{calendar, local, ticks, wall_candidates, wall_instant};
 pub(crate) use workspace::{WorkspaceAccess, WorkspaceScope};
@@ -540,8 +542,23 @@ struct State {
 pub(crate) struct Permissions {
     state: Arc<Mutex<State>>,
     approvals: Arc<ApprovalGate>,
+    // The isolated Workspace view is valid only for this Chrome pairing.
+    workspace_peer: Option<std::sync::Weak<crate::agent::browser::live::Connection>>,
     browser: Arc<Mutex<crate::agent::browser::Session>>,
     visual: Arc<Mutex<crate::agent::visual::Session>>,
+}
+
+// The read-only guide must explicitly yield to a single local action review.
+// Dropping the review invalidates its ticket even on cancellation.
+#[cfg(feature = "desktop")]
+pub(crate) struct ControlReview<'a>(&'a Permissions);
+
+#[cfg(feature = "desktop")]
+impl Drop for ControlReview<'_> {
+    fn drop(&mut self) {
+        self.0.cancel_ui_turn();
+        self.0.state.lock().unwrap().ui_control = false;
+    }
 }
 
 pub(crate) struct Request {
@@ -564,7 +581,6 @@ impl State {
             return self.enabled
                 && !self.closed
                 && self.application_ui
-                && !self.ui_control
                 && capability == Capability::ApplicationUi
                 && (!self.browser || self.chrome.as_ref().is_some_and(|c| c.active()));
         }
@@ -702,15 +718,44 @@ impl Permissions {
         let state = self.state.lock().unwrap();
         state.google && state.google_writes && !state.closed
     }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn for_workspace(&self) -> Self {
+        Self {
+            workspace_peer: self.chrome().as_ref().map(Arc::downgrade),
+            ..self.clone()
+        }
+    }
+
+    pub(crate) fn paired_workspace(&self) -> bool {
+        self.workspace_peer.is_some()
+    }
+
+    fn google_available(&self, state: &State) -> bool {
+        if !state.google || state.closed {
+            return false;
+        }
+        match &self.workspace_peer {
+            None => !state.browser,
+            Some(peer) => {
+                state.browser
+                    && !state.guiding
+                    && state.active.is_none()
+                    && state
+                        .chrome
+                        .as_ref()
+                        .is_some_and(|pipe| peer.ptr_eq(&Arc::downgrade(pipe)) && pipe.active())
+            }
+        }
+    }
+
     pub(crate) fn google_epoch(&self) -> Option<u64> {
         let state = self.state.lock().unwrap();
-        (state.google && !state.browser && !state.closed).then_some(state.google_epoch)
+        self.google_available(&state).then_some(state.google_epoch)
     }
 
     pub(crate) fn owns_google_turn(&self, epoch: u64) -> bool {
         let state = self.state.lock().unwrap();
-        state.google
-            && !state.browser
+        self.google_available(&state)
             && state.google_epoch == epoch
             && state.owns(&TaskId::local_access())
     }
@@ -722,7 +767,30 @@ impl Permissions {
         })
     }
 
-    #[cfg(test)]
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop_web(&self, enabled: bool, keep_enabled: bool) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if enabled
+            && (state.closed
+                || state.active.is_some()
+                || state.pending.is_some()
+                || state.browser
+                || state.application_ui
+                || state.visual
+                || state.mutations
+                || state.guiding)
+        {
+            return false;
+        }
+        if state.web != enabled {
+            state.web_epoch = state.web_epoch.wrapping_add(1);
+            state.web = enabled;
+            state.enabled = (enabled || keep_enabled) && !state.closed;
+        }
+        true
+    }
+
+    #[cfg(any(test, feature = "desktop"))]
     pub(crate) fn web_pending(&self, code: u64) -> bool {
         self.state
             .lock()
@@ -793,7 +861,7 @@ impl Permissions {
         let state = self.state.lock().unwrap();
         !state.closed
             && state.application_ui
-            && !state.ui_control
+            && state.guiding
             && state
                 .pending
                 .as_ref()
@@ -828,6 +896,7 @@ impl Permissions {
         self.cancel_ui_turn();
         let mut state = self.state.lock().unwrap();
         state.guiding = false;
+        state.ui_control = false;
         state.enabled = (state.browser || enabled) && !state.closed;
         state.application_ui = false;
         state.window_vision = false;
@@ -839,6 +908,28 @@ impl Permissions {
                 true
             }
         });
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn review_control(&self, window: &str, grant: &str) -> Option<ControlReview<'_>> {
+        let mut state = self.state.lock().unwrap();
+        if !state.guiding
+            || state.window_vision
+            || state.ui_control
+            || state.pending.is_some()
+            || !state.available(Capability::ApplicationUi)
+            || !state.owns(&TaskId::local_access())
+            || !state.grants.iter().any(|g| {
+                g.id == grant
+                    && g.proposal.label == window
+                    && g.proposal.capability == Capability::ApplicationUi
+                    && g.access.lease.loss().is_none()
+            })
+        {
+            return None;
+        }
+        state.ui_control = true;
+        Some(ControlReview(self))
     }
 
     pub(crate) fn enable_ui_control(&self) {
@@ -950,7 +1041,7 @@ impl Permissions {
             let mut dependencies = Vec::new();
             let enabled = match scope {
                 Foreground::Web => state.web,
-                Foreground::Google => state.google && !state.browser,
+                Foreground::Google => self.google_available(&state),
                 Foreground::Ui {
                     window,
                     grant,

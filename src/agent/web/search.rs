@@ -11,6 +11,10 @@ use std::{
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
+pub(super) fn valid_key(key: &str) -> bool {
+    (12..=256).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic())
+}
+
 impl SearchProvider {
     pub(super) fn label(self) -> &'static str {
         match self {
@@ -28,7 +32,7 @@ impl SearchProvider {
 
     pub(super) fn credential(self) -> ToolResult<String> {
         std::env::var(self.env_key()).ok()
-            .filter(|key| (12..=256).contains(&key.len()) && key.bytes().all(|byte| byte.is_ascii_graphic()))
+            .filter(|key| valid_key(key))
             .ok_or(ToolError::WebProvider(match self {
                 Self::Exa => "Exa credentials are unavailable. Set EXA_API_KEY in the local environment.",
                 Self::Brave => "Brave Search credentials are unavailable. Set BRAVE_SEARCH_API_KEY in the local environment.",
@@ -40,9 +44,9 @@ impl SearchProvider {
         use ToolError::{BrowserStatus, WebProvider};
         match (self, error) {
             (Exa, BrowserStatus(400)) => WebProvider("Exa rejected the search options."),
-            (Exa, BrowserStatus(401)) => {
-                WebProvider("Exa rejected the API key. Check EXA_API_KEY.")
-            }
+            (Exa, BrowserStatus(401)) => WebProvider(
+                "Exa rejected the API key. Check desktop Settings → Web search or EXA_API_KEY.",
+            ),
             (Exa, BrowserStatus(402)) => {
                 WebProvider("Exa reports insufficient credits. Check the Exa account balance.")
             }
@@ -63,13 +67,6 @@ impl SearchProvider {
             (_, other) => other,
         }
     }
-}
-
-pub(super) fn contains_configured_credential(text: &str) -> bool {
-    [SearchProvider::Exa, SearchProvider::Brave]
-        .into_iter()
-        .filter_map(|provider| provider.credential().ok())
-        .any(|key| text.contains(&key))
 }
 
 impl ExaMode {
@@ -272,7 +269,7 @@ fn publication_cutoff(now: SystemTime, days: u64) -> ToolResult<String> {
 pub(super) fn results(
     provider: SearchProvider,
     body: &[u8],
-    secret: &str,
+    sensitive: impl Fn(&str) -> bool,
     args: &Search,
 ) -> ToolResult<Results> {
     let invalid = ToolError::WebProvider(match provider {
@@ -322,7 +319,6 @@ pub(super) fn results(
             .first()
             .cloned()
             .unwrap_or_else(|| html::snippet(field("description"), 480));
-        let sensitive = |text: &str| text.contains(secret) || contains_configured_credential(text);
         if !args.matches(&url)
             || sensitive(field("url"))
             || sensitive(field("title"))
@@ -336,7 +332,7 @@ pub(super) fn results(
                 .into_iter()
                 .flatten()
                 .filter_map(Value::as_str)
-                .any(sensitive)
+                .any(&sensitive)
             || !seen.insert(url.text())
         {
             continue;

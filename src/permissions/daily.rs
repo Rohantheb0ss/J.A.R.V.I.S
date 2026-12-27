@@ -311,7 +311,7 @@ pub(super) fn id() -> Option<String> {
     ))
 }
 
-pub(super) fn timestamp(seconds: u64) -> String {
+pub(crate) fn timestamp(seconds: u64) -> String {
     calendar(seconds.saturating_add(EPOCH).saturating_mul(TICKS)).map_or_else(
         || "unknown UTC".into(),
         |t| {

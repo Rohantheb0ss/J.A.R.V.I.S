@@ -1,5 +1,180 @@
 # Verification status
 
+## Isolated optimization experiment · 27 December 2026
+
+### Scope and review
+
+The reference is the desktop work in `codex/screen-control` at `eafca10c3bc0b713bc0792b68793bf481b8e454d`, including its 72 edited tracked files (5,848 insertions and 727 deletions), 21 eligible untracked files and local progress record. Main at that commit alone lacks the recent Quick Ask routing, Chrome coexistence, Windows guidance and control, procedures, schedules and protected Exa setup. The source and disposable validation copy matched all 273 selected inputs, including documentation and templates. The SHA-256 of the local manifest of names, hashes and local-change markers was `D53481310987299F5BB00DD4D324744D9ACFC51E1947EE35D13EDDF9C27A675A`. No credentials, provider profiles, live WebView data or user captures entered the snapshot.
+
+The benchmark used a local snapshot on `experiment/optimization`. The publication candidate includes the reviewed desktop source from that snapshot and the optimization changes. The local progress journal, generated assets, Cargo cache and preview executables stay outside Git. The implementation delta from the snapshot spans the following files.
+
+| Priority | Evidence, decision and boundary | Files |
+|---|---|---|
+| 1 | Reproduced late attachment and automatic timetable dispatch after a profile switch. A generation check now drops stale reads and errors. A long UTF-8 draft that passed the character limit could clear the composer and leave Cancel stuck. Check the 16 KiB bound before changing state. Stable per-message keys keep surviving Markdown nodes through rollover, including identical answers. | `desktop/src/App.tsx`, `App.test.tsx` |
+| 1 | The main WebView reported visible and continued eight CSS animations while Windows reported a zero-sized surface. The scoped native resize event now temporarily applies reduced motion. Positive dimensions restore the selected preference. | Same two files |
+| 1 | Delayed and replayed task snapshots could join a Quick Ask or repeat its completion. Capture the previous task before enqueue, qualify new task IDs locally and close delivery after the first terminal event. Continue sending known in-flight updates after foreground completion. The native-only marker stays out of JSON. Existing per-window subscriptions preserve legitimate repeated replies. Profile changes reset the feed. Approvals stay in the workspace. | `src/desktop.rs`, `src/desktop/shell.rs` |
+| 1 | A verified forget operation cleared the history store but sent its old copy in the next model request. Discard the prior history and recalled packet on forget or correction, retaining required current-turn messages. Snapshot whole-turn sizes so later receipts cannot invalidate trim accounting. Skip cloning older turns that cannot fit a plain request. Keep packet removal order and the final serialized size check. Omit callable schemas after round or tool budget exhaustion. | `src/conversation.rs` |
+| 2 | One writer call per SSE delta could multiply GUI events. Process frames from a single received chunk in order and flush their valid text together, even if a later frame fails. Single frames go directly to the writer. No additional wait, new model call or cross-request cache. | `src/chatgpt/stream.rs` |
+| 2 | Native search opened files with incompatible names and extensions. Reject path-only file nonmatches after existing exclusions, still traverse eligible folders and fully revalidate candidates. Native search coverage now reports `filtered_files` separately from verified files, skipped records and stop reasons. Full inventory, pinned handles, hard links and index verification retain their checks. | `src/agent/storage.rs`, `src/agent/storage/tests.rs` |
+| 2 | The hidden shortcut loaded the full workspace and teaching tools. Split entry points by window. A failed import now has a local Retry screen and an explicit Quit action for main. Finished strokes reuse immutable geometry. For animated models, fit the existing motion envelope without calculating a vertex fit that would be overwritten. The heavy 3D scene was already lazy. | `desktop/src/main.tsx`, `main.test.tsx`, `Ink.tsx`, `ModelScene.tsx` |
+| 3 | The bounded UI Automation helper slept for up to another 12 ms after process exit. Wait on the owned child handle, checking the same cancellation and deadline at most 12 ms apart while waiting. The kill-on-close job and pipe checks remain in place. | `src/agent/application_ui/helper.rs` |
+
+Three read-only audits covered the runtime, frontend and integrations. Independent review found no blocking regression and flagged the failed-import path. A synthetic module failure reproduced the blank screen before the fallback was added.
+
+### Method and results
+
+Windows build 26300, Core i5-13420H, Intel UHD, 15.67 GiB visible RAM, x64 MSVC, stable Rust 1.100.1, Node 24.14.1, npm 11.11.0. Both builds use the same locked dependencies, offline Cargo dev profile with debug symbols and incremental compilation off, two build jobs, `desktop` feature and production TypeScript/Vite assets. A single disposable Cargo cache outside protected paths served both builds. Verification used serial Rust tests, disposable fixtures, scripted providers and no live sign-in, voice recording, personal browser, email or calendar. Sol Medium remains the native default. Tables show medians (minimum–maximum), optimized minus baseline, and relative change. CPU differences are in percentage points before the relative column. Ranges describe these runs only.
+
+### Window and UI measurements
+
+| Measurement | Baseline | Optimized | Difference | Relative | n each |
+|---|---:|---:|---:|---:|---:|
+| Main JS, bytes | 779504 | 763432 | -16072 | -2.06% | 1 |
+| Quick Ask JS, bytes | 779504 | 595539 | -183965 | -23.6% | 1 |
+| Two views JS sum, bytes | 1559008 | 1358971 | -200037 | -12.83% | 1 |
+| Total JS, bytes | 1318064 | 1320770 | +2706 | +0.21% | 1 |
+| Executable, bytes | 34398720 | 34435584 | +36864 | +0.11% | 1 |
+| CLI help, ms | 35.29 (32.78–48.35) | 35.89 (32.33–54.23) | +0.6 | +1.7% | 16 |
+| Hidden Quick Ask ready, ms | 639.5 (589–719) | 637 (608–1249) | -2.5 | -0.39% | 6 |
+| Main ready, ms | 651 (604–732) | 657 (629–1354) | +6 | +0.92% | 6 |
+| Animation frames in 3.9 s | 234 (234–235) | 234 (229–234) | 0 | 0% | 6 |
+| Visible CPU, % of one core | 46.22 (35.26–49.3) | 46.88 (37.48–55.18) | +0.66 | +1.43% | 6 |
+| Visible working set, MiB | 535.61 (533.16–538.94) | 534.98 (533.55–545.36) | -0.63 | -0.12% | 6 |
+| Visible private bytes, MiB | 271.11 (270.41–277.99) | 272.69 (270.36–282.91) | +1.58 | +0.58% | 6 |
+| Visible handles | 3843.5 (3836–3852) | 3852.5 (3841–3874) | +9 | +0.23% | 6 |
+| Visible threads | 187 (186–189) | 187.5 (186–196) | +0.5 | +0.27% | 6 |
+| Minimized CPU, % of one core | 28.96 (24.3–34.24) | 0 | -28.96 | -100% | 6 |
+| Minimized working set, MiB | 543.11 (540.98–546.8) | 545.96 (541.98–553.77) | +2.85 | +0.52% | 6 |
+| Minimized private bytes, MiB | 277.82 (277.33–285.02) | 281.4 (277.95–290.2) | +3.58 | +1.29% | 6 |
+| Minimized handles | 3847.5 (3841–3855) | 3853 (3839–3872) | +5.5 | +0.14% | 6 |
+| Minimized threads | 188.5 (187–191) | 189.5 (188–197) | +1 | +0.53% | 6 |
+| Four Settings and Home cycles, ms | 57.78 (50.52–131.68) | 53.24 (42.82–86.64) | -4.54 | -7.86% | 8 |
+| 32 draft changes, ms | 57.72 (42.83–179.26) | 49.46 (45.05–218.46) | -8.26 | -14.31% | 8 |
+| One history rollover, ms | 24.48 (17.49–43.06) | 6.85 (4.19–16.71) | -17.63 | -72.02% | 8 |
+| 32 streaming Markdown updates, ms | 125.97 (112.62–227.29) | 121.71 (107.5–426.73) | -4.26 | -3.38% | 8 |
+
+- The asset figures sum uncompressed JavaScript from the static imports for each window including the motion preload. Main also includes its selected dynamic entry and transitively loaded modules. The two-view sum counts shared modules in both renderer graphs. These are source bytes, with no assumption about disk cache, network transfer or private memory. Vite still warns about the optional 538.63 kB ModelScene chunk. No dependencies changed.
+- CLI measurements timed process launch through successful `gui --help` exit including PowerShell capture, 16 alternating pairs after one warm-up pair. Desktop timings used matching temporary Tauri hosts embedding each production bundle with a separate test WebView2 data folder. The hosts emitted synthetic ready events and had no model, account, real shortcut registration or browser connection. Main readiness means the React setup effect reached the probe after the Rust mock replied. Quick ready means the hidden window registered its listeners. These exclude real provider and shortcut latency.
+- The first desktop pair measured 1,788 and 4,465 ms process-to-ready. This single first-use pair includes executable and WebView warm-up effects. There was no cache flush or controlled cold boot. The slower first experimental launch and one 1,354 ms warm outlier need a larger startup study. Six subsequent alternating pairs used the same 1,130 × 750 logical main window and hidden Quick Ask, first visible and then minimized. Visible animation-frame callbacks over 3.9 seconds give a median 60 Hz for each. This is a scheduler sample, not a per-effect render rate.
+- Every sample included the test host and seven WebView2 descendants. PowerShell sampled process CPU time over 1.8 s in each state and summed working sets, private bytes, handles and threads. Working sets double-count shared pages. Private bytes measure commit. Zero CPU means no measurable CPU-time increment in these short samples. It does not imply zero background cost. A separate visibility probe saw `document.hidden` remain false and the running CSS animation count go from 8 to 0 while minimized. Visible CPU, working set and readiness medians were similar. There is no established RAM reduction. The minimized private-byte median increased by 3.58 MiB.
+- Temporary Vitest/jsdom fixtures alternated the original and updated App in one test run, one warm-up plus eight measured pairs. All 18 fixture cases passed. They timed four Settings/Home cycles, 32 input changes, a message and reply rolling a full 24-row history, then 32 individually delivered Markdown deltas. Retention of the first surviving DOM node changed from 0/8 to 8/8. Listener count grew from five to six while mounted for the native resize signal and returned to zero after every unmount. The rollover improvement was consistent. Typing and streaming had large outliers. These tests time React and DOM work with mocked IPC and canvas, excluding actual presentation latency. The Windows hosts were closed between runs. No dedicated GPU, per-effect frame-time, memory-growth soak, physical shortcut-to-focus or mixed-monitor measurements were taken.
+
+### Native and inference comparisons
+
+One warm-up pair and six measured pairs alternated order with `JARVIS_BENCHMARK=1`. Original and changed Rust test runners used the same synthetic inputs and profile. The baseline runner added instrumentation and the new regression assertions, including a mechanical extraction of its original per-frame loop. Three new assertions deliberately fail there after producing counts and times. This comparison is distinct from the untouched baseline suites. For the request profile each sample is the median of 21 iterations. Queue and local broker include three observations per run. Short timings on a shared laptop are noisy. There is no provider latency or human approval wait in these numbers.
+
+| Measurement | Baseline | Optimized | Difference | Relative | n each |
+|---|---:|---:|---:|---:|---:|
+| Native search, µs | 74035.5 (51929–76878) | 11500 (9351–15530) | -62535.5 | -84.47% | 6 |
+| Mock index path, µs | 1415.5 (1206–3215) | 1835 (1371–4048) | +419.5 | +29.64% | 6 |
+| Stream writes | 1024 | 32 | -992 | -96.88% | 6 |
+| Stream fixture, µs | 4217.5 (3302–8440) | 4909 (3636–10150) | +691.5 | +16.4% | 6 |
+| Final report, bytes | 6648 | 3419 | -3229 | -48.57% | 6 |
+| Empty history, µs | 859.5 (666–1235) | 998.5 (755–1329) | +139 | +16.17% | 6 |
+| 16 turns before trimming, µs | 2558.5 (2155–3175) | 2068 (1568–2642) | -490.5 | -19.17% | 6 |
+| Inventory of 256 files, µs | 19205.5 (12292–21205) | 18281.5 (13495–25936) | -924 | -4.81% | 6 |
+| Inventory of 2,048 files, µs | 132108 (99880–180876) | 126870.5 (98545–161937) | -5237.5 | -3.96% | 6 |
+| Local broker, µs | 5 (4–17) | 6 (3–17) | +1 | +20% | 18 |
+| Queue, µs | 40 (30–363) | 56.5 (24–233) | +16.5 | +41.25% | 18 |
+| 1,000 summaries, µs | 246 (158–503) | 203.5 (162–452) | -42.5 | -17.28% | 6 |
+| 100 serializations, µs | 2230.5 (1943–4405) | 2560 (1853–2712) | +329.5 | +14.77% | 6 |
+| Protected save, µs | 3272.5 (2322–11989) | 3176.5 (2141–25232) | -96 | -2.93% | 6 |
+| Folder recovery, ms | 27.5 (21–45) | 26 (21–56) | -1.5 | -5.45% | 6 |
+| 40 commits, median µs | 2796.5 (2382–3578) | 3367 (2450–3800) | +570.5 | +20.4% | 6 |
+| 40 commits, p95 µs | 3911 (3253–26561) | 4505.5 (3361–9083) | +594.5 | +15.2% | 6 |
+| Owned accessibility test, ms | 278.43 (243.35–341.09) | 304.8 (276.88–413.29) | +26.37 | +9.47% | 6 |
+
+- The native fallback reduced full file verification from 1,026 files to one in a synthetic folder containing 1,024 irrelevant binaries, a second PDF and a nested matching PDF. Both paths returned the same 5-byte match. The mock index path supplies a verified candidate without launching Everything. No live index-speed or drive-wide projection follows. Full inventory still visits and validates eligible files.
+- The two-response task list fixture used one tool call, identical initial 7,209-byte requests and a final call containing the verified output. The new guard covers either budget being exhausted. One-response ordinary chat still measured 7,203 bytes empty and 11,349 with the 16-turn fixture, retaining the same recent turns under a 12,288-byte cap. The early suffix check applies to plain requests without optional notebook, memory or skill catalogues. No authenticated tokens, cache hits, time to first token or network savings were measured.
+- The SSE workload contained 1,024 UTF-8 deltas across 32 reads. It measures writes to a counting buffer, including decoding and frame construction. Buffering costs some local work. There is no delay across reads. Smaller write counts can reduce window events when the transport batches deltas. They do not predict the number of deltas in a real network read.
+- The owned UIA helper timing includes the test process, fixture startup, helper and readback. Exit signals eliminate the unconditional sleep after an early exit. This sample did not demonstrate a faster end-to-end probe. The hung-helper fixture still checks bounded timeout, cancellation, reaping and reuse.
+- The aggregate was 696 JSON bytes and 1,134 protected bytes in the folder fixture. The restored inventory remained historical, required current approval and was reused. The mock public research fixture measured 11,079 repeated versus 10,311 referenced bytes in both builds. Mock Gmail revision retained two prompts, two GETs and one PUT with schema bytes of 11,429 before and 5,109 after the write. The Chrome targeted read fixture reused observations while retaining live controls. These were existing behaviors.
+- The empty-history fixture, mock index, helper, queue and some serialization and commit medians increased. The ranges overlap. No speed gain is established for those paths. The selective file search and counts of writes and unusable schema bytes are the clearest repeatable changes.
+
+For the Rust samples the focused filters were `native_filter`, `batch_stream`, `final_reporting`, `core_request_profile`, `bounded_inventory_profile`, `folder_checkpoint_restores_only_aggregates`, `checkpoint_fixture_commit_latency`, `helper_returns_structured_owned_tree`, `chrome_targeted_read`, `search_verifies_mock_index`, `ordinary_web_research_replays_evidence` and `google_conversational_draft_revision`. Run the selected binary tests serially with `--nocapture` in the isolated fixture environment. Application diagnostics remain opt-in.
+
+### Audit decisions and limits
+
+Keep one worker, typed plan validation, current broker state and action-specific approvals. No new cache, dependency, task service, credential handling, shortcut registration or polling loop was needed. The single worker, exact approvals, cancellation and retirement, checkpoint recovery, account binding, Chrome reconnect checks, direct URL reads without a search key, Exa protection and scoped command routing remain covered by tests. There is no change to model defaults, provider selection, live retry policy or protected directories.
+
+Deferred work includes isolating GPU cost and per-frame paints on mixed DPI, provider catalogue requests across cold sessions, cancellation latency of blocking transports and measuring the cost of repeated durable-stop checks before changing any security-critical read cadence. The review also covered Gemini voice and dictation, schedules, skills and procedure execution, notebooks, file plans, Windows guidance, Google and timetable, Chrome and Public web. No live account tests, actual audio-device latency or unattended automation were run. Scripted verification cannot establish authenticated reliability or long-term leak freedom.
+
+### Verification and reproducibility
+
+| Check | Baseline | Optimized |
+|---|---|---|
+| Default Rust | 478 unit + 5 integration = 483 passed | 481 unit + 5 integration = 486 passed |
+| Desktop Rust | 582 unit + 5 integration = 587 passed | 585 unit + 5 integration = 590 passed |
+| Ignored and failed per Rust configuration | 27 unit + 8 integration ignored, 0 failed | 27 unit + 8 integration ignored, 0 failed |
+| Frontend | 112 passed in 9 files | 118 passed in 10 files |
+| Chrome extension and ratings | 13 passed | 13 passed |
+| Formatting, all-target Clippy with warnings denied, both MSVC builds, GUI and assistant help, TypeScript and Vite | Passed | Passed |
+
+The final focused security, recovery, voice, Quick Ask and integration selection passed 42 with 1 ignored and 0 failures. Counts overlap across configurations. Nested child-process results are counted through the parent test only. The initial failures were new red tests demonstrating the issues above. The unmodified reference suites passed. The focused interim Rust rerun passed all nine selected checks, including a blocked helper timeout and cancellation, profile-independent memory deletion, request trimming, Quick Ask delivery, aggregation, streaming and filtering. No ignored or authenticated test was enabled.
+
+Reproduce from a source copy outside protected paths with the correct frontend assets. Use `npm ci --offline --no-audit --no-fund`, `npm run test` and `npm run build` under `desktop`, plus `node --test tests/chrome-session.cjs tests/chrome-ratings.cjs` at the root. Use `cargo fmt --all -- --check` and the following for both default and desktop configurations, adding `--features desktop` before any double dash for the latter. Set `CARGO_PROFILE_DEV_DEBUG=0`, `CARGO_INCREMENTAL=0`, `CARGO_BUILD_JOBS=2`, and `RUST_TEST_THREADS=1`. Reuse one isolated target directory at the disposable source root. Run `cargo clippy --locked --offline --all-targets -- -D warnings`, `cargo test --locked --offline -- --test-threads=1` and `cargo build --locked --offline`. Do not stage to desktop-live.
+
+### Pre-publication review · 27 December 2026
+
+The 273-file candidate includes 99 changes from the base commit. Checks covered credential patterns, account and path identifiers, unexpected binaries, ignored runtime state and selected authorization paths. The identity token belongs to a synthetic test and both extension manifests contain public keys. No live credentials were identified. Pattern checks and focused review cannot prove absence of all secrets or flaws.
+
+The lockfile-only npm audit returned zero reported vulnerabilities. All 414 registry entries in Cargo.lock matched the locally cached registry checksums. A local TOML and Rust semver comparison with [RustSec revision 3efcfee](https://github.com/RustSec/advisory-db/tree/3efcfee55d810116c8a14adfd04077b56cf006b0) checked 1,673 crate records, excluded withdrawn advisories and found no affected versions among 74 matching package/advisory pairs. This was a range comparison, not a full cargo-audit run.
+
+Crates.io marked `serde`, `serde_core` and `serde_derive` 1.0.229 as yanked without a reason in the registry response. [Cargo retains locked versions](https://doc.rust-lang.org/cargo/commands/cargo-yank.html). Keep the verified lockfile for this comparison and evaluate a non-yanked version with both Windows suites before promoting the experiment.
+
+### Preview and acceptance
+
+These are local Windows development executables under `%USERPROFILE%\.codex\worktrees\optimization\jarvis`. Keep the uncommitted worktree intact.
+
+| Path under the worktree | SHA-256 |
+|---|---|
+| `target\baseline\jarvis.exe` | `56EED87414D0DF0C5CCB7BB481174E6F2D718A128C7C1EA050A3E125E4EFAC34` |
+| `target\optimized\jarvis.exe` | `E43325993CC2848624F2467B966D5821E5D61BB2D50E912FBFFA009DCB94B763` |
+
+The everyday GUI and a Chrome native host were running. Resume is bound to the registered executable path. Switching would disconnect that session, so it was left running. When finished with it, use Exit → Quit, wait for shutdown, then run the following from PowerShell. Use one preview at a time. A preview shares the normal app identity and can read your usual configuration. Keep preferences unchanged. The web flag offers Public web through Tools with separate approvals. A paired Chrome session and Public web are mutually exclusive. Leave Chrome disconnected for this comparison. Connect Chrome can re-register the host and replace the existing reconnect record.
+
+```powershell
+$root = Join-Path $env:USERPROFILE '.codex\worktrees\optimization\jarvis'
+$build = 'optimized'  # or 'baseline'
+$exe = Join-Path $root "target\$build\jarvis.exe"
+if (Get-Process -Name jarvis -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }) {
+    throw 'Quit the current J.A.R.V.I.S. from its Exit dialog first.'
+}
+& $exe gui --allow-system-details --allow-folder-metadata --allow-ui-inspection --allow-window-vision --allow-ui-control --allow-google --allow-google-writes --allow-web --allow-productivity
+```
+
+1. Compare Home and Settings. Hover over the ASCII field, click twice, type a draft, minimize for 15 seconds, then restore. Check the original theme, orb, prompt animation and draft. Optional Task Manager readings should include the WebView2 children.
+2. With a configured provider, press **Ctrl+Alt+Space** or your custom Quick Ask shortcut. Ask “Explain evaporation in two bullet points.” Check that one reply streams and finishes once in each view. Repeat deliberately to verify a second answer is retained. **Esc** hides Quick Ask.
+3. Ask “Check my laptop's memory and storage, then summarize the readings.” Check the task and its final receipt. For the permission test ask “Summarize the folder C:\jarvis-phase13e-test using metadata only” only if the disposable folder exists. Deny a new prompt. No scan should proceed on a denial. Use a disposable fixture with distinct file extensions to compare filtered search. Do not authorize personal data for the comparison.
+4. Open a built-in 3D lesson and rotate it. With a blank non-sensitive window active, press **Ctrl+Alt+D** or the configured shortcut, draw several strokes, undo and dismiss. Avoid capture or transmission. Quit the preview before using the other build or reopening the everyday installation.
+
+Live provider quality, real browser sessions, user-specific shortcut timing and hardware voice remain owner checks. Benchmarking left the everyday executable, registration and saved preferences unchanged.
+
+## Windows control experiment
+
+Local checkout `codex/screen-control`, based on `eafca10`. Windows build 26300, Rust 1.100.1 x86_64-pc-windows-msvc and Node 24.14.1. Reused the existing Cargo target with incremental compilation and dev debug info disabled. The final checks used a disposable source directory outside protected Codex paths. Hashes matched all 260 tracked or eligible new files and 10 Vite outputs before testing. Later documentation edits do not affect the executable.
+
+- `cargo fmt --all -- --check`, locked offline all-target Clippy with warnings denied, tests on a single test thread and build, both default and with `--features desktop`. **479 passed, 0 failed, 35 ignored** by default (474 unit and 5 integration). **555 passed, 0 failed, 35 ignored** with desktop (550 unit and 5 integration). These suites overlap. The compiled GUI help lists all seven opt-ins.
+- **56 passed, 1 ignored in the focused desktop run**. Checks include owned Windows UIA, helper termination and cancellation, scope and launch gates, mocked guide transitions, voice and the paired browser. **5 targeted cases** include the earlier three failures and a changed edit and password field. These counts are subsets. A real expanded Win32 combo exposed the root and its desktop siblings. A broad provider lookup timed out and poisoned the shared Windows fixture lock for two later tests. Temporary structural tracing saw unexpected foreign node types and identifiers, without fetching labels or contents. The bounded check now verifies membership first and stops at the repeated root. The original navigation assertions and time limits are unchanged. The first desktop suite then stopped on a stack overflow in the folder broker integration. Pinning the large foreground future on the heap kept the same single-threaded execution loop and default stack size. The targeted test covered approval, denial, cancellation, revocation and shutdown.
+- **92 frontend tests** across 8 files, TypeScript, production Vite and **13 Chrome extension tests** passed. Vite warned about bundle sizes. Tests include the local action handoff, cancellation while speaking, stale drafts, denied image transmission, existing Markdown, lessons and attachments.
+
+### Measurements and limits
+
+| Check | Earlier sample | Experimental sample |
+| --- | ---: | ---: |
+| Same seven-step mock Calculator plan | 638 bytes | 638 bytes |
+| Local validation and state ticks | 1.7434 ms | 0.3703 ms |
+| Serialized mock first request, routing off versus on in this build | 7,213 bytes | 7,960 bytes |
+| Owned 31-node UIA observations, four reads | — | 81.3–95.7 ms |
+| Owned two-button review preparation | — | 33.6 ms |
+| Dispatch through final display check after local approval | — | 303.6 ms |
+
+These are unoptimized samples. One run per configuration for the plan, one approved sequence, two identical enabled request sizes. The original plan timing came from the base checkout. The new test also checks progress. Scheduling and fixture differences preclude a speedup claim. The request-size comparison uses a single mock first turn in each routing configuration. Before the stack fix, a separate scripted desktop navigation and vision fixture sent 58,690 non-image request bytes. No live model traffic, cost estimate or inferred token savings. The Calculator test deliberately feeds wrong readings as well as the seven expected transitions. Its ticks consume no model calls. The UIA latency fixture uses an owned in-process target. A separate real child process created and inspected its own test window and exercised bounded IPC. A separate synthetic stalled helper was cancelled and reaped. Neither test measures the full latency of controlling another application.
+
+Typical successful Quick Ask guidance requires a routing response followed by a guide response after permission. Requesting action review needs one more proposal. Verification is local. Dictation is an optional separate Gemini Live turn, with a 30-second recording limit, up to 12 seconds to finish and a 500 ms grace period for trailing text after completion. There is no provisional dispatch. No live provider, microphone, external Calculator, multi-monitor hardware or paired browsing acceptance is claimed. See [the walkthrough](guidance.md#try-this-build).
+
+**Native launch check.** The desktop executable SHA-256 was `7FF5EF6B8379C12FAAF793C72426614B755CF81E6FC083EDC9BAF78D7170246A`. Only the experimental build was opened. Windows reported a main handle at 124 ms with 100 ms polling. This does not measure webview readiness. Settings showed **Ctrl+Alt+Space** and **Ctrl+Alt+Shift+D**. With J.A.R.V.I.S. itself in front, Quick Ask appeared in the window list at the first automation check 121 ms after initiating the shortcut. This includes automation overhead. The orb, prompt and Gemini button rendered. Dismissal returned to Settings. A single 5.033 s idle sample in Settings showed 55.8 MiB working set at both ends, no measurable CPU time increment, 27 threads and 422 handles for the host only. WebView2, GPU and provider costs are excluded. No microphone or model was used. Chrome needed fresh pairing.
+
 ## Combined Windows desktop
 
 The 26 December 2026 integration combined Skills, Tools, Timetable to Calendar, Quick Ask, paired Chrome and guided learning on top of Liquid Glass. Both builds used the locked Rust dependencies with a single test thread. Formatting, all-target Clippy with warnings denied and both Windows builds passed. The default suite passed 470 (465 unit and 5 integration), with 0 failed and 35 ignored. The desktop suite passed 534 (529 unit and 5 integration), with 0 failed and 35 ignored. The suites overlap.
@@ -907,3 +1082,63 @@ Close other assistant sessions normally. Open one restored UniLauncher window wi
 Confirm GPT-6.2 Sol Medium at startup. Ask once “In UniLauncher, inspect the library and use one screenshot to describe the current view. Expand Sort, select Most Time Played and verify it. Read the first sorted page, scroll down one page, then list the titles across both sorted pages without duplicates. Report anything you couldn't verify.”
 
 Approve inspection of that window only, then review capture and transmission separately. Check each exact action preview. Verify the actual sort, changed scroll position, receipts and titles against the two sorted views. Record the reported usage and any precise stop reason. An expansion alone is incomplete. If UniLauncher does not expose the menu items or a scroll pattern inside the approved window, stop and record the limitation. Finish with `/revoke-all`.
+
+## Chrome reconnect after a Windows rebuild
+
+Windows MSVC desktop build, executable help, formatting and all-target Clippy with warnings denied (default and desktop) passed. The desktop routine suite passed 569 tests with 0 failures and 35 ignored. Focused Chrome, browser and permission tests passed 45 with 4 ignored. Frontend passed 103 and extension tests passed 13.
+
+A disposable Windows subprocess test kept the original relay alive during executable replacement and repeated reopen attempts. Tests reject mismatched process identity, creation time, paths and corrupted records. A separate staging check ran six consecutive updates against one live test process. These checks use synthetic traffic. No personal Chrome tabs were accessed.
+
+For live acceptance, pair once at the stable path with reconnect selected. Keep that Chrome profile open, quit the GUI, stage the next build as described in the README and launch it there. Confirm Settings connects without a new code and tab access still requires approval. Disconnect and confirm the next launch stays disconnected. A Chrome exit or extension reload ends the session.
+
+## Phases 15A–15C
+
+Live checks are deferred by the owner. With Chrome disconnected, save a disposable notebook entry, explicitly enable recall and check it from Quick Ask. Close the notebook and check a fresh conversation. Request a mixed CPU and memory plan, check the task checklist and save its procedure. Inspect it in Skills before enabling, then edit or roll back and verify that it becomes disabled. Checkpoint a disposable read-only plan only if the slot is free. Verify a historical first step on resume. Confirm a multi-step Guide request waits for separate review after the first action.
+
+## Phases 15D–15F
+
+### Local measurements
+
+The mock desktop task request deferred 2,063 serialized schema bytes before the first task. This number excludes surrounding instructions. The full drawing schema stays available without a discovery round. Six synthetic user/assistant exchanges with long Unicode answers occupied 25,105 JSON bytes in full and 12,105 with four marked excerpts. The last two exchanges and all six user messages matched exactly. These fixture sizes measure JSON bytes. Live token and latency comparisons remain pending.
+
+### Owner checks for later
+
+1. In a fresh desktop conversation ask “Check my memory and storage and summarize the readings.” Inspect Usage and Activity, then ask “What completed?” Check the task record. An older answer excerpt may omit details. Reconsult the original reply for exact wording.
+2. In Calculator, open the configured Desktop ink shortcut and choose Guide this app. Approve inspection. Press a digit yourself and choose **What changed?** Look for the new display label. Try **Find a control** with the full accessible label of a unique key, such as **Seven** on English Calculator. It should highlight without pressing it. Use **Review action** separately to test native control if desired.
+3. Leave Chrome connected with productivity enabled and open **Tools → Automation**. Review all existing authorizations before starting the runner. Create a disposable one-time reminder several minutes ahead, save disabled and check that it has no active approval. Review the exact time, approve and start **Run approved schedules** only if every enabled entry is safe to run. Keep the app open and idle. Check the local inbox and last result. Confirm Settings still shows Chrome connected. A Windows banner also depends on notification settings. No schedule was enabled on the owner's account during automated verification.
+
+### Windows results for 15D–15F
+
+Both Windows MSVC builds, CLI help, Rust formatting, and all-target Clippy with warnings denied passed. The default routine suite passed 483 tests with 0 failures and 35 ignored. The desktop suite passed 577 with 0 failures and 35 ignored. Focused checks passed 83 with 0 failures and 5 ignored. These sets overlap. Rust verification used a disposable copy outside the protected worktree path with matching build inputs. All 106 frontend tests and 13 Chrome extension tests passed. TypeScript and Vite built successfully with existing module directive and bundle size warnings.
+
+After quitting the previous desktop app normally, the verified build opened at the stable Windows path with all nine launch flags. Settings showed Chrome connected without another pairing code while the existing relay remained alive. Quick Ask showed Ctrl+Alt+Space. This verifies reconnect across this GUI update only. No personal tab reads, authenticated inference, live guide actions or schedule runs were tested. Owner acceptance remains pending.
+
+### 15F follow-up — local schedules with Chrome connected
+
+The original pairing behavior stopped a running schedule in the disposable Windows pipe test. Two GUI regressions also reproduced the editor and launch-gate problems. After the change, 6 focused Windows tests passed, including a running scheduler across pairing, rejection of a stale review, stop and restart while paired, single inbox delivery, cancellation and continued Calendar isolation. Extension tests passed 13/13 and frontend tests passed 107/107. TypeScript, Vite (existing bundle warnings), Rust formatting, all-target desktop Clippy with warnings denied, Windows MSVC desktop build and GUI help passed.
+
+An initial full run in Windows Temp had 68 failures because fixtures were under protected AppData. The unchanged serial suite in a hash-verified disposable directory under target passed **578 tests, 0 failed, 35 ignored** (573 unit and 5 integration passed). Filesystem protections stayed in force. The rebuilt app reconnected over the existing live Chrome relay without a code. Tools showed Chrome connected and New schedule available together. No user schedule was created or run. Actual reminder delivery and Windows banners remain owner checks.
+
+### Google Calendar with Chrome connected
+
+Windows MSVC, offline locked builds, serial Rust tests in a hash-checked disposable copy. Nine focused checks passed with a local paired pipe, mock model and Google fixtures. They cover the empty handoff, rejection of mixed calls, exclusion of browser history and Calendar replies, blocked task delegation, read approval, denied and approved write previews, scope gates, revoked and replaced connections, and local schedules. The mock server returned 403 after an approved dispatch. No live events were written.
+
+The default suite passed 483 tests with 0 failures and 35 ignored. One earlier Windows access-denied error during a temporary skill install passed alone and on the full rerun unchanged. The desktop suite passed 580 tests with 0 failures and 35 ignored (575 unit and 5 integration). Both all-target Clippy configurations passed with warnings denied. Formatting, Windows desktop build, GUI help, TypeScript, Vite (existing bundle-size warnings), 109 frontend tests including Quick Ask event targeting and 13 Chrome extension tests passed.
+
+In the running app, Settings showed Chrome connected, Quick Ask enabled, Google connected and Calendar write consent on file. This confirms local setup only. For live acceptance, leave Chrome connected. Ask “What's on my Google Calendar tomorrow?” in chat, then use Quick Ask to propose an event at a specific time and decline its exact confirmation in the main window. Check that Chrome still works. No authenticated Calendar query or event change ran during verification.
+
+### Gmail while Chrome stays connected
+
+The paired desktop catalogue previously allowed only Calendar. A direct typed request can now enter an isolated Gmail turn. Ten focused Windows tests passed, including mixed and nonempty handoff rejection, a mock Gmail search, exclusion of browser context, blocked task delegation and Calendar calls, exact send denial, injected BCC rejection, stale authorization, Quick Ask restrictions and loopback Google consent with and without previous Calendar write consent. Mock account mismatch left saved scopes unchanged. Chrome extension tests passed 13/13. Frontend tests passed 110/110. TypeScript and Vite passed with existing bundle-size warnings.
+
+For owner acceptance, keep Chrome connected. Ask in chat “Show my three latest unread Gmail messages.” Review the read prompt. If needed, authorize compose in Settings using the same Google account. In Quick Ask, request a draft to yourself with a harmless subject and body. Review the exact action and decline it to test denial. Confirm Chrome stays connected and Calendar still works in a separate request. No authenticated Google reads or mutations were used in automated tests.
+
+Windows offline locked verification used serial tests and a disposable source copy with 276 matching non-documentation and built frontend files. Rust formatting, both all-target Clippy configurations with warnings denied, both builds and GUI help passed. Default Rust passed 483 with 0 failures and 35 ignored. Desktop Rust passed 582 with 0 failures and 35 ignored (577 unit, 5 integration). On the first desktop run a mixed folder checkpoint returned Failed and a temporary skill install returned Windows error 5. Both passed separately and on the unchanged full rerun. The cause was not established.
+
+The staged app launched with all nine supported capability flags. Chrome automatically reconnected, Quick Ask showed Ctrl+Alt+Space and Settings reported Google connected with Calendar writes and Gmail reads available. The separate compose button was visible and left untouched. Live inbox, compose consent and delivery remain owner checks.
+
+## Desktop Exa key setup
+
+Windows GUI tests used synthetic keys, isolated Windows DPAPI stores, mock search and page responses, and simulated local decisions. The 22 focused Rust checks passed. They cover saving and loading after reopening the store, session overrides, environment fallback, failed replacement under lock, corruption, foreign records, clearing both keys, the web launch gate, immediate search use, Brave selection, independent Gemini storage, and approval denial before transport. Reflected test keys were withheld from page and search results, approval previews, traces, mock model requests and conversation history. Quick Ask cannot dispatch key management. Frontend 112/112, including masked submissions, clearing the field, source changes, errors, the Public web shortcut and Quick Ask duplicate prevention. Chrome extension 13/13. TypeScript and Vite passed with the existing large-chunk advisory.
+
+**Owner check, requires an Exa account.** Start the staged desktop build with `--allow-web`. In Settings → Access & providers → Web search · Exa choose Save securely. Confirm the field clears and the source says Securely saved. Saving alone should leave Chrome and web mode unchanged. If Brave is configured, keep it selected unless you want to change the provider in the existing web configuration. For Exa, disconnect paired Chrome first, select Open Public web → Enable public web, then ask “What’s the weather in Toronto, Canada right now? Search the public web and cite your source.” Review each requested search and page. An approved Exa request may spend credits. Check the provider result in Settings. Quit and reopen with the same flags. Confirm Securely saved without re-entering the key. Web access still needs opt-in. No authenticated Exa acceptance is implied by these automated checks.

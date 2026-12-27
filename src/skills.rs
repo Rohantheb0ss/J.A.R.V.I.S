@@ -3,6 +3,8 @@ mod cli;
 mod context;
 #[cfg(feature = "desktop")]
 pub(crate) mod desktop;
+#[cfg(feature = "desktop")]
+mod procedure;
 mod store;
 #[cfg(test)]
 mod tests;

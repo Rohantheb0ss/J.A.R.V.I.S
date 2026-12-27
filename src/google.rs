@@ -5,7 +5,7 @@ mod workspace;
 pub(crate) use workspace::timetable;
 
 #[cfg(feature = "desktop")]
-pub(crate) use oauth::{CalendarStatus, calendar_setup, connect_desktop};
+pub(crate) use oauth::{CalendarStatus, DesktopConsent, calendar_setup, connect_desktop};
 pub(crate) use oauth::{Command, run};
 #[cfg(test)]
 pub(crate) use workspace::fixture;

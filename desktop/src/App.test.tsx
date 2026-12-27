@@ -10,15 +10,35 @@ import { Illustration, sampleDiagram } from "./Diagram";
 const mock = vi.hoisted(() => ({
   invoke: vi.fn(async () => [10, 20]),
   hooks: new Map<string, (event: { payload: Update }) => void>(),
+  targets: new Map<string, string | undefined>(),
 }));
 vi.mock("@tauri-apps/api/core", () => ({ invoke: mock.invoke }));
 vi.mock("@tauri-apps/api/event", () => ({
-  listen: async (name: string, f: (evt: { payload: Update }) => void) => {
+  listen: async (name: string, f: (evt: { payload: Update }) => void, options?: { target: string }) => {
     mock.hooks.set(name, f);
-    return () => mock.hooks.delete(name);
+    mock.targets.set(name, options?.target);
+    return () => {
+      mock.targets.delete(name);
+      mock.hooks.delete(name);
+    };
   },
 }));
 let root: Root;
+it("pauses main window motion only while Windows reports a zero-sized surface", () => {
+  const resize = (width: number, height: number) => act(() => {
+    mock.hooks.get("tauri://resize")!({payload: {width, height} as unknown as Update});
+  });
+  const command = document.querySelector(".command")!;
+  const saved = JSON.stringify(localStorage);
+  expect(command.getAttribute("data-reduced")).toBe("false");
+  resize(0, 0);
+  expect(command.getAttribute("data-reduced")).toBe("true");
+  resize(1130, 750);
+  expect(command.getAttribute("data-reduced")).toBe("false");
+  expect(JSON.stringify(localStorage)).toBe(saved);
+});
+
+
 it("opts into Chrome reconnection without saving a code or a grant in the UI", async () => {
   await click("Settings");
   const remember = document.querySelector<HTMLInputElement>(".chrome-remember input")!;
@@ -74,6 +94,24 @@ it("remaps or disables Quick Ask and preserves the saved combination on conflict
   expect(localStorage.getItem("quick-ask.binding")).toBe("Ctrl+Alt+Q");
   await click("Disable Quick Ask");
   expect(localStorage.getItem("quick-ask.binding")).toBe("");
+});
+
+it("shows a Quick Ask exchange once when Rust emits it to both windows", async () => {
+  const emit = (event: Update) => {
+    for (const label of ["quick", "main"]) {
+      const target = mock.targets.get("assistant");
+      if (!target || target === label) update(event);
+    }
+  };
+  emit({kind:"quick_sent",text:"Weather question"});
+  emit({kind:"delta",text:"One reply"});
+  expect(document.body.textContent?.split("One reply")).toHaveLength(2);
+  emit({kind:"answer",text:"One reply",usage:"1 tool request"});
+  expect(document.body.textContent?.split("Weather question")).toHaveLength(2);
+  expect(document.body.textContent?.split("One reply")).toHaveLength(2);
+  await act(async()=>root.render(null));
+  await act(async()=>root.render(<QuickAsk/>));
+  expect(mock.targets.get("assistant")).toBe("quick");
 });
 
 it("opens the shared conversation and confines exact decisions to the main dialog",async()=>{
@@ -172,6 +210,51 @@ it("requests protected storage explicitly and offers removal after a fresh launc
   expect(button("Forget saved key")).toBeUndefined();
   expect(button("Save securely")).toBeTruthy();
 });
+it("submits Exa separately, clears the masked field and navigates to Public web without enabling it", async()=>{
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,web:true});
+  const status={source:"missing",provider:"exa",saved:false,unreadable:false} as const;
+  update({kind:"exa",status,message:null});
+  await click("Settings");
+  const field=document.querySelector<HTMLInputElement>('[aria-label="Exa API key"]')!;
+  expect(field.type).toBe("password");
+  expect(field.autocomplete).toBe("off");
+  const control=async(name:string)=>{
+    const button=[...field.closest("section")!.querySelectorAll("button")].find(b=>b.textContent===name)!;
+    await act(async()=>button.click());
+  };
+  for (const remember of [true,false]) {
+    field.value="synthetic-exa-token";
+    await control(remember?"Save securely":"Use for session");
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"set_exa_key",key:"synthetic-exa-token",remember}});
+    expect(field.value).toBe("");
+    update({kind:"exa",status:{...status,saved:true,source:remember?"saved":"session"},message:null});
+    expect(field.closest("section")!.textContent).toContain(remember?"Securely saved":"Session only");
+    expect(document.body.innerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).not.toContain("synthetic-exa-token");
+  }
+  await control("Forget saved key");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"forget_exa_key"}});
+  update({kind:"exa",status:{...status,source:"environment"},message:null});
+  expect(field.closest("section")!.textContent).toContain("EXA_API_KEY");
+  update({kind:"exa_check",message:"Exa rejected the API key."});
+  expect(field.closest("section")!.textContent).toContain("Exa rejected");
+  await control("Open Public web");
+  expect(button("Enable public web")).toBeTruthy();
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"public_web",enabled:true}});
+});
+
+it("reports Exa storage errors without switching Brave or unpairing Chrome",async()=>{
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,web:true});
+  update({kind:"chrome",status:"connected"});
+  update({kind:"exa",status:{source:"unavailable",provider:"brave",saved:false,unreadable:true},message:"Could not save the Exa key."});
+  await click("Settings");
+  const panel=document.querySelector('[aria-label="Exa API key"]')!.closest("section")!;
+  expect(panel.textContent).toContain("Brave");
+  expect(panel.textContent).toContain("Could not save");
+  expect(panel.textContent).toContain("unreadable");
+  expect(button("Disconnect Chrome")).toBeTruthy();
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
 it("reviews a bundled skill locally before installing it disabled", async () => {
   await click("Skills");
   const data = { name:"example", description:"Use evidence", version:"1.0.0" };
@@ -190,6 +273,60 @@ it("reviews a bundled skill locally before installing it disabled", async () => 
   update({kind:"skills",data:{...list,available:[],installed:[{data,enabled:true}]}});
   await click("Disable");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"skills",request:{action:"disable",name:"example"}}});
+});
+
+it("keeps schedule preview, approval and running distinct, including after Chrome pairing",async()=>{
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,productivity:true});
+  await click("Tools");
+  const entry={id:3,version:1,target:{Reminder:"Synthetic break"},trigger:{Interval:600},last:null,last_result:"",next:null,authorized_until:null};
+  const editor={entries:[entry],fixed:[],review:null,running:false};
+  const automation={stopped:false,goals:0,schedules:1,workflows:0,goal_list:[],workflow_list:[],schedule_list:[],editor,inbox:[]};
+  update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,notifications:false,memory:false,automation}});
+  expect(button("Run approved schedules").disabled).toBe(true);
+  await click("Review schedule");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"schedules",request:{operation:"review",key:{id:3,version:1},days:7}}}});
+  const review={entry:{...entry,next:1900000000,authorized_until:1900300000},token:"opaque",actions:[]};
+  update({kind:"toolbox",data:{automation:{...automation,editor:{...editor,review}}}});
+  expect(document.body.textContent).toContain("Synthetic break");
+  expect(document.body.textContent).toContain("Every 10 min");
+  expect(button("Run approved schedules")).toBeUndefined();
+  await click("Approve this schedule");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"schedules",request:{operation:"approve",token:"opaque"}}}});
+  expect(JSON.stringify(localStorage)).not.toContain("opaque");
+  update({kind:"toolbox",data:{automation:{...automation,editor:{...editor,entries:[review.entry]}}}});
+  update({kind:"chrome",status:"connected"});
+  expect(button("Approve this schedule")).toBeUndefined();
+  expect(button("Run approved schedules").disabled).toBe(false);
+  await click("Run approved schedules");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"schedules",request:{operation:"start"}}}});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
+it("keeps schedule drafts gated by productivity while Chrome is connected",async()=>{
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,productivity:false});
+  update({kind:"chrome",status:"connected"});
+  await click("Tools");
+  const editor={entries:[],fixed:[],review:null,running:false};
+  const automation={stopped:false,goals:0,schedules:0,workflows:0,goal_list:[],workflow_list:[],schedule_list:[],editor,inbox:[]};
+  update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,notifications:false,memory:false,automation}});
+  expect(button("New schedule")).toBeUndefined();
+  expect(document.body.textContent).toContain("Launch with productivity enabled");
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,productivity:true});
+  await click("New schedule");
+  expect(button("Save disabled")).toBeDefined();
+  expect(document.body.textContent).not.toContain("Disconnect Chrome to manage local schedules");
+});
+
+it("edits a schedule only as a disabled draft of the displayed revision",async()=>{
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,productivity:true});
+  await click("Tools");
+  const entry={id:4,version:3,target:{Reminder:"Synthetic break"},trigger:{Interval:600},last:null,last_result:"",next:null,authorized_until:null};
+  const editor={entries:[entry],fixed:[],review:null,running:false};
+  const automation={stopped:false,goals:0,schedules:1,workflows:0,goal_list:[],workflow_list:[],schedule_list:[],editor,inbox:[]};
+  update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,notifications:false,memory:false,automation}});
+  await click("Edit");
+  await click("Save disabled");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"schedules",request:{operation:"save",edit:{id:4,version:3},what:{kind:"reminder",message:"Synthetic break"},when:{kind:"interval",minutes:10}}}}});
 });
 
 it("browses memory only on request and never sends an arbitrary command", async () => {
@@ -785,6 +922,52 @@ it("blocks raw HTML, remote images and unsafe destinations in both paths", async
 function imageFile(name: string, type = "image/png") {
   return new File(["fixture"], name, { type });
 }
+it("retains oversized UTF-8 drafts without submitting or locking the composer",async()=>{
+  const field=document.querySelector<HTMLInputElement>("[aria-label=Command]")!;
+  const type=(text:string)=>act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,text);
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  type("界".repeat(5462));
+  await click("Send");
+  expect(field.value.length).toBe(5462);
+  expect(document.body.textContent).toContain("16 KiB");
+  type("界".repeat(5461)+"x");
+  await click("Send");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"ask",text:"界".repeat(5461)+"x"}});
+  expect(mock.invoke.mock.calls.filter(call=>JSON.stringify(call).includes('"ask"'))).toHaveLength(1);
+});
+
+it.each([true,false])("discards an image read completed under a different profile, timetable=%s",async timetable=>{
+  let complete!:()=>void;
+  vi.spyOn(FileReader.prototype,"readAsDataURL").mockImplementation(function(this:FileReader){
+    complete=()=>{
+      Object.defineProperty(this,"result",{value:"data:image/png;base64,Zml4dHVyZQ=="});
+      this.onload?.call(this,new ProgressEvent("load") as ProgressEvent<FileReader>);
+    };
+  });
+  const target=timetable?button("Drop timetable"):document.querySelector("[aria-label=Command]")!;
+  await act(async()=>transfer(target,"drop",[imageFile("private.png")]));
+  update({kind:"profile_changed"});
+  await act(async()=>complete());
+  expect(mock.invoke.mock.calls.some(call=>JSON.stringify(call).includes("Zml4dHVyZQ"))).toBe(false);
+  expect(document.querySelector(".attachment-preview")).toBeNull();
+});
+
+it("keeps surviving message nodes and preserves identical replies when history rolls over",()=>{
+  for(let i=0;i<12;i++){
+    update({kind:"quick_sent",text:"Question"});
+    update({kind:"answer",text:"**Same answer**",usage:"mock"});
+  }
+  const reply=document.querySelectorAll(".message")[1];
+  expect(reply.querySelector("strong")?.textContent).toBe("Same answer");
+  update({kind:"quick_sent",text:"Another"});
+  const retained=document.querySelectorAll(".message")[0]===reply;
+  update({kind:"answer",text:"**Same answer**",usage:"mock"});
+  expect(document.querySelectorAll(".message strong")).toHaveLength(12);
+  expect(retained).toBe(true);
+});
+
 function mockImageRead() {
   return vi
     .spyOn(FileReader.prototype, "readAsDataURL")
@@ -825,7 +1008,42 @@ it("sends a timetable only from its own target and invalidates a checked preview
   expect(JSON.stringify(localStorage)).not.toContain("Zml4dHVyZQ==");
 });
 
-it("allows timetable previews while paired without queuing a Calendar save on disconnect", async () => {
+it("allows Google connection and scoped calendar reads without dropping Chrome",async()=>{
+  const ready={kind:"ready",model:"test",effort:"medium",details:true,folders:true} as const;
+  update({...ready,calendar:{message:"Google signed out.",action:"Connect Google"}});
+  update({kind:"chrome",status:"reconnecting"});
+  await click("Settings");
+  expect(button("Connect Google").disabled).toBe(true);
+  update({kind:"chrome",status:"connected"});
+  await click("Connect Google");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"connect_google"}});
+  update({kind:"calendar",calendar:{message:"Google connected",action:null,reads:true,writes:true},connecting:false,error:null});
+  update({kind:"busy",active:false});
+  await click("Allow Calendar reads this session");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"calendar_reads",session:true}});
+  expect(button("Disconnect Chrome")).toBeDefined();
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
+it("offers separate Gmail compose consent without disconnecting Chrome or enabling Calendar writes", async()=>{
+  const ready={kind:"ready",model:"test",effort:"medium",details:true,folders:true} as const;
+  const calendar={message:"Read access",action:"Enable Calendar writes",reads:true,writes:false,gmail_writes:false,can_enable_gmail:true};
+  update({...ready,calendar});
+  update({kind:"chrome",status:"reconnecting"});
+  await click("Settings");
+  expect(button("Enable Gmail drafts and sending").disabled).toBe(true);
+  update({kind:"chrome",status:"connected"});
+  await click("Enable Gmail drafts and sending");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"enable_gmail"}});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"connect_google"}});
+  update({kind:"calendar",calendar:{...calendar,can_enable_gmail:false,gmail_writes:true},connecting:false,error:null});
+  expect(document.body.textContent).toContain("Gmail drafts and sending are enabled");
+  expect(button("Enable Calendar writes")).toBeDefined();
+  expect(document.body.textContent).not.toContain("Gmail pause");
+});
+
+it("allows timetable checks while paired without queuing a Calendar save on disconnect", async () => {
   mockImageRead();
   localStorage.setItem("timetable.preferences.v1",JSON.stringify({
     calendar:"primary",start:"2027-01-04",end:"2027-01-31",zone:"Asia/Dubai",
@@ -846,12 +1064,16 @@ it("allows timetable previews while paired without queuing a Calendar save on di
   ]}}});
   update({kind:"busy",active:false});
   expect(document.body.textContent).toContain("08:30");
-  expect(button("Check Calendar").disabled).toBe(true);
-  expect(button("Review & save").disabled).toBe(true);
-  await click("Google settings");
-  expect(button("Allow Calendar reads this session")).toBeUndefined();
+  expect(button("Check Calendar").disabled).toBe(false);
+  expect(button("Review & save").disabled).toBe(false);
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", {input: {kind:"timetable",
+    request:expect.objectContaining({action:"calendar"})}});
+  await click("Check Calendar");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {input: {kind:"timetable",
+    request:expect.objectContaining({action:"calendar",save:false})}});
+  mock.invoke.mockClear();
+  update({kind:"busy",active:false});
   update({kind:"chrome",status:"disconnected"});
-  await click("Return to timetable");
   expect(button("Review & save").disabled).toBe(false);
   expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", {input: {kind:"timetable",
     request:expect.objectContaining({action:"calendar"})}});
@@ -1040,4 +1262,118 @@ it("dismisses withdrawn notices and sends one identity-bound decision", () => {
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
     input: { kind: "decide", id: "new", allow: true },
   });
+});
+
+
+it("keeps incomplete worker runs out of successful procedures and clears previous profile tasks", async () => {
+  await click("Tasks");
+  update({kind:"task", id:"f1", objective:"Fixture inventory", state:"completed",
+    steps:[{tool:"analyze_storage",label:"Inspect",state:"verified",historical:true},
+           {tool:"summarize_folder",label:"Summarize",state:"planned",historical:false}]});
+  expect(document.body.textContent).toContain("1 of 2 verified");
+  expect(document.body.textContent).toContain("Paused");
+  expect(document.body.textContent).not.toContain("Save as skill");
+  expect(document.body.textContent).toContain("Review checkpoint");
+  update({kind:"profile_changed"});
+  expect(document.body.textContent).not.toContain("Fixture inventory");
+});
+
+it("offers local history and reviewed procedure drafts without persisting private result text", async () => {
+  await click("Tasks");
+  update({kind:"task",id:"demo",objective:"Sample CPU",state:"completed",
+    steps:[{label:"Sample processor usage",tool:"get_cpu_usage",state:"verified",historical:false}],
+    result:"PRIVATE_FIXTURE"});
+  expect(document.querySelector('[aria-label="Search recent tasks"]')).not.toBeNull();
+  expect(document.body.textContent).toContain("Save summary");
+  await click("Save as skill");
+  expect(document.body.textContent).not.toContain("PRIVATE_FIXTURE");
+  expect(JSON.stringify(localStorage)).not.toContain("PRIVATE_FIXTURE");
+});
+
+it("keeps profile recall off until explicitly enabled and reports Chrome restrictions", async () => {
+  await click("Tools");
+  update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,memory:false,notifications:false,automation:null}});
+  await click("Open notebook");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"open"}}});
+  update({kind:"chrome",status:"connected"});
+  expect(document.body.textContent).toContain("Disconnect Chrome");
+  expect(document.body.textContent).not.toContain("Enable recall");
+});
+
+
+
+it("keeps public web access separate from Chrome and asks for exact approval",async()=>{
+  update({kind:"ready",model:"model",effort:"medium",details:true,folders:true,web:true});
+  await click("Tools");
+  await click("Enable public web");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"public_web",enabled:true}});
+  update({kind:"web_approval",id:"web",seconds:30,preview:"Fetch https://example.org/article"});
+  expect(document.querySelector("dialog")?.textContent).toContain("https://example.org/article");
+  await click("Deny");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"web",allow:false}});
+});
+it("sends pause only with the selected workflow request", async()=>{
+  update({kind:"ready",model:"model",effort:"medium",details:true,folders:true});
+  await click("Tasks");
+  await click("Pause after step one");
+  const field=document.querySelector<HTMLInputElement>("[aria-label=Command]")!;
+  act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,"Check CPU and RAM");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await click("Send");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"workflow",text:"Check CPU and RAM",pause:true}});
+});
+
+
+it("confirms an individual saved note and never caches it on a profile change",async()=>{
+  await click("Tools");
+  update({kind:"notebook",data:{profile:3,session:9,epoch:4,recall:false,filtered:false,page:0,rows:[{id:42,kind:"fact",fact:"Sensitive fixture",time:10}]}});
+  expect(JSON.stringify(localStorage)).not.toContain("Sensitive fixture");
+  await click("Enable recall");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"recall",enabled:true,session:9}}});
+  await click("Forget");
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"forget",session:9,epoch:4,id:42}}});
+  await click("Confirm forget");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"forget",session:9,epoch:4,id:42}}});
+  update({kind:"profile_changed"});
+  expect(document.body.textContent).not.toContain("Sensitive fixture");
+});
+
+it("requires the original folder when recovering a mixed workflow and distinguishes partial results",async()=>{
+  await click("Tasks");
+  update({kind:"task",id:"f",objective:"Fixture",state:"completed",steps:[
+    {label:"Inspect files",tool:"analyze_storage",state:"verified",historical:true,partial:true}
+  ]});
+  expect(document.body.textContent).toContain("Partial coverage");
+  expect(document.body.textContent).not.toContain("Save as skill");
+  await click("Tools");
+  update({kind:"toolbox",data:{profiles:[],grants:[],notifications:false,memory:false,automation:null,
+    checkpoint:{state:"resumable",id:"abcdef0123456789",requires_folder:true,resumable:true,verified_steps:1,total_steps:3,
+      plan:{planned_mixed:["get_cpu_usage","analyze_storage"]}}}});
+  expect(button("Resume").disabled).toBe(true);
+  const field=document.querySelector<HTMLInputElement>('[aria-label="Original folder path"]')!;
+  act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,"C:\\fixture");
+    field.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await click("Resume");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"toolbox",request:{action:"resume",id:"abcdef0123456789",path:"C:\\fixture"}}});
+});
+
+it("can review a previous Quick Ask checklist locally without restoring raw tool output",async()=>{
+  await act(async()=>root.render(null));
+  await act(async()=>root.render(<QuickAsk/>));
+  act(()=>mock.hooks.get("quick-visible")!({payload:false as unknown as Update}));
+  update({kind:"quick_sent",text:"Check CPU"});
+  update({kind:"task",id:"safe",objective:"Resource readings",state:"completed",steps:[{tool:"get_cpu_usage",label:"Sample processor usage",state:"verified",historical:false}],result:"RAW_FIXTURE"});
+  update({kind:"quick_sent",text:"Another question"});
+  update({kind:"answer",text:"Okay",usage:""});
+  mock.invoke.mockClear();
+  await click("Previous checklist");
+  expect(document.body.textContent).toContain("Sample processor usage");
+  expect(document.body.textContent).not.toContain("RAW_FIXTURE");
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",expect.anything());
+  update({kind:"profile_changed"});
+  expect(document.body.textContent).not.toContain("Sample processor usage");
 });

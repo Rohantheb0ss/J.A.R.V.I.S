@@ -99,6 +99,11 @@ impl Vault {
         Self::open_for("gemini")
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn open_exa() -> Result<Self> {
+        Self::open_for("exa")
+    }
+
     fn open_for(provider: &str) -> Result<Self> {
         let root = dirs::data_local_dir()
             .ok_or_else(|| fail("Cannot locate Windows local app data."))?

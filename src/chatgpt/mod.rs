@@ -75,6 +75,16 @@ pub(crate) struct Client {
 
 impl Client {
     #[cfg(feature = "desktop")]
+    pub(crate) fn notebook_profile(&self) -> Result<(u32, [u8; 32])> {
+        let state = self.auth.state()?;
+        let profile = state
+            .active()
+            .filter(|p| p.tokens.as_ref().is_some_and(|t| t.permits_plan()))
+            .ok_or_else(|| fail("Sign in with ChatGPT before opening a notebook."))?;
+        Ok((profile.number, auth::profile_key(profile)?))
+    }
+
+    #[cfg(feature = "desktop")]
     pub(crate) fn desktop_profiles(&self) -> Result<serde_json::Value> {
         let state = self.auth.state()?;
         let profiles: Vec<_> = state
@@ -222,6 +232,11 @@ pub(crate) struct AgentSession<'a> {
 }
 
 impl AgentSession<'_> {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn profile_key(&self) -> Option<[u8; 32]> {
+        self.access.profile_key
+    }
+
     pub(crate) async fn models(&self) -> Result<Vec<Model>> {
         self.client.fetch_models(&self.access).await
     }

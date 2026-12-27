@@ -62,6 +62,7 @@ impl Transport for Mock {
         self.requests.lock().unwrap().push(url.text());
         let body = match url.path.as_str() {
             "/start" => return Ok(Response::Redirect(SECOND.into())),
+            "/reflection" => "<title>Release</title><article>fixture-exa-token</article>",
             "/blocked" => return Ok(Response::Redirect("http://169.254.169.254/".into())),
             "/releases/current" => {
                 r#"<!doctype html><title>Rust &amp; release</title>
@@ -173,7 +174,7 @@ fn search_filters_and_preserves_source_dates_without_inventing_publication() {
     let rows = search::results(
         SearchProvider::Brave,
         &serde_json::to_vec(&search_body()).unwrap(),
-        BRAVE_TOKEN,
+        |text| text.contains(BRAVE_TOKEN),
         &request,
     )
     .unwrap()
@@ -184,7 +185,15 @@ fn search_filters_and_preserves_source_dates_without_inventing_publication() {
     assert_eq!(rows[0].indexed_date.as_deref(), Some("2026-10-23"));
     assert!(rows[0].published_date.is_none());
     assert_eq!(rows[1].published_date.as_deref(), Some("2026-10-21"));
-    assert!(search::results(SearchProvider::Brave, b"{}", BRAVE_TOKEN, &request).is_err());
+    assert!(
+        search::results(
+            SearchProvider::Brave,
+            b"{}",
+            |text| text.contains(BRAVE_TOKEN),
+            &request
+        )
+        .is_err()
+    );
     assert!(search::Search::parse(r#"{"query":"Rust","max_results":6}"#, 5).is_err());
     assert!(search::Search::parse(r#"{"query":"Rust","domain":"example.org/path"}"#, 5).is_err());
 }
@@ -261,6 +270,100 @@ fn html_extraction_ignores_active_content_and_handles_malformed_pages() {
     ).unwrap();
     assert_eq!(structured.published_date.as_deref(), Some("2026-10-22"));
     assert_eq!(structured.content, "Article content");
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn desktop_exa_immediate_key_use_approval_redaction_and_provider_isolation() {
+    let root = tempfile::tempdir().unwrap();
+    let keys = Arc::new(exa::Keys::fixture(root.path()));
+    let mut fixture = Fixture::new();
+    fixture.web.exa = Some(keys.clone());
+    fixture.web.credential = |provider| match provider {
+        SearchProvider::Exa => Err(ToolError::WebProvider("Missing environment key.")),
+        SearchProvider::Brave => Ok(BRAVE_TOKEN.into()),
+    };
+    let permissions = permissions();
+    let turn = || fixture.web.turn(&permissions, WebConfig::default(), 4096);
+    let query = r#"{"query":"release"}"#;
+    let mut trace_lines = Vec::new();
+    let mut trace = |line| trace_lines.push(line);
+    let mut current = turn();
+    let unavailable = current.call(SEARCH, query, &mut trace).await;
+    assert_eq!(unavailable["error"]["code"], "search_provider_unavailable");
+    assert!(fixture.requests().is_empty());
+    let url = json!({"url":FIRST}).to_string();
+    let (page, ()) = tokio::join!(
+        current.call(OPEN, &url, &mut trace),
+        answer_approval(&permissions, true, 1)
+    );
+    assert_eq!(page["output"]["source"]["url"], FIRST);
+    keys.set(Secret(EXA_TOKEN.into()), true);
+    assert!(permissions.notices().borrow().is_none());
+    let (denied, ()) = tokio::join!(
+        current.call(SEARCH, query, &mut trace),
+        answer_approval(&permissions, false, 1)
+    );
+    assert_eq!(denied["error"]["code"], "approval_denied");
+    assert_eq!(fixture.requests(), [FIRST]);
+    let mut current = turn();
+    let (withheld, ()) = tokio::join!(
+        current.call(
+            OPEN,
+            r#"{"url":"https://rust-lang.org/reflection"}"#,
+            &mut trace
+        ),
+        answer_approval(&permissions, true, 1)
+    );
+    assert!(withheld["error"].is_object());
+    assert!(!withheld.to_string().contains(EXA_TOKEN));
+    assert!(current.sources.is_empty());
+    let (reply, ()) = tokio::join!(
+        current.call(SEARCH, query, &mut trace),
+        answer_approval(&permissions, true, 1)
+    );
+    assert!(reply["output"]["results"].is_array());
+    assert!(!reply.to_string().contains(EXA_TOKEN));
+    let (rejected, ()) = tokio::join!(
+        current.call(SEARCH, r#"{"query":"invalid key"}"#, &mut trace),
+        answer_approval(&permissions, true, 1)
+    );
+    assert!(
+        rejected["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("rejected the API key")
+    );
+    let mut brave = fixture.web.turn(
+        &permissions,
+        WebConfig {
+            search_provider: SearchProvider::Brave,
+            ..Default::default()
+        },
+        4096,
+    );
+    for (name, args) in [
+        (OPEN, json!({"url":format!("{FIRST}/{EXA_TOKEN}")})),
+        (SEARCH, json!({"query":EXA_TOKEN})),
+    ] {
+        let reply = brave.call(name, &args.to_string(), &mut trace).await;
+        assert!(reply["error"].is_object());
+        assert!(!reply.to_string().contains(EXA_TOKEN));
+    }
+    let (reply, ()) = tokio::join!(
+        brave.call(SEARCH, query, &mut trace),
+        answer_approval(&permissions, true, 1)
+    );
+    assert!(reply["output"]["results"].is_array());
+    assert_eq!(
+        *fixture.mock.providers.lock().unwrap(),
+        [
+            SearchProvider::Exa,
+            SearchProvider::Exa,
+            SearchProvider::Brave
+        ]
+    );
+    assert!(!trace_lines.join("").contains(EXA_TOKEN));
 }
 
 #[tokio::test]

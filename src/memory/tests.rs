@@ -543,3 +543,48 @@ fn memory_index_benchmark() {
         );
     }
 }
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn desktop_notebook_isolates_profiles_and_rejects_stale_forget_and_secrets() {
+    let (_tmp, config, cli) = fixture(true);
+    let first = Memory::notebook(&config, [7; 32]).unwrap();
+    assert!(!first.automatic());
+    assert!(
+        first
+            .save_entry("oauth access_token fixture", false)
+            .is_err()
+    );
+    assert!(
+        first
+            .save_entry("approval code for /approve", false)
+            .is_err()
+    );
+    assert!(first.save_entry("First line\nHidden line", false).is_err());
+    first
+        .save_entry("Prefer numbered explanations", false)
+        .unwrap();
+    first
+        .save_entry("Verified processor usage check", true)
+        .unwrap();
+    let other = Memory::notebook(&config, [9; 32]).unwrap();
+    assert!(other.recall("numbered".into()).await.packet.is_none());
+    assert!(cli.recall("numbered".into()).await.packet.is_none());
+    let reopened = Memory::notebook(&config, [7; 32]).unwrap();
+    let list = reopened.entries("numbered", 0).unwrap();
+    let version = list["epoch"].as_i64().unwrap();
+    assert_eq!(list["rows"][0]["fact"], "Prefer numbered explanations");
+    assert_eq!(
+        reopened.entries("processor", 0).unwrap()["rows"][0]["kind"],
+        "task"
+    );
+    assert!(reopened.recall("numbered".into()).await.packet.is_some());
+    assert!(
+        reopened
+            .remove_entry(list["rows"][0]["id"].as_i64().unwrap(), version)
+            .is_ok()
+    );
+    assert!(reopened.remove_entry(2, version).is_err());
+    assert!(reopened.recall("numbered".into()).await.packet.is_none());
+    assert!(reopened.recall("processor".into()).await.packet.is_some());
+}

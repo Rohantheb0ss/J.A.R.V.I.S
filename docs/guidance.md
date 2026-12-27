@@ -27,13 +27,40 @@ The planning and rendering boundaries are intentional. Ordinary conversation kee
 - User interaction: `desktop/src/{main,App,QuickAsk,Ink,Guide}.tsx`, guide styles and tests.
 - Learning: `src/desktop/diagram.rs`, `desktop/src/{Diagram,Lesson,LessonMap,LessonTools,MathView,ModelScene,Sketch}.tsx`, geometry helpers, styles, tests and lesson JSON fixtures. See the verification record for the evidence and limits.
 
+## Windows control experiment
+
+Existing pieces included native UI Automation patterns and exact approvals on the CLI, typed Quick Ask, main-window Gemini Live, a passive state-checking guide, approved image crops and the lesson player. The experiment connects those surfaces. No external code was copied, no runtime was imported and the project license is unchanged. Each link pins the reviewed source revision.
+
+| Source | What was inspected | Decision for J.A.R.V.I.S. |
+| --- | --- | --- |
+| [DeskDive 730f43cd](https://github.com/lymvista/DeskDive/tree/730f43cd5e61c841296c78abc671389b3e62bf69) · MIT or Apache-2.0 | Windows `src/desktop/semantic/uia.rs` query helper, `win32/focus.rs`, `input.rs`, text checks, cropped grounding, WASAPI and speech endpoints | Isolate bounded read and preflight work. Recheck identity before dispatch. Use native patterns only, without hooks or physical keystrokes. |
+| [freefall d39501b3](https://github.com/walidboulanouar/freefall/tree/d39501b304e91aaad5c1e28ef16f0a8408ca9446) · MIT | Windows `clients/windows/src/{uia,background,hooks}.rs`, `win/input.rs`, `win/capture.rs`, Python decision and safety loops | Prefer target-bound UIA. Require deterministic readback and keep a precise partial receipt. Do not assume a changed value proves a correct edit. |
+| [opensky a1515a11](https://github.com/saadkamal/opensky/tree/a1515a11490d2761743d5409bae1ef1a149cd911) · MIT | `app/speech.js` partial and discard logic, Windows helper, `input-guard.js`, `pointer.js`, `screen-sample.js` | Discard stale microphone sessions. Keep speech in a draft. Local Whisper speculation does not transfer to our Gemini stream. No phrase router or cursor borrowing. |
+| [Agent-S efb19777](https://github.com/simular-ai/Agent-S/tree/efb19777848919450a6b5a74d8f256a03b1b54c4) · Apache-2.0 | Research `gui_agents/s3/agents/grounding.py` coordinate model, optional word OCR, `worker.py`, generated code in CLI, Windows `PrivateComputer.cs` guest | Treat visual marks as estimates. Keep UIA IDs for action authority. Native OCR may help scans, but no measured accuracy benefit yet. No second vision backend, guest or generated code. |
+| [openSkydive 8e89aa82](https://github.com/ThinkFlowLab/openSkydive/tree/8e89aa825adcd45db7e3a98ca5461569d0620fef) · Apache-2.0 | Bridge `jiuwen_agent.py`, `plan_runner.py` boundary and identity checks, `code_loop.py` repetition limits, Windows patches on capture and UIA | Use one bounded ordered Invoke with intermediate state checks and final display readback. Stop for dialogs or uncertainty. No new plan interpreter. |
+| [jarvis af7465f8](https://github.com/EricTechPro/jarvis/tree/af7465f849d64f9bfffef4519e50ca0d4670e23e) · AGPL-3.0 | Showcase sidecar `draw.mjs`, `tools.mjs`, `marks.mjs`, `pointing.mjs`, `areaask.mjs`, Windows `hands-win/src/select.rs`, `ink.js` beats and `ink3d.js` | Coordinate narration and steps. Keep the existing approved crop and independently checked UI state. No desktop-wide file capture, simulated click proof or showcase code. |
+
+### Safety and practical limits
+
+Guidance can observe a state change, with no proof of who caused it. Inspect one window at a time. Only unique, authorized controls can be proposed. Selection, toggling, expand or collapse, scrolling, focus and writing to an empty edit use native patterns. An Invoke without an observable display check stays unverified. An application can still activate itself. The guide and control path stop if they cannot finish their local safety checks.
+
+Physical input is outside this experiment. Enabling it would require a separate owner decision on specific allowed actions, a separate opt-in and a local preview, foreground and hit-target validation, takeover detection and cancellation that releases every held input. No fallback to guessed locations, global hooks, typed credentials or simulated clipboard input.
+
 ## Try this build
 
-Use the **JARVIS - Coach** shortcut under `target\coach` in the Quick Ask worktree. Equivalent PowerShell command from that worktree
+From this experimental checkout, after building the desktop executable
 
 ```powershell
-.\target\coach\jarvis.exe gui --allow-system-details --allow-folder-metadata --allow-google --allow-google-writes --allow-ui-inspection --allow-window-vision
+.\target\screen-control\jarvis.exe gui --allow-system-details --allow-folder-metadata --allow-google --allow-google-writes --allow-ui-inspection --allow-window-vision --allow-ui-control
 ```
+
+1. Open one Calculator in Standard mode, clear it and leave it visible beside another app. With that other app active press **Ctrl+Alt+Space**. Ask “Show me how to calculate 172 times 48 in Calculator.” You can also press the microphone, wait for Listening, speak, finish, correct the draft and send. This uses your Gemini key and native ChatGPT sign-in.
+2. Check the read-only prompt for Calculator and its actual window, including any hosted app. Allow inspection only if correct. A live guide should mark the first key and wait. No key should be pressed for you. If identification fails, summon the configured drawing shortcut over Calculator and choose **Guide this app**.
+3. Before pressing keys, type or dictate “Do it for me” in the guide. Choose **Review action**. Check the exact target, ordered 1, 7, 2, ×, 4, 8, = and the expected display. Deny anything else. You can deny once and verify the display stayed at zero. Make a fresh request to try again.
+4. Approve locally and compare the returned native receipt with **8,256** on Calculator. Esc or the configured drawing shortcut closes the overlay. Use Settings to revoke runtime access. Confirm the next attempt needs a new approval.
+5. For a new menu or list item ask again after the first approved operation. One review covers one operation or up to ten named buttons. Other pending operations require separate requests. Empty, non-sensitive edits only. A control selected by circling is restricted to that one accessible ID. Use the whole-window guide for a multi-button sequence.
+
+The guide works with an idle paired Chrome connection. Browser interaction keeps its own grants. If Calculator is obscured or minimized, restore it manually. For an icon that has no reliable UIA identity use an approved crop for a visual suggestion. Images confer no authority. Choose **Finish dictation** to get a draft or **Cancel dictation** to discard it. No transcript is sent to native ChatGPT until you explicitly submit the draft. For immediate interruption during native work use Esc, close the overlay or cancel in the assistant. Spoken intent never approves an action.
 
 Only system details and UI inspection are needed for accessible controls. Add window vision for cropped questions. The other switches preserve the usual GUI launch profile. They do not approve an operation. Finish active work and any pending pairing first. Chrome can stay connected for **Guide this app**, **Ask about control** and **Circle & explain**. For a whole-window guide, choose **Guide this app** before drawing and check the window name in the read-only approval. Ask a question to share accessible control labels and properties with ChatGPT. Close the guide to resume Chrome commands or switch modes. The launch gates, approvals and account setup are separate. Verify that Windows registered both shortcuts in Settings. If a shortcut conflicts, change its modifiers or key there. Press the same binding again to dismiss from another app. Esc works when ink or the guide has focus.
 

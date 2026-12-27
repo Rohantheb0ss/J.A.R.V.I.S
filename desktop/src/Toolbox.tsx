@@ -1,13 +1,15 @@
 import { useState } from "react";
+import { Schedules, type Editor } from "./Schedules";
 
 export type ToolData = {
   profiles: { number: number; active: boolean; label: string }[] | null;
   grants: { grant_id: string; capability: string; duration: string; scope: string }[];
-  checkpoint: null | { id?: string; plan?: string | object; state: string; resumable?: boolean; verified_steps?: number; total_steps?: number };
+  checkpoint: null | { id?: string; plan?: string | object; state: string; resumable?: boolean; requires_folder?: boolean; verified_steps?: number; total_steps?: number };
   notifications: boolean;
   memory: boolean;
   memory_text?: string;
   automation: null | {
+    editor?: Editor;
     stopped: boolean; workflows: number; schedules: number; goals: number;
     goal_list: string[]; workflow_list: string[]; schedule_list: string[];
     inbox: { id: number; label: string; detail: string }[];
@@ -19,10 +21,13 @@ export type ToolData = {
 type Props = {
   data?: ToolData;
   busy: boolean;
+  paired?:boolean;
+  productivity?:boolean;
+  children?:React.ReactNode;
   request: (request: Record<string, unknown>) => void;
 };
 
-export function Toolbox({ data, busy, request }: Props) {
+export function Toolbox({ data, busy, request, paired, productivity, children }: Props) {
   const [path, setPath] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -32,6 +37,7 @@ export function Toolbox({ data, busy, request }: Props) {
   };
   const [discard, setDiscard] = useState("");
   const checkpoint = data?.checkpoint;
+  const needsFolder=checkpoint?.requires_folder || checkpoint?.plan==="folder";
   const automation = data?.automation;
   const refresh = () => request({ action: "status" });
   return (
@@ -42,6 +48,7 @@ export function Toolbox({ data, busy, request }: Props) {
       </div>
       {data?.error && <p role="alert" className="error">{data.error}</p>}
       {data?.message && <p role="status">{data.message}</p>}
+      {children}
       {data && <>
         <h3>ChatGPT profiles</h3>
         <p>Changing profiles or signing in starts a new conversation and clears the current draft.</p>
@@ -71,16 +78,18 @@ export function Toolbox({ data, busy, request }: Props) {
           </div>
         ))}
         <h3>Worker checkpoint</h3>
+        {checkpoint?.resumable && <p>{paired?"Disconnect Chrome to resume. ":""}Review the saved plan and verified count before resuming. Completed observations stay historical. Pending reads require current access.</p>}
+        {checkpoint?.plan && typeof checkpoint.plan==="object" && <p>{Object.values(checkpoint.plan).flat().filter(v=>typeof v==="string").map(v=>v.replaceAll("_"," ")).join(" → ")}</p>}
         <p>{checkpoint?.state.replaceAll("_", " ") ?? "No saved checkpoint"}
           {checkpoint?.id && <> · {checkpoint.verified_steps} of {checkpoint.total_steps} steps verified</>}
         </p>
         {checkpoint?.id && <>
-          {checkpoint.resumable && checkpoint.plan === "folder" && (
+          {checkpoint.resumable && needsFolder && (
             <input value={path} onChange={e => setPath(e.target.value)} placeholder="Original folder path" aria-label="Original folder path" />
           )}
           <div className="skill-actions">
-            {checkpoint.resumable && <button disabled={busy || (checkpoint.plan === "folder" && !path.trim())}
-              onClick={() => request({ action: "resume", id: checkpoint.id, path: checkpoint.plan === "folder" ? path : "" })}>
+            {checkpoint.resumable && <button disabled={busy || paired || (needsFolder && !path.trim())}
+              onClick={() => request({ action: "resume", id: checkpoint.id, path: needsFolder ? path : "" })}>
               Resume
             </button>}
             {discard === checkpoint.id ? <>
@@ -102,7 +111,11 @@ export function Toolbox({ data, busy, request }: Props) {
         {automation ? <>
           <p>{automation.stopped ? "Stopped" : "Available"} · {automation.goals} goals · {automation.workflows} workflows · {automation.schedules} schedules</p>
           {!automation.stopped && <button onClick={() => request({ action: "stop_automation" })}>Stop automation</button>}
+          {automation.editor && !automation.stopped && (productivity?
+            <Schedules editor={automation.editor} busy={busy} send={command=>request({action:"schedules",request:command})}/>:
+            <p>Launch with productivity enabled to manage schedules.</p>)}
           {(["goal_list", "workflow_list", "schedule_list"] as const).map((key, i) =>
+            key==="schedule_list" && automation.editor && productivity && !automation.stopped ? null :
             automation[key]?.length > 0 && (
               <details key={key}>
                 <summary>{["Goals", "Workflows", "Schedules"][i]}</summary>

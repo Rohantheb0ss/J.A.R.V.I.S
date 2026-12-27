@@ -1,6 +1,8 @@
 //! Public text research for direct typed conversations.
 mod html;
 pub(crate) use html::email_text;
+#[cfg(feature = "desktop")]
+pub(crate) mod exa;
 mod search;
 
 use super::{
@@ -186,7 +188,18 @@ impl Transport for WindowsTransport {
     }
 }
 
+#[cfg_attr(feature = "desktop", derive(Clone, Serialize, Deserialize))]
+pub(crate) struct Secret(pub(crate) String);
+
+impl Drop for Secret {
+    fn drop(&mut self) {
+        std::mem::take(&mut self.0).into_bytes().fill(0);
+    }
+}
+
 pub(crate) struct Web {
+    #[cfg(feature = "desktop")]
+    pub(crate) exa: Option<Arc<exa::Keys>>,
     worker: Registry,
     transport: Arc<dyn Transport>,
     credential: fn(SearchProvider) -> ToolResult<String>,
@@ -198,11 +211,49 @@ impl Default for Web {
             worker: Registry::new(Default::default(), Default::default()),
             transport: Arc::new(WindowsTransport),
             credential: SearchProvider::credential,
+            #[cfg(feature = "desktop")]
+            exa: None,
         }
     }
 }
 
 impl Web {
+    fn key(&self, provider: SearchProvider) -> ToolResult<Secret> {
+        #[cfg(feature = "desktop")]
+        if provider == SearchProvider::Exa
+            && let Some(keys) = &self.exa
+        {
+            return keys.credential();
+        }
+        (self.credential)(provider).map(Secret)
+    }
+
+    // Check inactive credentials too. Resolve once per operation, never per result field.
+    fn redactor(&self, selected: Option<SearchProvider>) -> impl Fn(&str) -> bool + use<> {
+        // The caller already checks the selected secret. With a desktop
+        // override the Exa environment key may still be different.
+        let keys = [SearchProvider::Exa, SearchProvider::Brave].map(|provider| {
+            if provider == SearchProvider::Brave && Some(provider) == selected {
+                None
+            } else {
+                (self.credential)(provider).ok().map(Secret)
+            }
+        });
+        #[cfg(feature = "desktop")]
+        let local = self
+            .exa
+            .as_ref()
+            .map(|keys| keys.protected(selected == Some(SearchProvider::Exa)))
+            .unwrap_or_default();
+        move |text| {
+            #[cfg(feature = "desktop")]
+            if local.iter().flatten().any(|key| text.contains(&key.0)) {
+                return true;
+            }
+            keys.iter().flatten().any(|key| text.contains(&key.0))
+        }
+    }
+
     pub(crate) fn turn<'a>(
         &'a self,
         permissions: &'a Permissions,
@@ -320,9 +371,9 @@ impl Turn<'_> {
             return previous.clone();
         }
         let provider = self.config.search_provider;
-        let secret = (self.web.credential)(provider)?;
-        let contains_key =
-            |text: &str| text.contains(&secret) || search::contains_configured_credential(text);
+        let secret = self.web.key(provider)?;
+        let sensitive = self.web.redactor(Some(provider));
+        let contains_key = |text: &str| text.contains(&secret.0) || sensitive(text);
         if contains_key(args.query()) || args.domain().is_some_and(contains_key) {
             return Err(ToolError::Invalid(
                 "Use a public search query without credentials.",
@@ -354,7 +405,7 @@ impl Turn<'_> {
             self.web
                 .worker
                 .blocking(Some(grant.lease.clone()), move |cancel| {
-                    let response = transport.search(&request, &secret, &cancel)?;
+                    let response = transport.search(&request, &secret.0, &cancel)?;
                     cancel.check()?;
                     Ok((response, secret))
                 }),
@@ -366,14 +417,25 @@ impl Turn<'_> {
         let elapsed_ms = started.elapsed().as_millis();
         drop(grant);
         let results = match response {
-            Ok((Response::Body(body, _), secret)) => {
-                search::results(provider, &body, &secret, &args)
-            }
+            Ok((Response::Body(body, _), secret)) => search::results(
+                provider,
+                &body,
+                |text| text.contains(&secret.0) || sensitive(text),
+                &args,
+            ),
             Ok((Response::Redirect(_), _)) => Err(ToolError::WebProvider(
                 "The search provider returned an unexpected redirect.",
             )),
             Err(error) => Err(error),
         };
+        #[cfg(feature = "desktop")]
+        if provider == SearchProvider::Exa && self.web.exa.is_some() && self.recheck() {
+            match &results {
+                Ok(_) => crate::desktop::exa_check("Exa verified by an approved search."),
+                Err(ToolError::WebProvider(message)) => crate::desktop::exa_check(message),
+                Err(_) => {}
+            }
+        }
         let mut metrics = format!(
             "[web] {} ({mode}) request_attempts={} elapsed_ms={elapsed_ms}",
             provider.label(),
@@ -451,8 +513,12 @@ impl Turn<'_> {
         {
             return Ok(json!({"status":"reused","citations":[citation],"untrusted":true}));
         }
+        let sensitive = self.web.redactor(None);
         let mut visited = Vec::new();
         loop {
+            if sensitive(&url.text()) {
+                return Err(ToolError::Invalid("Use a public URL without credentials."));
+            }
             if visited.len() == 4 || visited.contains(&url) {
                 return Err(ToolError::Limit(
                     "The webpage exceeded the redirect limit or returned a loop.",
@@ -479,7 +545,7 @@ impl Turn<'_> {
                     url = next;
                 }
                 Response::Body(bytes, content_type) => {
-                    let output = self.page(url, &bytes, &content_type)?;
+                    let output = self.page(url, &bytes, &content_type, &sensitive)?;
                     self.pages.retain(|(previous, _)| *previous != original);
                     if self.pages.len() == 16 {
                         self.pages.remove(0);
@@ -525,7 +591,13 @@ impl Turn<'_> {
         .map_err(|_| ToolError::Timeout)?
     }
 
-    fn page(&mut self, url: Url, body: &[u8], content_type: &str) -> ToolResult<Value> {
+    fn page(
+        &mut self,
+        url: Url,
+        body: &[u8],
+        content_type: &str,
+        sensitive: impl Fn(&str) -> bool,
+    ) -> ToolResult<Value> {
         let page = html::extract(body, content_type, &url)?;
         let mut source = Source::new(&url, page.title, page.description, page.published_date);
         // The declaration is evidence from the page, and is never fetched or used as the citation URL.
@@ -536,6 +608,15 @@ impl Turn<'_> {
                 .unwrap_or(url)
                 .text(),
         );
+        if sensitive(&page.content)
+            || sensitive(&source.title)
+            || sensitive(&source.description)
+            || source.canonical_url.as_deref().is_some_and(sensitive)
+        {
+            return Err(ToolError::Invalid(
+                "Page withheld because it contains credentials.",
+            ));
+        }
         source.citation = self.marker();
         let mut result = json!({"untrusted":true,"source":source,
             "content":page.content,"truncated":page.truncated});

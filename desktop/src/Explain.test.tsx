@@ -41,6 +41,75 @@ it("keeps manual tools contextual and shares the selected appearance with the gu
   localStorage.removeItem("display.liquid-glass");
 });
 
+it("carries Quick Ask into read-only guidance and never submits a proposal without a local handoff",async()=>{
+  const question="Show me how to calculate 172 times 48.";
+  mock.invoke.mockImplementation(async (name,args)=>{
+    if(name==="ink_external")return true;
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_intro")return {question,review:false};
+    if(name==="guide_request")return {message:"Use the keys",control:true,watching:args.command.action==="ask"};
+    if(name==="propose_control")return {message:"Verified display change after 7 invocation(s). Display is 8,256.",finished:true};
+  });
+  await act(async()=>root.render(<InkWindow/>));
+  expect(mock.invoke.mock.calls.filter(([name])=>name==="guide_request").map(([,args])=>args.command)).toEqual([
+    {action:"inspect",area:null},{action:"ask",text:question,image:false}
+  ]);
+  expect(mock.invoke.mock.calls.some(([name])=>name==="propose_control")).toBe(false);
+  await act(async()=>button("Review action").click());
+  expect(mock.invoke).toHaveBeenCalledWith("propose_control",{text:""});
+  expect(mock.invoke.mock.calls.some(([name])=>name==="guide_decide")).toBe(false);
+  expect(document.body.textContent).toContain("8,256");
+  expect(button("Review action").disabled).toBe(true);
+});
+it("keeps the model's action suggestion as a draft and keeps controls out of crop questions",async()=>{
+  mock.invoke.mockImplementation(async name=>{
+    if(name==="ink_external")return true;
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_intro")return {question:"Choose Clear",review:true};
+    if(name==="guide_request")return {message:"Approved inspection",control:true};
+  });
+  await act(async()=>root.render(<InkWindow/>));
+  expect(document.querySelector("input")?.value).toBe("Choose Clear");
+  expect(mock.invoke.mock.calls.some(([name])=>name==="propose_control")).toBe(false);
+  await act(async()=>root.render(<Guide selection={{mode:"crop",a:[1,2],b:[30,40],scale:1}} close={()=>{}}/>));
+  expect(document.querySelector('[aria-label="Review action"]')).toBeNull();
+});
+
+it("silences playback and keeps action review unavailable while dictating",async()=>{
+  const speak=vi.fn();
+  vi.stubGlobal("speechSynthesis",{cancel:vi.fn(),speak,getVoices:()=>[{localService:true,lang:"en"}]});
+  vi.stubGlobal("SpeechSynthesisUtterance",class {});
+  mock.invoke.mockImplementation(async name=>{
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_request")return {message:"Ready",control:true,watching:true};
+    if(name==="dictate")return new Promise(()=>{});
+  });
+  await act(async()=>root.render(<Guide selection={{mode:"inspect",scale:1}} close={()=>{}}/>));
+  await act(async()=>button("Repeat").click());
+  expect(speak).toHaveBeenCalledTimes(1);
+  await act(async()=>document.querySelector<HTMLButtonElement>('[aria-label="Dictate with Gemini Live"]')!.click());
+  expect(button("Repeat").disabled).toBe(true);
+  expect(button("Resume").disabled).toBe(true);
+  expect(button("Review action").disabled).toBe(true);
+  await act(async()=>button("Repeat").click());
+  expect(speak).toHaveBeenCalledTimes(1);
+});
+
+it("preserves an interruption warning when the guide closes after action approval",async()=>{
+  mock.invoke.mockImplementation(async name=>{
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_request")return {message:"Ready",control:true,watching:false};
+    if(name==="propose_control")return new Promise(()=>{});
+  });
+  await act(async()=>root.render(<Guide selection={{mode:"inspect",scale:1,intro:{question:"Choose Clear",review:true}}} close={()=>{}}/>));
+  await act(async()=>button("Review action").click());
+  const notice=mock.listener as (event:unknown)=>void;
+  await act(async()=>notice({payload:{kind:"guide_approval",id:"a",preview:"Clear"}}));
+  await act(async()=>button("Approve").click());
+  await act(async()=>notice({payload:{kind:"guide_ended"}}));
+  expect(document.body.textContent).toContain("may have occurred");
+});
+
 it("shows the action first and keeps the verification message separate",async()=>{
   mock.invoke.mockImplementation(async name=>name==="ink_board"?[0,0]:{
     message:"1 / 7 · Waiting for the expected change",step:"Choose 1",watching:true
@@ -199,4 +268,41 @@ it("renders only the current strokes in the noninteractive marker and drops them
   mock.invoke.mockResolvedValue([]);
   await act(async()=>{mock.listener()});
   expect(document.querySelector(".pen-line")).toBeNull();
+});
+
+
+it("finds a control and compares inspections without model or action requests",async()=>{
+  mock.invoke.mockImplementation(async (name,args)=>{
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_request")return {message:args.command.action,watching:false,control:true};
+  });
+  await act(async()=>root.render(<Guide selection={{mode:"inspect",scale:window.devicePixelRatio}} close={()=>{}}/>));
+  await act(async()=>button("What changed?").click());
+  await act(async()=>button("Find a control").click());
+  const input=document.querySelector<HTMLInputElement>('[aria-label="Exact control label"]')!;
+  await act(async()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"Clear");
+    input.dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  await act(async()=>button("Find").click());
+  const commands=mock.invoke.mock.calls.filter(([name])=>name==="guide_request").map(([,arg])=>arg.command);
+  expect(commands).toEqual([{action:"inspect",area:null},{action:"changes"},{action:"locate",label:"Clear"}]);
+  expect(mock.invoke.mock.calls.some(([name])=>name==="propose_control")).toBe(false);
+});
+
+it("requires a fresh local review for every remaining guide operation",async()=>{
+  mock.invoke.mockImplementation(async (name,args)=>{
+    if(name==="ink_external")return true;
+    if(name==="ink_board")return [0,0];
+    if(name==="guide_intro")return {question:"Expand the menu then choose an item.",review:false};
+    if(name==="guide_request")return {message:"Find the menu",control:true,watching:args.command.action==="ask"};
+    if(name==="propose_control")return {message:"Partial workflow. Verified expand.",pending:["select"],finished:false};
+  });
+  await act(async()=>root.render(<InkWindow/>));
+  await act(async()=>button("Review action").click());
+  expect(mock.invoke.mock.calls.filter(([name])=>name==="propose_control")).toHaveLength(1);
+  expect(button("Review next action").disabled).toBe(false);
+  await act(async()=>button("Review next action").click());
+  expect(mock.invoke.mock.calls.filter(([name])=>name==="propose_control")).toHaveLength(2);
+  expect(mock.invoke.mock.calls.some(([name])=>name==="guide_decide")).toBe(false);
 });

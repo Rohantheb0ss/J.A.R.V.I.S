@@ -1,4 +1,43 @@
 use super::*;
+#[test]
+fn guide_local_lookup_is_read_only_and_rechecks_identity() {
+    let mut o = sample();
+    let mut walk = locate(&o, " one ").unwrap();
+    let update = walk.tick(&o).unwrap();
+    assert_eq!(update.rect, Some([-740, 100, 60, 50]));
+    assert!(update.watching && !update.finished && !update.control);
+    assert!(locate(&o, "on").is_err());
+    o.nodes[0]["name"] = json!("Two");
+    assert!(walk.tick(&o).is_err());
+    let mut other = o.nodes[0].clone();
+    other["element_id"] = json!("u3");
+    o.nodes.push(other);
+    assert!(locate(&o, "Two").is_err());
+    for cmd in [
+        Command::Changes,
+        Command::Locate {
+            label: "Two".into(),
+        },
+    ] {
+        assert!(Mode::Controls.allows(&cmd) && !Mode::Crop.allows(&cmd));
+        assert!(cmd.start_mode().is_none());
+    }
+}
+#[test]
+fn guide_local_diff_checks_selected_state_and_partial_coverage() {
+    let mut o = sample();
+    let mut previous = ControlView::observe(&o);
+    o.nodes.reverse();
+    assert!(previous.compare(&o).contains("No change"));
+    o.nodes[0]["name"] = json!("Display is 1");
+    o.nodes[1]["selected"] = json!(true);
+    o.truncated = true;
+    let diff = previous.compare(&o);
+    assert!(diff.contains("Before · Display is 0") && diff.contains("Now · Display is 1"));
+    assert!(diff.contains("selected") && diff.contains("Partial view") && !diff.contains("u2"));
+    assert!(previous.compare(&o).contains("No change"));
+}
+
 pub(super) fn sample() -> Observation {
     Observation {
         window: "w1".into(),
@@ -9,6 +48,23 @@ pub(super) fn sample() -> Observation {
             json!({"element_id":"u2","type":"text","automation_id":"display","name":"Display is 0","bounds":[-700,70,-520,90]}),
         ],
     }
+}
+#[test]
+fn guidance_handoff_cannot_substitute_a_similarly_named_or_disabled_control() {
+    let mut o = sample();
+    let selected = identity(&o.nodes[0]);
+    let mut other = o.nodes[0].clone();
+    other["element_id"] = json!("other");
+    o.nodes.push(other);
+    assert_eq!(selected_id(Some(&selected), &o).unwrap(), Some("u1"));
+    o.nodes[0]["name"] = json!("One new");
+    assert!(selected_id(Some(&selected), &o).is_err());
+    o.nodes.remove(0);
+    assert!(selected_id(Some(&selected), &o).is_err());
+    let mut o = sample();
+    let site = Site::new(&o, [-760, 90, 100, 80]);
+    o.nodes[0]["enabled"] = json!(false);
+    assert!(site.check(&o).is_err());
 }
 fn plan() -> Plan {
     serde_json::from_value(json!({"answer":"Use the keypad.","steps":[{"target":"u1","instruction":"Choose 1","watch":"u2","state":"number","expected":"1"}]})).unwrap()
@@ -101,6 +157,11 @@ fn guidance_calculator_checks_each_result_and_never_counts_the_wrong_button_or_s
         o.nodes[1]["name"] = json!("Display is 9");
         assert!(walk.tick(&o).unwrap().watching);
         assert_eq!(walk.index, i);
+        assert_eq!(walk.progress()["remaining"], 7 - i);
+        assert_eq!(
+            walk.progress()["current"],
+            payload["steps"][i]["instruction"]
+        );
         if i == 3 {
             o.nodes[2]["name"] = json!("Expression is 172 ×");
         } else if i == 6 {
@@ -138,6 +199,7 @@ async fn guidance_paired_chrome_routes_control_questions_through_window_checks()
         ui: &ui,
         broker: &broker,
         chat: &mut chat,
+        control: true,
         config: &config,
     };
     // A stale window grant must stop both requests before any inspection or inference.
@@ -146,14 +208,24 @@ async fn guidance_paired_chrome_routes_control_questions_through_window_checks()
         hwnd: 0,
         window: "window-1".into(),
         grant: "expired".into(),
+        baseline: Default::default(),
         selected: None,
         prior: String::new(),
+        objective: String::new(),
+        continuation: Continuation::default(),
         image: None,
         drawing: None,
         walk: None,
     };
     let (_stop, mut signal) = watch::channel(0);
     for cmd in [
+        Command::Changes,
+        Command::Locate {
+            label: "One".into(),
+        },
+        Command::Propose {
+            text: "Do it".into(),
+        },
         Command::Inspect { area: None },
         Command::Inspect {
             area: Some([0, 0, 20, 20]),
@@ -192,6 +264,18 @@ fn guidance_disclosure_and_followups_are_bound_to_the_opening_command() {
     );
     assert!(picture.preview("Calculator").contains("separate approval"));
     assert!(!picture.allows(&inspect));
+    let action = Command::Propose {
+        text: "Do it".into(),
+    };
+    assert!(action.start_mode().is_none());
+    assert!(!picture.allows(&action));
+    assert!(serde_json::from_value::<Command>(json!({"action":"propose","text":"do it"})).is_err());
+    assert!(
+        serde_json::from_value::<Command>(
+            json!({"action":"ask","text":"do it","image":false,"approved":true})
+        )
+        .is_err()
+    );
     assert!(!controls.allows(&crop));
     for image in [false, true] {
         let question = Command::Ask {
@@ -245,4 +329,25 @@ fn guidance_teardown_preserves_only_the_launch_policy() {
     ] {
         assert!(serde_json::from_value::<Input>(input).is_err());
     }
+}
+
+#[test]
+fn continuation_requires_verified_prefix_and_exact_unexecuted_sequence() {
+    let mut steps = Continuation::default();
+    steps.update(
+        "expand",
+        vec!["select", "scroll_down"],
+        "Partial workflow. Verified expand on control.",
+    );
+    assert_eq!(steps.verified, ["expand"]);
+    assert!(steps.accepts("select", &["scroll_down"]));
+    assert!(!steps.accepts("expand", &["select", "scroll_down"]));
+    assert!(!steps.accepts("select", &[]));
+    steps.update(
+        "select",
+        vec!["scroll_down"],
+        "Partial workflow. Unverified selection.",
+    );
+    assert!(steps.pending.is_empty());
+    assert!(steps.verified.is_empty());
 }

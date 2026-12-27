@@ -1,4 +1,141 @@
 use super::*;
+
+#[cfg(feature = "desktop")]
+mod desktop_schedules {
+    use super::*;
+    use serde_json::{Value, json};
+    fn send(panel: &mut desktop::Panel, config: &Config, val: Value) -> Result<&'static str> {
+        panel.dispatch(config, serde_json::from_value(val).unwrap())
+    }
+    fn draft() -> Value {
+        json!({"operation":"save","what":{"kind":"reminder","message":"Test reminder"},"when":{"kind":"interval","minutes":2}})
+    }
+    fn preview(panel: &mut desktop::Panel, config: &Config, store: &store::Store) -> Value {
+        send(
+            panel,
+            config,
+            json!({"operation":"review","key":{"id":1,"version":1},"days":1}),
+        )
+        .unwrap();
+        let review = panel.status(&store.snapshot().unwrap())["review"].clone();
+        assert!(review["entry"]["next"].as_u64().unwrap() > now());
+        assert!(
+            store.snapshot().unwrap().schedules[0]
+                .authorized_until
+                .is_none()
+        );
+        json!({"operation":"approve","token":review["token"]})
+    }
+    #[tokio::test]
+    async fn draft_review_pause_and_runner_reuse_existing_store() {
+        let (_dir, c, s) = fixture();
+        let mut p = desktop::Panel::default();
+        send(&mut p, &c, draft()).unwrap();
+        assert!(send(&mut p, &c, json!({"operation":"start"})).is_err());
+        let enable = preview(&mut p, &c, &s);
+        send(&mut p, &c, enable.clone()).unwrap();
+        assert!(send(&mut p, &c, enable).is_err());
+        assert!(p.wake().is_none());
+        send(&mut p, &c, json!({"operation":"start"})).unwrap();
+        assert!(s.lock("scheduler").is_err());
+        s.edit(|state| {
+            state.schedules[0].next = Some(now());
+            Ok(())
+        })
+        .unwrap();
+        let state = s.snapshot().unwrap();
+        assert!(p.status(&state)["running"] == true);
+        let lock = s.lock("execution").unwrap();
+        assert!(!p.start_due(&c).unwrap().await.unwrap().unwrap());
+        assert!(s.snapshot().unwrap().inbox.is_empty());
+        p.status(&s.snapshot().unwrap());
+        p.backoff();
+        assert!(p.start_due(&c).is_none());
+        drop(lock);
+        p.status(&s.snapshot().unwrap());
+        assert!(p.start_due(&c).unwrap().await.unwrap().unwrap());
+        assert!(p.start_due(&c).is_none());
+        assert_eq!(s.snapshot().unwrap().inbox.len(), 1);
+        send(
+            &mut p,
+            &c,
+            json!({"operation":"pause","key":{"id":1,"version":2}}),
+        )
+        .unwrap();
+        let state = s.snapshot().unwrap();
+        assert!(state.schedules[0].next.is_none());
+        assert!(p.status(&state)["running"] == false);
+        assert!(s.lock("scheduler").is_ok());
+        assert!(state.schedules[0].last.is_some());
+    }
+    #[test]
+    fn edits_revocation_and_stop_invalidate_exact_review() {
+        let (_dir, c, s) = fixture();
+        let mut p = desktop::Panel::default();
+        send(&mut p, &c, draft()).unwrap();
+        let enable = preview(&mut p, &c, &s);
+        p.clear();
+        assert!(send(&mut p, &c, enable).is_err());
+        let enable = preview(&mut p, &c, &s);
+        stop(&c).unwrap();
+        s.edit(|state| {
+            state.stop = false;
+            Ok(())
+        })
+        .unwrap();
+        assert!(send(&mut p, &c, enable).is_err());
+        let enable = preview(&mut p, &c, &s);
+        let mut edit = draft();
+        edit["edit"] = json!({"id":1,"version":1});
+        edit["what"]["message"] = json!("Different reminder");
+        send(&mut desktop::Panel::default(), &c, edit.clone()).unwrap();
+        assert!(send(&mut p, &c, enable).is_err());
+        assert!(send(&mut p, &c, edit).is_err());
+        assert!(
+            s.snapshot().unwrap().schedules[0]
+                .authorized_until
+                .is_none()
+        );
+    }
+    #[test]
+    fn accepts_fixed_readings_and_rejects_untrusted_schedule_input() {
+        let (_dir, c, s) = fixture();
+        let mut p = desktop::Panel::default();
+        let mut bad = draft();
+        bad["when"]["minutes"] = json!(0);
+        assert!(send(&mut p, &c, bad).is_err());
+        let mut bad = draft();
+        bad["when"] = json!({"kind":"wall","time":"10:30","weekday":7});
+        assert!(send(&mut p, &c, bad).is_err());
+        let mut bad = draft();
+        bad["authorized_until"] = json!(now() + 100);
+        assert!(serde_json::from_value::<desktop::Command>(bad).is_err());
+        let mut v = draft();
+        v["what"] = json!({"kind":"workflow","name":"status","revision":1});
+        assert!(send(&mut p, &c, v.clone()).is_err());
+        s.edit(|state| {
+            state.workflows.push(Workflow {
+                name: "status".into(),
+                revision: 1,
+                plan: plan(&[Action::Memory, Action::Cpu]),
+            });
+            Ok(())
+        })
+        .unwrap();
+        send(&mut p, &c, v).unwrap();
+        let enable = preview(&mut p, &c, &s);
+        assert_eq!(
+            p.status(&s.snapshot().unwrap())["review"]["actions"],
+            json!(["memory", "cpu"])
+        );
+        s.edit(|state| {
+            state.workflows[0].revision = 2;
+            Ok(())
+        })
+        .unwrap();
+        assert!(send(&mut p, &c, enable).is_err());
+    }
+}
 use crate::{
     config::Config,
     permissions::Permissions,

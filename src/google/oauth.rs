@@ -175,6 +175,8 @@ pub(super) struct Connection {
 pub(crate) struct CalendarStatus {
     pub reads: bool,
     pub writes: bool,
+    pub gmail_writes: bool,
+    pub can_enable_gmail: bool,
     pub message: &'static str,
     pub action: Option<&'static str>,
 }
@@ -185,6 +187,8 @@ pub(crate) fn calendar_setup(enabled: bool, writes_enabled: bool) -> CalendarSta
         return CalendarStatus {
             reads: false,
             writes: false,
+            gmail_writes: false,
+            can_enable_gmail: false,
             message: "Google access is off for this session. Enable Google access at launch to connect.",
             action: None,
         };
@@ -194,6 +198,8 @@ pub(crate) fn calendar_setup(enabled: bool, writes_enabled: bool) -> CalendarSta
         Err(_) => CalendarStatus {
             reads: false,
             writes: false,
+            gmail_writes: false,
+            can_enable_gmail: false,
             message: "The protected Google credential store is unavailable. Close other sessions and try again.",
             action: None,
         },
@@ -232,6 +238,8 @@ impl State {
             action,
             reads,
             writes: reads && writes_enabled && self.writes().calendar,
+            gmail_writes: reads && writes_enabled && self.writes().gmail,
+            can_enable_gmail: reads && writes_enabled && !self.writes().gmail,
         }
     }
     pub(super) fn writes(&self) -> Writes {
@@ -637,16 +645,31 @@ async fn login(
 }
 
 #[cfg(feature = "desktop")]
+#[derive(Clone, Copy)]
+pub(crate) enum DesktopConsent {
+    Google,
+    GmailCompose,
+}
+
+#[cfg(feature = "desktop")]
 pub(crate) async fn connect_desktop(
     writes_enabled: bool,
+    consent: DesktopConsent,
     stop: &mut tokio::sync::watch::Receiver<u64>,
 ) -> Result<()> {
     let vault = Vault::open_google()?;
-    connect(&vault, &Transport::default(), writes_enabled, stop, |url| {
-        open_browser(url)?;
-        crate::desktop::google_waiting(DESKTOP_WAIT.as_secs());
-        Ok(())
-    })
+    connect(
+        &vault,
+        &Transport::default(),
+        writes_enabled,
+        consent,
+        stop,
+        |url| {
+            open_browser(url)?;
+            crate::desktop::google_waiting(DESKTOP_WAIT.as_secs());
+            Ok(())
+        },
+    )
     .await
 }
 
@@ -655,15 +678,22 @@ async fn connect(
     vault: &Vault,
     transport: &Transport,
     writes_enabled: bool,
+    consent: DesktopConsent,
     stop: &mut tokio::sync::watch::Receiver<u64>,
     open: impl FnOnce(&str) -> Result<()>,
 ) -> Result<()> {
     let lock = vault.lock()?;
     let mut saved: State = lock.load_value()?;
-    if saved.calendar_status(writes_enabled).action.is_none() {
-        return Err(Error::Setup(
-            "Google is already connected for this session.".into(),
-        ));
+    let status = saved.calendar_status(writes_enabled);
+    let mut writes = saved.writes();
+    match consent {
+        DesktopConsent::Google if status.action.is_some() => writes.calendar = writes_enabled,
+        DesktopConsent::GmailCompose if status.can_enable_gmail => writes.gmail = true,
+        _ => {
+            return Err(Error::Setup(
+                "This Google authorization is unavailable or already enabled.".into(),
+            ));
+        }
     }
     let client = match saved.client.take() {
         Some(client) => client,
@@ -677,10 +707,6 @@ async fn connect(
     if stop.has_changed().unwrap_or(true) {
         return Err(Error::Cancelled);
     }
-    let writes = Writes {
-        gmail: saved.writes().gmail,
-        calendar: writes_enabled,
-    };
     let connection = authorize(transport, &client, writes, DESKTOP_WAIT, open, async {
         let _ = stop.changed().await;
         Ok(())
@@ -695,7 +721,7 @@ async fn connect(
         .is_some_and(|old| old.account.subject != connection.account.subject)
     {
         return Err(Error::Setup(
-            "Choose the same Google account to enable Calendar writes.".into(),
+            "Choose the same Google account to update Google permissions.".into(),
         ));
     }
     saved.client = Some(client);
@@ -838,19 +864,32 @@ mod tests {
     #[cfg(feature = "desktop")]
     #[tokio::test]
     async fn desktop_google_login_refreshes_calendar_without_switching_accounts() {
+        use DesktopConsent::{GmailCompose, Google};
         use std::io::Write;
-        for (signed_in, writes_enabled, subject) in [
-            (false, true, "subject"),
-            (false, false, "subject"),
-            (true, true, "subject"),
-            (true, true, "different-account"),
+        for (signed_in, writes_enabled, subject, consent, previous_calendar) in [
+            (false, true, "subject", Google, false),
+            (false, false, "subject", Google, false),
+            (true, true, "subject", Google, false),
+            (true, true, "different-account", Google, false),
+            (true, true, "subject", GmailCompose, false),
+            (true, true, "subject", GmailCompose, true),
+            (true, true, "different-account", GmailCompose, true),
         ] {
             let (_tmp, vault) = temp_vault();
             let mut saved = fixture_state(0);
             if !signed_in {
                 saved.connection = None;
             }
-            assert!(saved.calendar_status(writes_enabled).action.is_some());
+            let gmail = matches!(consent, GmailCompose);
+            if previous_calendar {
+                saved.connection.as_mut().unwrap().tokens.writes.calendar = true;
+            }
+            if gmail {
+                assert!(saved.calendar_status(writes_enabled).can_enable_gmail);
+                assert!(!saved.calendar_status(false).can_enable_gmail);
+            } else {
+                assert!(saved.calendar_status(writes_enabled).action.is_some());
+            }
             vault.lock().unwrap().save_value(&saved).unwrap();
             let mock = Rc::new(RefCell::new(Mock::default()));
             let transport = Transport {
@@ -858,8 +897,12 @@ mod tests {
                 ..Default::default()
             };
             let writes = Writes {
-                gmail: false,
-                calendar: writes_enabled,
+                gmail,
+                calendar: if gmail {
+                    previous_calendar
+                } else {
+                    writes_enabled
+                },
             };
             mock.borrow_mut().reply(
                 200,
@@ -875,10 +918,10 @@ mod tests {
                 }),
             );
             let (_tx, mut stop) = tokio::sync::watch::channel(0);
-            let result = connect(&vault, &transport, writes_enabled, &mut stop, |url| {
+            let result = connect(&vault, &transport, writes_enabled, consent, &mut stop, |url| {
                 assert!(url.contains(&form(&[("scope", &writes.scopes())])));
-                assert_eq!(url.contains("calendar.events.owned"), writes_enabled);
-                assert!(!url.contains("gmail.compose"));
+                assert_eq!(url.contains("calendar.events.owned"), writes.calendar);
+                assert_eq!(url.contains("gmail.compose"), gmail);
                 let state = url.split("state=").nth(1).unwrap().split('&').next().unwrap();
                 let port = url.split("127.0.0.1%3A").nth(1).unwrap().split('%').next().unwrap().parse::<u16>().unwrap();
                 let mut socket = std::net::TcpStream::connect((Ipv4Addr::LOCALHOST, port))?;
@@ -889,11 +932,18 @@ mod tests {
             if subject == "different-account" {
                 assert!(result.is_err());
                 assert!(current.account().unwrap() == saved.account().unwrap());
-                assert!(!current.writes().calendar);
+                assert!(current.writes() == saved.writes());
             } else {
                 result.unwrap();
                 assert!(current.writes() == writes);
-                assert!(current.calendar_status(writes_enabled).action.is_none());
+                let status = current.calendar_status(writes_enabled);
+                if gmail {
+                    assert!(status.gmail_writes && !status.can_enable_gmail);
+                    assert_eq!(status.writes, previous_calendar);
+                } else {
+                    assert!(status.action.is_none());
+                    assert!(!status.gmail_writes);
+                }
             }
             assert!(matches!(
                 mock.borrow().endpoints.as_slice(),
@@ -929,10 +979,17 @@ mod tests {
         vault.lock().unwrap().save_value(&saved).unwrap();
         let (tx, mut stop) = tokio::sync::watch::channel(0);
         let transport = Transport::default();
-        let result = connect(&vault, &transport, true, &mut stop, |_| {
-            tx.send_replace(1);
-            Ok(())
-        })
+        let result = connect(
+            &vault,
+            &transport,
+            true,
+            DesktopConsent::Google,
+            &mut stop,
+            |_| {
+                tx.send_replace(1);
+                Ok(())
+            },
+        )
         .await;
         assert!(matches!(result, Err(Error::Cancelled)));
         assert_eq!(transport.attempts.get(), 0);

@@ -1,5 +1,7 @@
 //! Foreground UI Automation for a locally approved application window.
 mod control;
+mod helper;
+pub(crate) use helper::inspection_helper;
 #[cfg(feature = "desktop")]
 pub(crate) mod guidance;
 pub(crate) use control::STALE_ACTION;
@@ -21,7 +23,7 @@ use crate::{
     terminal::safe_text,
 };
 pub(super) use control::action_properties;
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::{HashMap, HashSet, VecDeque},
@@ -56,7 +58,7 @@ pub(super) fn properties() -> Value {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Args {
     window_id: String,
@@ -282,8 +284,9 @@ impl Turn<'_> {
             return bounded_discovery(result, self.cap);
         }
 
-        let args: Args = arguments(&call.arguments)?;
+        let mut args: Args = arguments(&call.arguments)?;
         let limits = args.limits(self.cap)?;
+        args.max_bytes = Some(limits.bytes);
         if self
             .bound
             .as_ref()
@@ -306,7 +309,12 @@ impl Turn<'_> {
         let mut result = tokio::time::timeout(
             self.timeout,
             self.session.registry.blocking(Some(lease), move |cancel| {
-                inspect(target, &args, limits, grant, &refs, &cancel, deadline)
+                let mut pending = refs.lock().unwrap().clone();
+                let result =
+                    helper::tree(&target, args, grant, &mut pending, false, &cancel, deadline)?;
+                checkpoint(&cancel, deadline)?;
+                *refs.lock().unwrap() = pending;
+                Ok(result)
             }),
         )
         .await
@@ -444,7 +452,7 @@ fn bounded_discovery(mut result: Value, cap: usize) -> ToolResult<Value> {
     Ok(result)
 }
 
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct Element {
     window: String,
     grant: String,
@@ -452,7 +460,7 @@ struct Element {
     runtime: Vec<i32>,
 }
 
-#[derive(Clone, Default)]
+#[derive(Clone, Default, Serialize, Deserialize)]
 struct References {
     next: u64,
     roots: HashMap<String, (String, Vec<i32>)>,
@@ -494,24 +502,6 @@ impl References {
         self.next += 1;
         self.elements.push_back((id, entry));
     }
-}
-
-fn inspect(
-    target: InspectionTarget,
-    args: &Args,
-    limits: Limits,
-    grant: String,
-    refs: &Mutex<References>,
-    cancel: &ToolCancellation,
-    deadline: Instant,
-) -> ToolResult<Value> {
-    let mut pending = refs.lock().unwrap().clone();
-    let result = with_reader(&target, cancel, deadline, |client, reader| {
-        let root = reader.probe(|| client.window(reader.hwnd))?;
-        read_tree(root, reader, args, limits, &grant, &mut pending)
-    })?;
-    *refs.lock().unwrap() = pending;
-    Ok(result)
 }
 
 fn with_reader<T>(
@@ -578,7 +568,7 @@ fn read_tree(
         .map(|id| pending.resolve(&args.window_id, grant, id))
         .transpose()?;
     let (item, mut path) = if let Some(reference) = reference {
-        let node = reader.resolve(root, &reference)?;
+        let node = reader.resolve(root, &reference.path, &reference.runtime)?;
         (node, reference.path)
     } else {
         (root, Vec::new())
@@ -632,10 +622,13 @@ impl Reader<'_> {
     }
 
     fn eligible(&self, item: &Object) -> ToolResult<bool> {
-        if self.probe(|| item.pid())? as u32 != self.pid
-            || self.probe(|| item.password())?
-            || self.probe(|| item.offscreen())?
-        {
+        Ok(self.belongs(item)?
+            && !self.probe(|| item.password())?
+            && !self.probe(|| item.offscreen())?)
+    }
+
+    fn belongs(&self, item: &Object) -> ToolResult<bool> {
+        if self.probe(|| item.pid())? as u32 != self.pid {
             return Ok(false);
         }
         let handle = self.probe(|| item.handle())?;
@@ -653,8 +646,8 @@ impl Reader<'_> {
         self.probe(|| self.walker.neighbor(item, child))
     }
 
-    fn resolve(&self, mut item: Object, reference: &Element) -> ToolResult<Object> {
-        for &index in &reference.path {
+    fn resolve(&self, mut item: Object, path: &[usize], runtime: &[i32]) -> ToolResult<Object> {
+        for &index in path {
             let mut next = self.adjacent(&item, true)?.ok_or(ToolError::StaleTarget)?;
             for _ in 0..index {
                 next = self.adjacent(&next, false)?.ok_or(ToolError::StaleTarget)?;
@@ -664,8 +657,8 @@ impl Reader<'_> {
             }
             item = next;
         }
-        if self.probe(|| item.runtime_id())? != reference.runtime
-            || (self.raw && !reference.path.is_empty() && !self.probe(|| item.is_control())?)
+        if self.probe(|| item.runtime_id())? != runtime
+            || (self.raw && !path.is_empty() && !self.probe(|| item.is_control())?)
         {
             return Err(ToolError::StaleTarget);
         }

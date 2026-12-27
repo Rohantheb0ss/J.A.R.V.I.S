@@ -92,9 +92,11 @@ impl Action {
                 drive_letter.is_none_or(|value| value.is_ascii_alphabetic())
             }
             Self::Memory | Self::Cpu => true,
-            Self::InspectFolder => prior.is_empty(),
+            Self::InspectFolder => !prior
+                .iter()
+                .any(|step| matches!(step.action, Self::InspectFolder)),
             Self::SummarizeFolder => {
-                matches!(prior, [step] if matches!(step.action, Self::InspectFolder))
+                matches!(prior.last(), Some(step) if matches!(step.action, Self::InspectFolder))
             }
         }
     }
@@ -134,7 +136,10 @@ impl Plan {
             || steps.is_empty()
             || steps.len() > MAX_STEPS
             || steps.iter().enumerate().any(|(index, step)| {
-                !valid_label(step.description) || !step.action.valid_after(&steps[..index])
+                !valid_label(step.description)
+                    || !step.action.valid_after(&steps[..index])
+                    || (matches!(step.action, Action::InspectFolder)
+                        && !matches!(steps.get(index + 1), Some(next) if matches!(next.action, Action::SummarizeFolder)))
             })
         {
             return None;
@@ -181,14 +186,13 @@ pub(crate) struct PlanReport {
 
 impl PlanReport {
     pub(crate) fn folder_files(&self) -> Option<&[folder::FileSize]> {
-        let StepState::Completed {
-            result: Evidence::Folder { folder_scan },
-            ..
-        } = &self.steps.first()?.outcome
-        else {
-            return None;
-        };
-        folder_scan.largest_files.as_deref()
+        self.steps.iter().find_map(|step| match &step.outcome {
+            StepState::Completed {
+                result: Evidence::Folder { folder_scan },
+                ..
+            } => folder_scan.largest_files.as_deref(),
+            _ => None,
+        })
     }
 }
 
@@ -221,6 +225,20 @@ pub(crate) enum StepState {
     Uncertain {
         issue: &'static str,
     },
+}
+
+impl StepState {
+    pub(crate) fn is_partial(&self) -> bool {
+        let Self::Completed { result, .. } = self else {
+            return false;
+        };
+        match result {
+            Evidence::Folder { folder_scan } => folder_scan.partial(),
+            Evidence::FolderSummary { folder_summary } => folder_summary.partial,
+            Evidence::Storage(storage) => storage.partial,
+            _ => false,
+        }
+    }
 }
 
 pub(crate) fn demo() -> Plan {
@@ -286,20 +304,7 @@ pub(crate) fn system_demo() -> Plan {
 }
 
 fn folder_template() -> Plan {
-    Plan::new(
-        "Inspect and summarize an approved folder.",
-        vec![
-            Step {
-                description: "Inventory authorized filesystem metadata",
-                action: Action::InspectFolder,
-            },
-            Step {
-                description: "Summarize the verified folder evidence",
-                action: Action::SummarizeFolder,
-            },
-        ],
-    )
-    .expect("valid folder worker template")
+    proposal::ordered(&[proposal::Inspection::Folder]).expect("valid folder worker template")
 }
 
 pub(crate) fn folder_plan(input: &str, private: bool) -> Result<Plan, &'static str> {
@@ -391,9 +396,8 @@ pub(super) async fn run(
         }),
         async |tool: Tool, args: Value| {
             tokio::time::timeout(tool.budget(tool_secs), async {
-                if matches!(tool, Tool::AnalyzeStorage)
-                    && let Some((access, _)) = &access
-                {
+                if matches!(tool, Tool::AnalyzeStorage) {
+                    let (access, _) = access.as_ref().ok_or(ToolError::Denied)?;
                     folder::inspect(&registry, reporter.clone(), access.clone()).await
                 } else {
                     registry.execute(tool, args.to_string()).await
@@ -462,6 +466,66 @@ fn checkpoint_failed(message: &'static str) -> Outcome {
     Outcome::Failed(TaskError::new(TaskErrorKind::Checkpoint, message))
 }
 
+#[derive(Default)]
+struct Readings {
+    numbers: [Option<f64>; MAX_STEPS],
+    folder_scan: Option<folder::Observation>,
+    historical_scan_ms: Option<u64>,
+    lines: Vec<String>,
+}
+
+impl Readings {
+    // Use the same reduction for the committed prefix and new receipts. A
+    // newly computed summary can still describe a historical inventory.
+    fn record(&mut self, index: usize, state: &StepState, historical: bool) {
+        let StepState::Completed {
+            result,
+            observed_unix_ms,
+        } = state
+        else {
+            return;
+        };
+        self.numbers[index] = result.number();
+        let mut historical_ms = historical.then_some(*observed_unix_ms);
+        let line = match result {
+            Evidence::Folder { folder_scan } => {
+                self.folder_scan = Some(folder_scan.clone());
+                self.historical_scan_ms = historical_ms;
+                return;
+            }
+            Evidence::FolderSummary {
+                folder_summary: summary,
+            } => {
+                historical_ms = self.historical_scan_ms;
+                let coverage = if state.is_partial() {
+                    "Partial inventory"
+                } else {
+                    "Complete inventory within the approved scope"
+                };
+                let mut text = format!(
+                    "{coverage}. Measured {} logical bytes across {} eligible files. Read-only.",
+                    summary.logical_bytes, summary.files
+                );
+                if let Some((category, bytes)) = &summary.largest_category {
+                    use std::fmt::Write as _;
+                    let _ = write!(text, " Largest category: {category}, {bytes} bytes.");
+                }
+                text
+            }
+            _ => {
+                let Some(line) = result.resource_line() else {
+                    return;
+                };
+                line
+            }
+        };
+        self.lines.push(match historical_ms {
+            Some(ms) => format!("Historical reading (Unix ms {ms}): {line}"),
+            None => line,
+        });
+    }
+}
+
 async fn drive(
     plan: &Plan,
     reporter: &Reporter,
@@ -470,16 +534,7 @@ async fn drive(
     folder_cancel: Option<ToolCancellation>,
     mut execute: impl AsyncFnMut(Tool, Value) -> ToolResult<Value>,
 ) -> Outcome {
-    let mut verified = [None; MAX_STEPS];
-    let resource_summary = plan.steps.iter().all(|step| {
-        matches!(
-            step.action,
-            Action::Memory | Action::Cpu | Action::Storage { .. }
-        )
-    });
-    let mut readings = Vec::new();
-    let mut folder_scan = None;
-    let mut folder_summary = None;
+    let mut readings = Readings::default();
     let check_folder = || {
         folder_cancel
             .as_ref()
@@ -492,24 +547,12 @@ async fn drive(
     if let Some(saved) = &checkpoint {
         start = saved.completed().len();
         for (index, observation) in saved.completed().iter().enumerate() {
-            verified[index] = observation.result.number();
-            if resource_summary && let Some(line) = observation.result.resource_line() {
-                readings.push(format!(
-                    "Historical reading (Unix ms {}): {line}",
-                    observation.observed_unix_ms
-                ));
-            }
-            if let Evidence::Folder { folder_scan: hit } = &observation.result {
-                folder_scan = Some(hit.clone());
-            }
-            reporter.worker_step(
-                index,
-                StepState::Completed {
-                    result: observation.result.clone(),
-                    observed_unix_ms: observation.observed_unix_ms,
-                },
-                true,
-            );
+            let state = StepState::Completed {
+                result: observation.result.clone(),
+                observed_unix_ms: observation.observed_unix_ms,
+            };
+            readings.record(index, &state, true);
+            reporter.worker_step(index, state, true);
         }
     }
     for (index, &step) in plan.steps.iter().enumerate().skip(start) {
@@ -539,12 +582,12 @@ async fn drive(
         let state = match (check_folder(), step.action.tool()) {
             (Err(error), _) => step_result(step.action, Err(error)),
             (Ok(()), Some(tool)) => {
-                let response = execute(tool, step.action.arguments(&verified)).await;
+                let response = execute(tool, step.action.arguments(&readings.numbers)).await;
                 #[cfg(test)]
                 checkpoint::crash::boundary("tool_returned");
                 step_result(step.action, check_folder().and(response))
             }
-            (Ok(()), None) => match &folder_scan {
+            (Ok(()), None) => match &readings.folder_scan {
                 Some(scan) => StepState::Completed {
                     result: Evidence::FolderSummary {
                         folder_summary: scan.summarize(),
@@ -556,19 +599,7 @@ async fn drive(
                 },
             },
         };
-        if let StepState::Completed { result, .. } = &state {
-            verified[index] = result.number();
-            if resource_summary && let Some(line) = result.resource_line() {
-                readings.push(line);
-            }
-            match result {
-                Evidence::Folder { folder_scan: hit } => folder_scan = Some(hit.clone()),
-                Evidence::FolderSummary {
-                    folder_summary: result,
-                } => folder_summary = Some(result.clone()),
-                _ => (),
-            }
-        }
+        readings.record(index, &state, false);
         let outcome = match &state {
             StepState::Completed { .. } => None,
             StepState::Failed { issue }
@@ -620,40 +651,35 @@ async fn drive(
             .as_deref()
             .is_some_and(checkpoint::Session::should_pause)
         {
-            reporter.answer(
-                "Saved the first verified step. Use /worker-checkpoint status for the recovery ID.",
-            );
+            let folder_hint = if plan.folder_path.is_some() {
+                " Resume with the original folder path and a matching metadata grant."
+            } else {
+                ""
+            };
+            reporter.answer(&format!(
+                "Paused after verifying {} of {} steps. Next step is to {}. Use /worker-checkpoint status for the recovery ID.{folder_hint}",
+                index + 1,
+                plan.steps.len(),
+                plan.steps[index + 1].description.to_ascii_lowercase()
+            ));
             return Outcome::Completed;
         }
     }
     #[cfg(test)]
     checkpoint::crash::boundary("completed");
-    if let Some(summary) = folder_summary {
-        if let Err(error) = check_folder() {
-            return folder_authorization_failed(error);
-        }
-        let coverage = if summary.partial {
-            "Partial inventory"
-        } else {
-            "Complete inventory within the approved scope"
-        };
-        let mut text = format!(
-            "{coverage}. Measured {} logical bytes across {} eligible files. Read-only.",
-            summary.logical_bytes, summary.files
-        );
-        if let Some((category, bytes)) = &summary.largest_category {
-            use std::fmt::Write as _;
-            let _ = write!(text, " Largest category: {category}, {bytes} bytes.");
-        }
-        reporter.answer(&text);
-        return Outcome::Completed;
+    if let Err(error) = check_folder() {
+        return folder_authorization_failed(error);
     }
-    if resource_summary {
-        reporter.answer(&readings.join("\n"));
+    if plan
+        .steps
+        .iter()
+        .all(|step| !matches!(step.action, Action::Calculate { .. }))
+    {
+        reporter.answer(&readings.lines.join("\n"));
         return Outcome::Completed;
     }
     let mut summary = format!("Verified {} worker steps.", plan.steps.len());
-    if let Some(number) = verified[plan.steps.len() - 1] {
+    if let Some(number) = readings.numbers[plan.steps.len() - 1] {
         use std::fmt::Write as _;
         let _ = write!(summary, " Final numeric result: {number}.");
     }
@@ -823,6 +849,15 @@ mod tests {
             )
             .is_none()
         );
+        let folder = folder_template().steps;
+        for malformed in [
+            vec![folder[0]],
+            vec![folder[1]],
+            vec![folder[0], system_demo().steps[0], folder[1]],
+            vec![folder[0], folder[1], folder[0], folder[1]],
+        ] {
+            assert!(Plan::new("Invalid folder dependencies", malformed).is_none());
+        }
         assert_eq!(demo().steps.len(), 3);
     }
 
@@ -1042,6 +1077,8 @@ mod tests {
             json!({"cpu_percent": 42.0, "sample_ms": 250, "counter_scope": "system"})
         );
         let storage = serde_json::to_value(&states[2]).unwrap();
+        assert!(states[2].is_partial());
+        assert!(!states[0].is_partial());
         assert_eq!(storage["result"]["partial"], true);
         assert_eq!(
             storage["result"]["drives"][0]["capacity_status"],

@@ -53,10 +53,8 @@ pub(super) async fn receive(
         if chunk.is_empty() {
             return Err(missing_terminal());
         }
-        for frame in frames.feed(&chunk)? {
-            if let Some(done) = answer.event(&frame, out, request_id.as_deref())? {
-                return Ok(done);
-            }
+        if let Some(done) = answer.events(frames.feed(&chunk)?, out, request_id.as_deref())? {
+            return Ok(done);
         }
     }
 }
@@ -214,6 +212,34 @@ pub(super) struct Answer {
 }
 
 impl Answer {
+    fn events(
+        &mut self,
+        frames: Vec<Vec<u8>>,
+        out: &mut impl Write,
+        request_id: Option<&str>,
+    ) -> Result<Option<Completion>> {
+        // Batch only frames already received together. Never wait for another network read.
+        match frames.as_slice() {
+            [] => return Ok(None),
+            [frame] => return self.event(frame, out, request_id),
+            _ => {}
+        }
+        let mut text = Vec::new();
+        let mut result = Ok(None);
+        for frame in frames {
+            result = self.event(&frame, &mut text, request_id);
+            if !matches!(result, Ok(None)) {
+                break;
+            }
+        }
+        // Deliver a valid prefix even if a later frame failed.
+        if !text.is_empty() {
+            out.write_all(&text)?;
+            out.flush()?;
+        }
+        result
+    }
+
     pub fn event(
         &mut self,
         frame: &[u8],
@@ -380,6 +406,52 @@ fn invalid_part() -> crate::error::Error {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn batch_stream_preserves_text_and_coalesces_adjacent_deltas() {
+        #[derive(Default)]
+        struct Events {
+            bytes: Vec<u8>,
+            writes: usize,
+        }
+        impl Write for Events {
+            fn write(&mut self, data: &[u8]) -> std::io::Result<usize> {
+                self.writes += 1;
+                self.bytes.extend_from_slice(data);
+                Ok(data.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                Ok(())
+            }
+        }
+        let frame = serde_json::to_vec(&json!({
+            "type":"response.output_text.delta", "output_index":0, "content_index":0, "delta":"café 🌊"
+        })).unwrap();
+        let mut out = Events::default();
+        let mut answer = Answer::default();
+        let started = std::time::Instant::now();
+        for _ in 0..32 {
+            assert!(
+                answer
+                    .events(vec![frame.clone(); 32], &mut out, None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        eprintln!(
+            "stream writes={} elapsed_us={}",
+            out.writes,
+            started.elapsed().as_micros()
+        );
+        assert_eq!(out.bytes, "café 🌊".repeat(1024).as_bytes());
+        assert_eq!(out.writes, 32);
+        assert!(
+            answer
+                .events(vec![frame, b"malformed".to_vec()], &mut out, None)
+                .is_err()
+        );
+        assert_eq!(out.bytes, "café 🌊".repeat(1025).as_bytes());
+    }
 
     #[test]
     fn mock_sse_stream_handles_utf8_chunks_text_done_and_terminal_usage() {

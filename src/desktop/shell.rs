@@ -3,6 +3,7 @@ use std::{path::PathBuf, process::ExitCode};
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
 mod quick;
+pub(super) mod speech;
 
 pub(super) mod board;
 
@@ -43,6 +44,7 @@ async fn guide_request(
         if !matches!(command, guidance::Command::Tick) {
             board::mark(&window, None, &[])?;
         }
+        let action = matches!(command, guidance::Command::Propose { .. });
         let hwnd = board::target(&window)?;
         let (tx, rx) = tokio::sync::oneshot::channel();
         let pending = guidance::Request(command, tx);
@@ -58,6 +60,7 @@ async fn guide_request(
                 link.0
                     .try_send(Input::Guide(guidance::Start {
                         mode,
+                        anchor: board::anchor(&window)?,
                         hwnd,
                         ink,
                         input,
@@ -77,7 +80,12 @@ async fn guide_request(
             }
             lock.as_ref().ok_or(FAIL)?.send.clone()
         };
-        let reply = rx.await.map_err(|_| FAIL)??;
+        let interrupted = if action {
+            "Action interrupted. Check the window before another attempt."
+        } else {
+            FAIL
+        };
+        let reply = rx.await.map_err(|_| interrupted)??;
         if sender.is_closed()
             || !live
                 .0
@@ -85,9 +93,13 @@ async fn guide_request(
                 .map_err(|_| FAIL)?
                 .as_ref()
                 .is_some_and(|c| c.send.same_channel(&sender))
-            || board::target(&window)? != hwnd
+            || (!action && board::target(&window)? != hwnd)
         {
             return Err(FAIL.into());
+        }
+        // A reviewed action may itself close the window. Keep its local receipt, never mark a replacement.
+        if action {
+            return Ok(reply);
         }
         board::mark(&window, reply.rect, &reply.marks)?;
         if sender.is_closed() {
@@ -101,6 +113,17 @@ async fn guide_request(
     }
     result
 }
+// No deserializable guide request or provider tool can invoke this handoff.
+#[tauri::command]
+async fn propose_control(
+    window: WebviewWindow,
+    link: tauri::State<'_, Link>,
+    live: tauri::State<'_, GuideLink>,
+    text: String,
+) -> Result<guidance::Update, String> {
+    guide_request(window, link, live, guidance::Command::Propose { text }).await
+}
+
 #[tauri::command]
 async fn guide_decide(
     window: WebviewWindow,
@@ -290,6 +313,7 @@ async fn pick_file(skill: bool) -> crate::error::Result<PathBuf> {
 #[derive(Default)]
 struct QuickFeed {
     active: bool,
+    finished: bool,
     task: Option<String>,
 }
 
@@ -303,6 +327,7 @@ impl QuickFeed {
             Event::QuickSent { .. } => {
                 self.active = true;
                 self.task = None;
+                self.finished = false;
                 true
             }
             Event::Busy { active: false } => {
@@ -311,17 +336,21 @@ impl QuickFeed {
             }
             Event::Busy { active: true } | Event::QuickRejected => true,
             Event::Delta { .. } | Event::Answer { .. } | Event::Error { .. } => self.active,
-            Event::Task { id, state, .. } => {
-                if self.active
-                    && (self.task.is_none()
-                        || matches!(
-                            *state,
-                            "queued" | "running" | "awaiting_approval" | "cancelling"
-                        ))
-                {
+            Event::Task {
+                id,
+                state,
+                quick_candidate,
+                ..
+            } => {
+                if self.active && *quick_candidate && self.task.as_ref() != Some(id) {
                     self.task = Some(id.clone());
+                    self.finished = false;
                 }
-                self.task.as_ref() == Some(id)
+                if self.finished || self.task.as_ref() != Some(id) {
+                    return false;
+                }
+                self.finished = matches!(*state, "completed" | "cancelled" | "failed");
+                true
             }
             _ => false,
         }
@@ -332,7 +361,10 @@ fn routed(label: &str, input: Input) -> Result<Input, String> {
     match (label, input) {
         ("main", Input::QuickAsk { .. }) => Err("Invalid request".into()),
         ("main", input) => Ok(input),
-        ("quick", Input::Ask { text, images }) if images.is_empty() => Ok(Input::QuickAsk { text }),
+        ("quick", Input::Ask { text, images }) if images.is_empty() => Ok(Input::QuickAsk {
+            text,
+            previous: None,
+        }),
         ("quick", Input::Cancel) => Ok(Input::Cancel),
         _ => Err("Unavailable in Quick Ask".into()),
     }
@@ -344,7 +376,10 @@ fn dispatch(
     link: tauri::State<'_, Link>,
     input: Input,
 ) -> Result<(), String> {
-    let input = routed(window.label(), input)?;
+    let mut input = routed(window.label(), input)?;
+    if let Input::QuickAsk { previous, .. } = &mut input {
+        previous.clone_from(&window.state::<quick::Previous>().0.lock().unwrap());
+    }
     link.0
         .try_send(input)
         .map_err(|_| "Assistant busy or disconnected".into())
@@ -455,12 +490,18 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     let (shutdown, quit) = watch::channel(false);
     let app = tauri::Builder::default()
         .manage(Link(tx))
+        .manage(access)
+        .manage(speech::Mic::default())
         .manage(board::Board::default())
+        .manage(quick::Previous::default())
         .manage(GuideLink::default())
         .manage(PendingDiagram::default())
         .setup(|app| Ok(quick::init(app)?))
         .invoke_handler(tauri::generate_handler![
             dispatch,
+            speech::dictate,
+            speech::dictation_ready,
+            speech::dictation_control,
             layout,
             probe,
             show_diagram,
@@ -469,12 +510,14 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
             open_ink,
             close_ink,
             board::ink_board,
+            board::guide_intro,
             board::pointer_ink,
             lesson_draft,
             guide_request,
             hide_pointer,
             ink_external,
             guide_decide,
+            propose_control,
             quick::quick_control
         ])
         .on_window_event(|window, event| {
@@ -483,6 +526,7 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
             }
             if window.label() == "ink" {
                 if matches!(event, tauri::WindowEvent::Destroyed) {
+                    window.state::<speech::Mic>().cancel("ink");
                     window.state::<GuideLink>().0.lock().unwrap().take();
                     board::destroyed(window);
                 }
@@ -506,6 +550,18 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     let feed = std::sync::Mutex::new(QuickFeed::default());
     let view: View = Arc::new(move |event| {
         match &event {
+            Event::OpenGuide(request) => {
+                if let Some(main) = handle.get_webview_window("main") {
+                    let launch = request.clone();
+                    let _ = main.run_on_main_thread(quick::dismiss);
+                    tauri::async_runtime::spawn(async move {
+                        if let Err(message) = board::open(main.clone(), true, Some(launch)).await {
+                            let _ = main.emit_to("main", "assistant", Event::Error { message });
+                        }
+                    });
+                }
+                return;
+            }
             Event::GuideApproval { .. } => {
                 let _ = handle.emit_to("ink", "guide-status", &event);
                 return;
@@ -574,6 +630,20 @@ mod tests {
                 allow: true,
             },
             Input::ConnectGoogle {},
+            Input::EnableGmail {},
+            Input::PublicWeb { enabled: true },
+            Input::SetExaKey {
+                key: crate::agent::web::Secret("fixture-exa-token".into()),
+                remember: true,
+            },
+            Input::ForgetExaKey {},
+            Input::Notebook {
+                request: super::super::notebook::Command::Open {},
+            },
+            Input::Workflow {
+                text: "request".into(),
+                pause: true,
+            },
             Input::ConnectChrome { remember: true },
             Input::DisconnectChrome {},
             Input::Ask {
@@ -606,6 +676,7 @@ mod tests {
             error: None
         }));
         let task = |id: &str, state| Event::Task {
+            quick_candidate: id != "old",
             id: id.to_owned(),
             state,
             objective: None,
@@ -613,9 +684,12 @@ mod tests {
             result: None,
             error: None,
         };
+        assert!(!feed.accepts(&task("old", "completed")));
         assert!(feed.accepts(&task("one", "running")));
+        assert!(!feed.accepts(&task("old", "running")));
         assert!(feed.accepts(&Event::Busy { active: false }));
         assert!(feed.accepts(&task("one", "completed")));
+        assert!(!feed.accepts(&task("one", "completed")));
         assert!(feed.accepts(&Event::ProfileChanged));
         assert!(!feed.accepts(&task("one", "completed")));
         assert!(!feed.accepts(&task("two", "running")));

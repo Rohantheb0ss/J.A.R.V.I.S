@@ -20,6 +20,12 @@ use windows_sys::Win32::{
 pub(crate) struct Anchor(InspectionTarget);
 
 impl Anchor {
+    pub(crate) fn named(exe: &str) -> Option<Self> {
+        let target = crate::agent::windows::desktop::named_window(exe)?;
+        vision::check_apps(&target).ok()?;
+        Some(Self(target))
+    }
+
     pub(crate) fn pin(hwnd: usize) -> Option<Self> {
         let target = InspectionTarget::guide_at(hwnd as HWND, &ToolCancellation::default()).ok()?;
         vision::check_apps(&target).ok()?;
@@ -140,20 +146,8 @@ impl Session {
                     max_bytes: Some(MAX_BYTES),
                 };
                 let mut pending = refs.lock().unwrap().clone();
-                let mut tree = with_reader(&target, &cancel, deadline, |client, reader| {
-                    let root = reader.probe(|| client.window(reader.hwnd))?;
-                    if reader.probe(|| client.has_password(&root))? {
-                        return Err(vision::PRIVATE);
-                    }
-                    read_tree(
-                        root,
-                        reader,
-                        &args,
-                        args.limits(MAX_BYTES)?,
-                        &grant,
-                        &mut pending,
-                    )
-                })?;
+                let mut tree =
+                    helper::tree(&target, args, grant, &mut pending, true, &cancel, deadline)?;
                 if client_frame(&target)? != frame {
                     return Err(ToolError::StaleTarget);
                 }
@@ -254,22 +248,19 @@ impl Session {
                 .blocking(Some(approval.lease.clone()), move |cancel| {
                     let _dpi = PhysicalCoordinates::enter()?;
                     vision::check_apps(&target)?;
-                    with_reader(&target, &cancel, deadline, |client, reader| {
-                        vision::safety_check(client, &reader, &runtime)?;
-                        if client_frame(&target)? != frame {
-                            return Err(ToolError::StaleTarget);
-                        }
-                        let mut png = pixels::capture_region(&target, size, &cancel, Some(crop))?;
-                        vision::safety_check(client, &reader, &runtime)?;
-                        if client_frame(&target)? != frame
-                            || pixels::measure(&target, &cancel)? != size
-                        {
-                            return Err(ToolError::StaleTarget);
-                        }
-                        let encoded = format!("data:image/png;base64,{}", base64(&png));
-                        png.fill(0);
-                        Ok(encoded)
-                    })
+                    helper::screen(&target, &runtime, &cancel, deadline)?;
+                    if client_frame(&target)? != frame {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    let mut png = pixels::capture_region(&target, size, &cancel, Some(crop))?;
+                    helper::screen(&target, &runtime, &cancel, deadline)?;
+                    if client_frame(&target)? != frame || pixels::measure(&target, &cancel)? != size
+                    {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    let encoded = format!("data:image/png;base64,{}", base64(&png));
+                    png.fill(0);
+                    Ok(encoded)
                 }),
         )
         .await

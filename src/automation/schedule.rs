@@ -17,13 +17,13 @@ const DAY: u64 = 86_400;
 const LATE: u64 = 300;
 const MAX_DUE_PER_TICK: usize = 8;
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum Target {
     Reminder(String),
     Workflow { name: String, revision: u64 },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) enum Trigger {
     Once(u64),
     Interval(u64),
@@ -34,7 +34,7 @@ pub(super) enum Trigger {
     },
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub(super) struct Schedule {
     pub id: u64,
     pub version: u64,
@@ -180,7 +180,7 @@ impl Zone {
 }
 
 impl Trigger {
-    fn zone_matches(&self, zone: &Zone) -> bool {
+    pub(super) fn zone_matches(&self, zone: &Zone) -> bool {
         !matches!(self, Self::Wall { zone: expected, .. } if *expected != zone.id)
     }
 

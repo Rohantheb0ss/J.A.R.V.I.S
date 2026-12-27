@@ -1,5 +1,7 @@
 //! User-approved objectives, workflow definitions and local automation.
 mod cli;
+#[cfg(feature = "desktop")]
+pub(crate) mod desktop;
 mod goal;
 pub(crate) mod productivity;
 pub(crate) mod schedule;
@@ -23,12 +25,15 @@ use std::{
 const MAX_STEPS: usize = 5;
 
 #[cfg(feature = "desktop")]
-pub(crate) fn desktop_status(config: &crate::config::Config) -> Result<serde_json::Value> {
+pub(crate) fn desktop_status(
+    config: &crate::config::Config,
+    panel: &mut desktop::Panel,
+) -> Result<serde_json::Value> {
     let state = store::Store::new(config)?.snapshot()?;
     let inbox: Vec<_> = state.inbox.iter().filter(|notice| !notice.acknowledged)
         .map(|n| serde_json::json!({"id":n.id,"label":crate::terminal::safe_text(&n.label),"detail":crate::terminal::safe_text(&n.detail)})).collect();
     Ok(serde_json::json!({
-        "stopped":state.stop,"goals":state.goals.len(),"schedules":state.schedules.len(),
+        "editor":panel.status(&state),"stopped":state.stop,"goals":state.goals.len(),"schedules":state.schedules.len(),
         "workflows":state.workflows.len(),"inbox":inbox,
         "goal_list":state.goals.iter().rev().map(|g|format!("{} · {:?} · {}",g.id,g.state,crate::terminal::safe_text(&g.plan.objective))).collect::<Vec<_>>(),
         "workflow_list":state.workflows.iter().map(|w|format!("{} · revision {}",w.name,w.revision)).collect::<Vec<_>>(),

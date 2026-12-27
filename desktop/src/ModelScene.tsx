@@ -61,25 +61,27 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
     // Fit every angle of the default orbit. A bounding sphere wastes most of
     // the viewport for long, thin parts such as a wing or drive shaft.
     const eye=new Vector3(-.66,.28,1).normalize();
-    const sin=eye.y,cos=Math.hypot(eye.x,eye.z);
     const vertical=1.10/Math.tan(camera.fov*Math.PI/360);
-    const horizontal=Math.hypot(cos,vertical/camera.aspect);
-    let distance=radius*.4;
-    const point=new Vector3();
-    for(const part of parts) {
-      if(!part.visible) continue;
-      const vertices=part.geometry.attributes.position;
-      for(let i=0;i<vertices.count;i++){
-        point.fromBufferAttribute(vertices,i).sub(controls.target);
-        const r=Math.hypot(point.x,point.z);
-        distance=Math.max(distance,point.y*sin+r*horizontal,
-          point.y*sin+r*cos+Math.abs(point.y*cos-r*sin)*vertical,
-          point.y*sin-r*cos+Math.abs(point.y*cos+r*sin)*vertical);
-      }
-    }
+    let distance:number;
     if(moving.some(p=>p.visible)){
       const fov=Math.atan(Math.min(1,camera.aspect)/vertical);
       distance=radius/Math.sin(fov);
+    } else {
+      const sin=eye.y,cos=Math.hypot(eye.x,eye.z);
+      const horizontal=Math.hypot(cos,vertical/camera.aspect);
+      distance=radius*.4;
+      const point=new Vector3();
+      for(const part of parts) {
+        if(!part.visible) continue;
+        const vertices=part.geometry.attributes.position;
+        for(let i=0;i<vertices.count;i++){
+          point.fromBufferAttribute(vertices,i).sub(controls.target);
+          const r=Math.hypot(point.x,point.z);
+          distance=Math.max(distance,point.y*sin+r*horizontal,
+            point.y*sin+r*cos+Math.abs(point.y*cos-r*sin)*vertical,
+            point.y*sin-r*cos+Math.abs(point.y*cos+r*sin)*vertical);
+        }
+      }
     }
     camera.position.copy(controls.target).addScaledVector(eye,distance);
     controls.minDistance=radius*.28;

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type PointerEvent } from "react";
+import { memo, useEffect, useRef, useState, type PointerEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { ArrowUpRight, Highlighter, Pencil, Trash2, Undo2, X, Target, Play, ArrowDownUp, Circle, Square, Scan, ScanLine, MousePointer2 } from "lucide-react";
 import { useOverlayDisplay } from "./lib/display";
@@ -13,7 +13,7 @@ type Point = [number,number];
 const tools = {Pen:Pencil, Arrow:ArrowUpRight, Highlight:Highlighter, Target};
 type Stroke = {tool:keyof typeof tools; color:string; points:Point[]};
 
-function Trail({stroke}:{stroke:Stroke}) {
+const Trail = memo(function Trail({stroke}:{stroke:Stroke}) {
   const {tool,color,points}=stroke;
   const [x,y]=points[0], [u,v]=points[points.length-1];
   if(tool==="Arrow"){
@@ -25,7 +25,7 @@ function Trail({stroke}:{stroke:Stroke}) {
   }
   return <path d={smooth(points)} stroke={color}
     strokeWidth={tool==="Highlight"?26:3.5} opacity={tool==="Highlight" ? .45:1}/>;
-}
+});
 
 function closeInk() {void invoke("close_ink").catch(()=>window.close());}
 
@@ -52,7 +52,15 @@ export function InkWindow(){
     const timer=window.setTimeout(()=>at(undefined),1700);
     return ()=>{mounted=false;window.clearTimeout(timer);};
   },[]);
-  useEffect(()=>{void invoke<boolean>("ink_external").then(available=>{enable(available);if(available)mark("explain")}).catch(()=>{});},[]);
+  useEffect(()=>{
+    void invoke<boolean>("ink_external").then(async available=>{
+      enable(available);
+      if(!available)return;
+      mark("explain");
+      const intro=await invoke<Selection["intro"]>("guide_intro");
+      if(intro?.question)guide({mode:"inspect",scale:window.devicePixelRatio,intro});
+    }).catch(()=>{});
+  },[]);
   const [tool,choose]=useState<Stroke["tool"]>("Pen");
   const [color,tint]=useState<string>(inks.mint);
   const [strokes,set]=useState<Stroke[]>([]);

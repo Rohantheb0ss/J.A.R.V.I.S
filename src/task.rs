@@ -772,6 +772,16 @@ impl TaskManager {
         Ok((record.status.state == TaskState::Completed).then(|| record.output.clone()))
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn forget_finished_tasks(&self) {
+        self.shared
+            .state
+            .lock()
+            .unwrap()
+            .tasks
+            .retain(|t| !t.status.state.terminal());
+    }
+
     pub(crate) fn has_active(&self) -> bool {
         self.shared
             .state

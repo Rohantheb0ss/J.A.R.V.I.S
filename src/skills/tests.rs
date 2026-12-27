@@ -340,3 +340,186 @@ fn skill_package_and_store_reject_symlinked_directories() {
     assert!(Store::new(&config).unwrap().list().is_err());
     assert!(outside.join("reference.md").exists());
 }
+
+#[cfg(feature = "desktop")]
+mod procedures {
+    use super::*;
+    use desktop::{Catalog, Command};
+    use serde_json::{Value, json};
+
+    fn request(catalog: &mut Catalog, config: &SkillsConfig, command: Value) -> Result<Value> {
+        let command = serde_json::from_value(command).map_err(|_| invalid("Unknown command"))?;
+        catalog.run(config, command, None)
+    }
+
+    fn draft(text: &str, base: Option<&str>) -> Value {
+        json!({"action":"draft","name":"health-check","description":"How is my computer doing?",
+            "procedure":text,"base":base})
+    }
+
+    fn approve(catalog: &mut Catalog, config: &SkillsConfig, review: &Value) -> Result<Value> {
+        let id = review["review"]["id"].as_str().unwrap().into();
+        catalog.run(config, Command::Decide { id, allow: true }, None)
+    }
+
+    #[tokio::test]
+    async fn revisions_and_rollback_are_reviewed_disabled_and_private_until_enabled() {
+        let (_temp, config) = fixture();
+        let mut catalog = Catalog::default();
+        let first =
+            "Check current system resources using fresh readings.\n1. Inspect memory usage.";
+        let second = "Check disk space and explain low capacity.";
+        let review = request(&mut catalog, &config, draft(first, None)).unwrap();
+        assert_eq!(review["review"]["action"], "save");
+        assert!(
+            review["review"]["files"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(first)
+        );
+        let store = Store::new(&config).unwrap();
+        assert!(store.list().unwrap().is_empty());
+        let installed = approve(&mut catalog, &config, &review).unwrap();
+        assert_eq!(installed["installed"][0]["enabled"], false);
+        assert_eq!(installed["installed"][0]["procedure"]["text"], first);
+        assert_eq!(installed["installed"][0]["data"]["version"], "1.0.0");
+        assert!(approve(&mut catalog, &config, &review).is_err());
+        assert!(SkillTurn::open(&config).await.is_none());
+        store.enable("health-check", true).unwrap();
+        let old = SkillTurn::open(&config).await.unwrap();
+        let review = request(&mut catalog, &config, draft(second, Some("1.0.0"))).unwrap();
+        assert_eq!(review["review"]["action"], "revise");
+        assert!(
+            review["review"]["current"]
+                .as_str()
+                .unwrap()
+                .contains(first)
+        );
+        assert!(store.list().unwrap()["health-check"].enabled);
+        let old_id = request(&mut catalog, &config, draft(second, Some("1.0.0"))).unwrap();
+        assert!(approve(&mut catalog, &config, &review).is_err());
+        assert!(approve(&mut catalog, &config, &old_id).is_err());
+        let review = request(&mut catalog, &config, draft(second, Some("1.0.0"))).unwrap();
+        let updated = approve(&mut catalog, &config, &review).unwrap();
+        assert_eq!(updated["installed"][0]["enabled"], false);
+        assert_eq!(updated["installed"][0]["data"]["version"], "1.0.1");
+        assert_eq!(updated["installed"][0]["procedure"]["previous"], "1.0.0");
+        assert!(request(&mut catalog, &config, draft(second, Some("1.0.0"))).is_err());
+        store.enable("health-check", true).unwrap();
+        let call = json!({"name":"health-check","resource":null}).to_string();
+        assert!(old.call(call.clone(), 4096).await.is_err());
+        let turn = SkillTurn::open(&config).await.unwrap();
+        let loaded = turn.call(call, 4096).await.unwrap();
+        assert_eq!(loaded["trust"], "untrusted_local_skill");
+        let body = loaded["text"].as_str().unwrap();
+        assert!(body.contains(second) && !body.contains(first));
+        let mut catalog = Catalog::default();
+        let rollback = request(
+            &mut catalog,
+            &config,
+            json!({"action":"rollback","name":"health-check","base":"1.0.1"}),
+        )
+        .unwrap();
+        assert_eq!(rollback["review"]["action"], "rollback");
+        assert!(
+            rollback["review"]["files"][0]["text"]
+                .as_str()
+                .unwrap()
+                .contains(first)
+        );
+        assert!(store.list().unwrap()["health-check"].enabled);
+        let restored = approve(&mut catalog, &config, &rollback).unwrap();
+        assert_eq!(restored["installed"][0]["enabled"], false);
+        assert_eq!(restored["installed"][0]["data"]["version"], "1.0.2");
+        assert_eq!(
+            restored["installed"][0]["procedure"],
+            json!({"text":first, "previous":"1.0.1"})
+        );
+        store.remove("health-check").unwrap();
+        assert!(store.list().unwrap().is_empty());
+    }
+
+    #[test]
+    fn rejects_unsafe_fields_and_never_converts_an_import_to_a_procedure() {
+        let (temp, config) = fixture();
+        let mut catalog = Catalog::default();
+        let good = draft("Inspect current memory usage.", None);
+        assert!(request(&mut catalog, &config, good.clone()).is_ok());
+        for (field, value) in [
+            ("procedure", " "),
+            ("name", "../sample"),
+            ("description", "private@example.com"),
+            ("description", "api_key: fixture"),
+            ("procedure", "Click 112, 450"),
+            ("procedure", "Enter approval code 123456."),
+            ("procedure", "Use control_id ABCD."),
+            ("procedure", "Open C:\\Users\\Test"),
+            ("procedure", "Fetch https://example.org"),
+            ("procedure", "<script>bad()</script>"),
+            ("procedure", "bad\u{202e}text"),
+            ("procedure", &"a".repeat(2049)),
+            ("grant", "filesystem"),
+            ("enabled", "true"),
+        ] {
+            let mut bad = good.clone();
+            bad[field] = json!(value);
+            assert!(
+                request(&mut catalog, &config, bad).is_err(),
+                "{field} {value}"
+            );
+        }
+        let store = Store::new(&config).unwrap();
+        let sample = source(temp.path(), "health-check", "Do not overwrite me.");
+        store
+            .install(&Package::read(&sample, false).unwrap())
+            .unwrap();
+        assert!(
+            request(
+                &mut catalog,
+                &config,
+                draft("Inspect again.", Some("1.2.3"))
+            )
+            .is_err()
+        );
+        assert!(
+            request(
+                &mut catalog,
+                &config,
+                json!({"action":"rollback","name":"health-check","base":"1.2.3"})
+            )
+            .is_err()
+        );
+        fs::write(sample.join(".procedure"), "").unwrap();
+        assert!(Package::read(&sample, false).is_err());
+        assert_eq!(
+            store.package("health-check").unwrap().body.trim(),
+            "Do not overwrite me."
+        );
+    }
+
+    #[test]
+    fn changed_manifest_after_revision_review_is_never_overwritten() {
+        let (temp, config) = fixture();
+        let mut catalog = Catalog::default();
+        let review = request(&mut catalog, &config, draft("Inspect memory.", None)).unwrap();
+        approve(&mut catalog, &config, &review).unwrap();
+        let review = request(
+            &mut catalog,
+            &config,
+            draft("Inspect disks.", Some("1.0.0")),
+        )
+        .unwrap();
+        let path = temp
+            .path()
+            .join("installed")
+            .join(STORE_NAME)
+            .join("health-check")
+            .join(MANIFEST);
+        let modified = fs::read_to_string(&path)
+            .unwrap()
+            .replace("Inspect memory.", "Check memory.");
+        fs::write(&path, &modified).unwrap();
+        assert!(approve(&mut catalog, &config, &review).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), modified);
+    }
+}

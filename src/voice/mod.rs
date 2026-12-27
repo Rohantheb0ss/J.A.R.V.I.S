@@ -1,5 +1,9 @@
 mod audio;
 mod delegate;
+#[cfg(feature = "desktop")]
+mod dictation;
+#[cfg(feature = "desktop")]
+pub(crate) use dictation::dictate;
 mod gemini;
 mod session;
 mod winhttp;
@@ -285,30 +289,22 @@ impl Drop for GeminiKey {
 }
 
 #[cfg(feature = "desktop")]
-pub(crate) async fn desktop(
-    manager: &TaskManager,
-    config: &Config,
-    access: crate::agent::WindowsAccess,
-    commands: &mut mpsc::Receiver<Control>,
-    session_key: Option<&GeminiKey>,
-) -> Result<()> {
-    let stored = if session_key.is_none() {
-        GeminiKey::saved()?
-    } else {
-        None
+fn desktop_credentials<'a>(
+    session_key: Option<&'a GeminiKey>,
+    stored: &'a mut Option<GeminiKey>,
+) -> Result<(&'a str, String)> {
+    let key = match session_key {
+        Some(key) => key,
+        None => stored.insert(
+            GeminiKey::saved()?
+                .unwrap_or_else(|| GeminiKey(std::env::var("GEMINI_API_KEY").unwrap_or_default())),
+        ),
     };
-    let inherited;
-    let key = if let Some(key) = session_key.or(stored.as_ref()) {
-        key
-    } else {
-        inherited = GeminiKey(std::env::var("GEMINI_API_KEY").unwrap_or_default());
-        if !inherited.valid() {
-            return Err(Error::Turn(
-                "Gemini Live needs an API key. Open Settings → Gemini Live to save one.",
-            ));
-        }
-        &inherited
-    };
+    if !key.valid() {
+        return Err(Error::Turn(
+            "Gemini Live needs an API key. Open Settings → Gemini Live to save one.",
+        ));
+    }
     let model = std::env::var("GEMINI_LIVE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
     let model = model.strip_prefix("models/").unwrap_or(&model);
     if model.is_empty()
@@ -320,6 +316,19 @@ pub(crate) async fn desktop(
             "The GEMINI_LIVE_MODEL setting is invalid. Check the Gemini Live model ID.".into(),
         ));
     }
+    Ok((key.0.trim(), model.to_owned()))
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) async fn desktop(
+    manager: &TaskManager,
+    config: &Config,
+    access: crate::agent::WindowsAccess,
+    commands: &mut mpsc::Receiver<Control>,
+    session_key: Option<&GeminiKey>,
+) -> Result<()> {
+    let mut stored = None;
+    let (key, model) = desktop_credentials(session_key, &mut stored)?;
     let keys = std::rc::Rc::new(std::cell::Cell::new(None));
     let mut terminal = Terminal {
         graphical: Some((keys.clone(), Phase::Connecting)),
@@ -329,7 +338,7 @@ pub(crate) async fn desktop(
         output: Speakers::open()?,
         conversation: Conversation::new(Phase::Connecting),
         recovery: Recovery::default(),
-        bridge: gemini::supports_delegation(model).then(|| {
+        bridge: gemini::supports_delegation(&model).then(|| {
             Bridge::new(manager, None)
                 .with_config(config)
                 .with_windows_access(access)
@@ -339,7 +348,7 @@ pub(crate) async fn desktop(
         permission_line: None,
     };
     crate::desktop::voice("connecting");
-    let run = terminal.run(key.0.trim(), model);
+    let run = terminal.run(key, &model);
     tokio::pin!(run);
     loop {
         tokio::select! {

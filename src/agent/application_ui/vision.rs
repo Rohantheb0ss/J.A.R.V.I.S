@@ -24,9 +24,10 @@ pub(crate) struct ApprovedImage<'a> {
     pub(crate) dimensions: (i32, i32),
 }
 
-pub(super) const PRIVATE: ToolError = ToolError::Unsupported(
-    "Possible credentials, password manager or authentication interface. Choose a non-sensitive window.",
-);
+pub(super) const PRIVATE_REASON: &str = "Possible credentials, password manager or authentication interface. Choose a non-sensitive window.";
+pub(super) const INCOMPLETE: &str =
+    "The window is too complex to complete the control safety check.";
+pub(super) const PRIVATE: ToolError = ToolError::Unsupported(PRIVATE_REASON);
 
 fn sensitive_app(app: &str) -> bool {
     let name = app.to_ascii_lowercase();
@@ -61,31 +62,49 @@ fn sensitive_app(app: &str) -> bool {
 
 pub(super) fn sensitive_label(value: &str) -> bool {
     let lower = value.to_ascii_lowercase();
+    // Match visible labels and compact or separator-delimited Automation IDs.
+    let id: String = lower.chars().filter(char::is_ascii_alphanumeric).collect();
     looks_sensitive(value)
+        || lower.contains("[withheld]")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part == "otp")
         || [
             "password",
             "passcode",
-            "sign in",
             "signin",
-            "log in",
             "login",
-            "one-time code",
-            "verification code",
-            "authentication code",
-            "security key",
-            "unlock vault",
-            "recovery code",
-            "security code",
-            "enter pin",
-            "enter your pin",
-            "two-factor",
+            "onetimecode",
+            "otpcode",
+            "otpinput",
+            "otpfield",
+            "enterotp",
+            "totp",
+            "verificationcode",
+            "authenticationcode",
+            "securitykey",
+            "unlockvault",
+            "recoverycode",
+            "securitycode",
+            "enterpin",
+            "enteryourpin",
+            "twofactor",
             "authenticator",
-            "recovery phrase",
+            "recoveryphrase",
             "passkey",
-            "[withheld]",
+            "creditcard",
+            "debitcard",
+            "cardnumber",
+            "cardholder",
+            "cardexpir",
+            "paymentdetails",
+            "ccnumber",
+            "cccsc",
+            "cvv",
+            "cvc",
         ]
         .iter()
-        .any(|marker| lower.contains(marker))
+        .any(|marker| id.contains(marker))
 }
 
 pub(super) fn check_apps(target: &InspectionTarget) -> ToolResult<()> {
@@ -101,6 +120,7 @@ pub(super) fn safety_check(
     client: &Client,
     reader: &Reader<'_>,
     runtime: &[i32],
+    for_capture: bool,
 ) -> ToolResult<()> {
     let root = reader.probe(|| client.window(reader.hwnd))?;
     if !reader.eligible(&root)?
@@ -109,18 +129,87 @@ pub(super) fn safety_check(
     {
         return Err(ToolError::StaleTarget);
     }
-    if reader.probe(|| client.has_password(&root))? {
-        return Err(PRIVATE);
+    if for_capture {
+        if reader.probe(|| client.has_password(&root))? {
+            return Err(PRIVATE);
+        }
+    } else {
+        check_controls(client, reader, &root)?;
     }
     // Run a local screen independently of model-chosen inspection limits. This
     // catches sign-in prompts that appear during the approval or menu delay.
     let mut remaining = MAX_NODES;
-    screen_children(reader, &root, MAX_DEPTH, &mut remaining)
+    screen_children(reader, &root, runtime, MAX_DEPTH, &mut remaining)
+}
+
+// Expanded Win32 combos can return their window root as a child. FindFirst
+// then traverses a cycle inside COM without checking cancellation. Check the
+// raw tree (including non-controls and offscreen nodes) without reading values.
+// Stop at the window boundary. The root's siblings are other applications.
+pub(super) fn check_controls(
+    client: &Client,
+    reader: &Reader<'_>,
+    root: &Object,
+) -> ToolResult<()> {
+    fn visit(
+        reader: &Reader<'_>,
+        item: &Object,
+        root_id: &[i32],
+        depth: usize,
+        left: &mut usize,
+    ) -> ToolResult<()> {
+        if reader.probe(|| item.password())? {
+            return Err(PRIVATE);
+        }
+        let mut child = reader.adjacent(item, true)?;
+        while let Some(node) = child {
+            if *left == 0 || depth >= MAX_PATH {
+                return Err(ToolError::Unsupported(INCOMPLETE));
+            }
+            *left -= 1;
+            if reader.belongs(&node)? {
+                if reader.probe(|| node.runtime_id())? == root_id {
+                    break;
+                }
+                visit(reader, &node, root_id, depth + 1, left)?;
+            }
+            child = reader.adjacent(&node, false)?;
+        }
+        Ok(())
+    }
+    if !reader.belongs(root)? {
+        return Err(ToolError::StaleTarget);
+    }
+    let walker = reader.probe(|| client.raw_walker())?;
+    let raw = Reader {
+        walker: &walker,
+        raw: true,
+        ..*reader
+    };
+    let mut left = MAX_REFS;
+    visit(
+        &raw,
+        root,
+        &reader.probe(|| root.runtime_id())?,
+        0,
+        &mut left,
+    )
+}
+
+pub(super) fn private_edit(reader: &Reader<'_>, item: &Object) -> ToolResult<bool> {
+    // An edit's accessible name may contain its content. Classify it only
+    // locally and never return the label to the renderer or provider.
+    if reader.probe(|| item.password())? {
+        return Ok(true);
+    }
+    let label = reader.probe(|| item.text(23, 151))?;
+    Ok(label.encode_utf16().count() > 150 || sensitive_label(&label))
 }
 
 fn screen_children(
     reader: &Reader<'_>,
     parent: &Object,
+    root_id: &[i32],
     depth: usize,
     remaining: &mut usize,
 ) -> ToolResult<()> {
@@ -131,14 +220,18 @@ fn screen_children(
     while let Some(item) = child {
         *remaining -= 1;
         if reader.eligible(&item)? {
+            if reader.probe(|| item.runtime_id())? == root_id {
+                break;
+            }
             let role = reader.probe(|| item.role())?;
             if sensitive_label(&reader.probe(|| item.automation_id())?)
+                || (role == 50004 && private_edit(reader, &item)?)
                 || (!matches!(role, 50004 | 50030 | 50032)
                     && sensitive_label(&reader.probe(|| item.name())?))
             {
                 return Err(PRIVATE);
             }
-            screen_children(reader, &item, depth - 1, remaining)?;
+            screen_children(reader, &item, root_id, depth - 1, remaining)?;
         }
         if *remaining == 0 {
             break;
@@ -157,19 +250,17 @@ fn snapshot(
 ) -> ToolResult<(String, usize)> {
     let _dpi = PhysicalCoordinates::enter()?;
     check_apps(target)?;
-    with_reader(target, cancel, deadline, |client, reader| {
-        safety_check(client, &reader, runtime)?;
-        checkpoint(cancel, deadline)?;
-        let mut png = vision::capture(target, size, cancel)?;
-        safety_check(client, &reader, runtime)?;
-        if vision::measure(target, cancel)? != size {
-            return Err(ToolError::StaleTarget);
-        }
-        let mut url = String::from("data:image/png;base64,");
-        url.push_str(&base64(&png));
-        png.fill(0);
-        Ok((url, png.len()))
-    })
+    helper::screen(target, runtime, cancel, deadline)?;
+    checkpoint(cancel, deadline)?;
+    let mut png = vision::capture(target, size, cancel)?;
+    helper::screen(target, runtime, cancel, deadline)?;
+    if vision::measure(target, cancel)? != size {
+        return Err(ToolError::StaleTarget);
+    }
+    let mut url = String::from("data:image/png;base64,");
+    url.push_str(&base64(&png));
+    png.fill(0);
+    Ok((url, png.len()))
 }
 
 impl Turn<'_> {
@@ -411,8 +502,18 @@ mod tests {
             "Verification code",
             "Sign in",
             "Passkey",
+            "Card number",
+            "billing-credit_card",
+            "cardSecurityCode",
+            "CVV2",
+            "CVC",
+            "OTP",
+            "OneTimeCode",
+            "OtpInput",
         ] {
             assert!(sensitive_label(name));
         }
+        assert!(!sensitive_label("dot product"));
+        assert!(!sensitive_label("First card"));
     }
 }

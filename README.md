@@ -1,5 +1,17 @@
 # J.A.R.V.I.S.
 
+### Quick Ask and supervised Windows control
+
+Press **Ctrl+Alt+Space** with one restored Calculator open. Type “Show me how to calculate 172 times 48.” Or choose the microphone, speak after **Listening**, finish and check the Gemini Live draft before sending it. Native ChatGPT can propose opening a local guide. Check the exact target before allowing inspection. Keep the keypad visible for guidance.
+
+To change from guidance to an action, enter or dictate “Do it for me” in the guide and choose **Review action**. Only the separate approval for the exact sequence can authorize dispatch. Review the Calculator display independently. No mouse or keyboard fallback. Control is off by default.
+
+```powershell
+.\target\debug\jarvis.exe gui --allow-system-details --allow-ui-inspection --allow-ui-control --allow-window-vision
+```
+
+See [the experimental build walkthrough and source comparison](docs/guidance.md#try-this-build) and [verification](docs/verification.md). Use the executable built with the desktop feature.
+
 ### Experimental Windows guidance and lessons
 
 Use the drawing shortcut in Settings (default **Ctrl+Alt+D**) over another app. **Circle & explain** lets you loop around material, review the exact rectangle, then choose **Send & draw**. Approve transmission separately. J.A.R.V.I.S. can draw and explain directly over the selection. Chrome can stay paired for **Guide this app**, **Ask about control** and **Circle & explain**. Choose **Guide this app** before drawing to get directions from accessible controls. Finish the current browser task first and close the guide to resume browser commands. The pencil in the title bar is for manual drawing. **Ctrl+Alt+Space** remains Quick Ask. Try **Settings → Visual explanations** for offline models, adjustable math, practice, quizzes and maps. See the [Windows walkthrough, privacy boundaries and limits](docs/guidance.md).
@@ -18,7 +30,9 @@ Use Windows with the MSVC Rust toolchain, WebView2, Node 22.12+ and npm. Build t
 npm ci --prefix desktop --ignore-scripts --no-audit --no-fund
 npm --prefix desktop run build
 cargo build --locked --features desktop --target-dir target/phase13f
-& .\target\phase13f\debug\jarvis.exe gui --allow-system-details --allow-folder-metadata
+# Quit the GUI first. PowerShell 7 stages the build at one path across Git worktrees.
+$desktop = & .\desktop\stage-windows.ps1 -Executable .\target\phase13f\debug\jarvis.exe
+& $desktop gui --allow-system-details --allow-folder-metadata
 ```
 
 Run `gui` alone for basic access. Analyze system uses the first flag. Work with files requires both flags and a separate task-specific local approval. Both cards run locally. Use the existing CLI provider setup for authenticated chat. For Gemini Live, enter the Google AI Studio API key under **Settings → Gemini Live**. **Save securely** stores it with Windows DPAPI for the current Windows user under `%LOCALAPPDATA%\Jarvis\gemini`. **Forget saved key** removes the local record. **Use for session** keeps the key in memory until exit. The GUI uses an explicit session key first, followed by the saved key and then `GEMINI_API_KEY`. The CLI still uses its environment variable. Click the microphone, wait for Ready, then use Talk and Finish. A Google Workspace connection does not supply the Gemini key. See [desktop checks](docs/verification.md#phase-14-desktop-preview) for acceptance and limitations.
@@ -31,13 +45,13 @@ Choose `primary` or paste an owned calendar's ID from Google Calendar settings. 
 
 Use **Settings → Google Calendar** to connect or enable writes. **Check Calendar** looks for duplicates, conflicts and changes to earlier imports. **Review & save** asks for exact approval of the proposed private events. The app skips the entire class if a meeting conflicts or already exists. It never edits or deletes earlier events. Review the separate verified, skipped, failed and uncertain results. If an outcome is uncertain, check Google before retrying.
 
-While Chrome is connected, you can still analyze a timetable and preview the schedule. Disconnect Chrome in Settings, return to the timetable and choose **Check Calendar** or **Review & save**. Disconnecting alone never submits a pending batch.
+Chrome can stay connected for the full timetable workflow. After pairing, choose **Check Calendar** or **Review & save** in the timetable preview. While paired, the app waits for this click even if automatic review is enabled. A connection change never submits the batch.
 
 For one-drop review, save **Check Calendar and open approval after a clear drop** and separately approve **Allow Calendar reads this session** in Settings. This read policy also applies to ordinary chat and may share selected entries with ChatGPT. It expires at exit or revocation. Without it, each check asks for read access. Write approval remains mandatory. [Owner walkthrough](docs/verification.md#timetable-to-calendar).
 
 Open **Skills** from the sidebar or **Settings → Manage skills**. Choose a bundled example or select **Import SKILL.md** and pick the manifest inside a local skill folder. Review the manifest and its resources, then choose **Install disabled**. Enable it separately for future requests. Enabled descriptions and selected instructions may be sent to native ChatGPT. Skills cannot grant permissions.
 
-Use **Tools** to sign in to ChatGPT, switch profiles, inspect runtime grants, manage worker checkpoints, test notifications, and review automation and memory. Signing in or switching profiles starts a new conversation. Memory browsing requires memory to be enabled in the configuration. The GUI shows saved automation and inbox items. Creating schedules and importing memory archives still use the CLI.
+Use **Tools** to sign in to ChatGPT, switch profiles, inspect runtime grants, manage worker checkpoints, test notifications, and review automation and memory. Signing in or switching profiles starts a new conversation. Browsing the CLI memory store requires memory to be enabled in the configuration. The separate [personal notebook](#desktop-continuity-skills-and-recovery) opens on demand for a signed-in ChatGPT profile. The GUI shows saved automation and inbox items. Creating schedules and importing memory archives still use the CLI.
 
 The Vite frontend uses TypeScript, Tailwind CSS and shadcn aliases. The reusable sidebar lives in `desktop/src/components/ui/sidebar.tsx`, where `@/components/ui` resolves. The app owns its pages and local actions. Shared styles live in `desktop/src/style.css`. The existing `desktop/components.json` configures the shadcn CLI. For a fresh Vite project, install Tailwind with `npm install tailwindcss @tailwindcss/vite`, configure the Vite plugin and `@/*` alias, then run `npx shadcn@latest init` from the frontend directory. This checkout already has those settings. Running init again can replace theme styles.
 
@@ -157,7 +171,11 @@ Ask “Summarize two recent unread messages” or “Find two free 30-minute slo
 
 ### Public web search
 
-Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environment. Set `[web].search_provider` to `"exa"` or `"brave"` and run `& $jarvis assistant --allow-web`. Ask for a public topic and review the exact query before approving. The selected provider receives the query. See [search provider terms](docs/distribution.md#web-search).
+**Desktop.** Launch with `gui --allow-web`. In **Settings → Access & providers → Web search · Exa**, enter your key in the masked field. Choose **Save securely** to protect it for your Windows user or **Use for session** for this run. The next approved Exa search uses the new key immediately. A session key overrides a saved key, which takes precedence over `EXA_API_KEY`. **Forget saved key** removes both desktop keys and leaves the environment untouched. Replace or forget an unreadable record before relying on the environment.
+
+Choose **Open Public web** and then **Enable public web** in Tools. Disconnect Chrome in Settings first if paired. Switching off Public web lets you pair Chrome again. Saving a key sends no query and changes neither web mode nor the configured provider. Only an approved, successful Exa request verifies the key. When Brave is selected, searches still use Brave. Opening a public URL needs approval but no search key.
+
+**CLI.** Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environment. Set `[web].search_provider` to `"exa"` or `"brave"` and run `& $jarvis assistant --allow-web`. Ask for a public topic and review the exact query before approving. The selected provider receives the query. See [search provider terms](docs/distribution.md#web-search).
 
 ### Pair an existing Chrome session
 
@@ -171,9 +189,15 @@ This optional Windows mode uses a local Manifest V3 extension in one ordinary Ch
 
 **Desktop and Quick Ask** — If needed, load the extension once as described in step 2 below. In the app, select **Settings → Google Chrome → Connect Chrome**. This registers the current executable for your Windows account. Copy the private code only into **J.A.R.V.I.S. paired Chrome** and click **Pair** within two minutes. Wait for **Connected**, then ask in chat or press **Ctrl+Alt+Space**. For example, ask “Which Chrome tabs are open?” The first permission covers titles, origins and focus for eligible HTTPS tabs in the profile. Close sensitive pages first. Review each request in the main window.
 
-To reconnect after quitting the desktop app, select **Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open** before clicking **Connect Chrome**. Pair once and keep that Chrome profile open. Reopen the same build and wait for **Connected**. The extension keeps a local relay running while the app is closed. Restarting Chrome or reloading the extension requires fresh pairing. Each launch requires fresh tab permissions and exact action approvals.
+To reconnect after quitting the desktop app, select **Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open** before clicking **Connect Chrome**. Pair once and keep that Chrome profile open. Always launch the staged executable at `target\desktop-live\jarvis.exe` under the primary checkout, including after rebuilding in another worktree. Pin that executable if you use the taskbar. The extension keeps a local relay running while the app is closed. On update, quit the GUI, stage the new build using the [desktop build steps](#windows-desktop-preview) and reopen the stable path. No extension reload is needed for app-only updates.
 
-**Disconnect Chrome** cancels active work and ends tab grants. While paired, voice, Google Workspace and folder tools pause. Disconnect to resume regular chat with its original context. The host registration stays in place, but a new session needs a new code. Only one host executable can be registered per user. If switching to another CLI build, register that executable first.
+A move from an older build folder to this stable path requires one new pairing. Closing Chrome, reloading the extension, disconnecting or revoking requires fresh pairing. Reconnecting restores only the bridge. Each launch requires fresh tab permissions and exact action approvals.
+
+**Google Calendar** can run while Chrome stays paired. Use **Settings → Google Calendar** to connect or enable writes. Then ask in chat or Quick Ask, for example “What's on my Google Calendar tomorrow?” Give the details in a separate message. Calendar receives no tab contents. Reads follow your current access policy and each change needs approval in the main window.
+
+**Gmail** works in chat and Quick Ask while Chrome stays connected. Ask “Show my three latest unread Gmail messages.” Connect Google in Settings if needed. For drafts and delivery, use **Settings → Gmail → Enable Gmail drafts and sending** and choose the same account. This optional step requests Gmail compose access while preserving existing Calendar consent. Review the exact recipients and message before approving delivery in the main window. Ask about mail, Calendar and browser tabs in separate messages.
+
+**Disconnect Chrome** cancels active work, ends tab grants and restores regular chat with its original context. Voice and folder tools pause while paired. After an explicit disconnect the host registration stays in place and pairing needs a new code. Only one host executable can be registered per user. If switching to another CLI build, register that executable first.
 
 **Terminal setup**
 
@@ -259,3 +283,25 @@ Run `cargo test --locked -- --test-threads=1` for routine tests and `node --test
 ## License
 
 J.A.R.V.I.S. source is licensed under [Apache License 2.0](LICENSE). See the [third-party licensing and provider notes](docs/distribution.md#source-license).
+
+## Desktop continuity, skills and recovery
+
+In the desktop build, open **Tools → Capability readiness** to see which launch options, account connections or approvals a feature needs. The optional `gui --allow-web` adds a public web switch for separately approved requests. Search needs the configured provider key described above. The optional `gui --allow-google --allow-productivity` makes approved goal reads and disabled reminder drafts available. Launch options grant no blanket access.
+
+- **Tasks** searches the last 16 tasks in this session. A step can be verified, historical, pending, blocked, partial or uncertain. Quick Ask can display its previous checklist locally.
+- **Tools → Personal notebook** saves only entries you choose. A fully verified worker card offers **Save summary** for a dated checklist without readings or file names. **Enable recall** allows matching notes to reach ChatGPT in ordinary text chat and Quick Ask for this session. Close the notebook to stop recall.
+- **Tasks → Save as skill** creates an editable procedure from supported, verified checks. Review the sample request and steps. Save it, then separately enable it in **Skills**. Editing or restoring the previous version requires fresh review and leaves it disabled.
+- **Tasks → Checkpoint off** offers **Save progress** and **Pause after step one** for the next typed request. Try “Read physical memory, check mounted drive capacity and summarize both.” A supported read-only plan uses the single protected slot. Resume explicitly in **Tools**, supplying the original path for folder checks. Completed evidence stays historical.
+- In a control guide, **Review next action** appears when a verified action has a proposed follow-up. Each continuation requires fresh inspection and review. There is no automatic retry.
+
+Paired Chrome suspends notebooks, folder access, resumable workflows and voice. Gmail and Calendar remain available separately. Public web requires Chrome to be disconnected and pauses guides. See [verification and acceptance](docs/verification.md#phases-15a15c).
+
+## Desktop context, window checks and schedules
+
+**15D** · Open **Usage** under a reply or the Activity Console to see reported tokens and, for ordinary text turns, request bytes, model wait and requested tool calls. Before the first desktop task, controls that require an existing task are deferred. A long older reply may be represented by marked excerpts in the model context. The chat display keeps the full reply.
+
+**15E** · From the desktop ink shortcut shown in Settings, choose **Guide this app** and approve the intended window. **Find a control** highlights one exact accessible label. **What changed?** compares the latest inspected labels and states with the last baseline. These two checks run locally. A circle, highlight or change report never approves interaction.
+
+**15F** · Open **Tools → Automation → New schedule** with `gui --allow-google --allow-productivity`. Chrome can stay connected. Create a non-sensitive reminder or choose an existing fixed local workflow. Pick one time, a minute interval, or a daily or weekly Windows local time. **Save disabled** stores the draft locally. **Review schedule** previews the first occurrence and expiry. **Approve this schedule** authorizes only that revision. **Run approved schedules** starts the local scheduler for all approved entries. No Google account connection or Calendar write is needed for these local runs.
+
+Leave the app open. Local schedules wait for pairing and active work to finish. Chrome tabs and Google accounts are outside the scheduler’s scope. Results appear in the local inbox. **Pause** withdraws that schedule's approval. **Stop desktop scheduler** ends this runner only. The separate **Stop automation** control sets the global stop latch. Re-enable the latch deliberately with `jarvis automation enable` only after reviewing stored approvals. See [checks and limits](docs/verification.md#phases-15d15f).

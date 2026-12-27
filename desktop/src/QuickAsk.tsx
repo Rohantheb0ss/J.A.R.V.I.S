@@ -6,6 +6,8 @@ import { displayOptions } from "./lib/display";
 import { GlassOrb } from "./GlassOrb";
 import { ResponseMarkdown } from "./Markdown";
 import type { Update } from "./App";
+import { TaskProgress } from "./Continuity";
+import { Dictation } from "./Dictation";
 
 export function quickControl(action:string, options:Record<string,unknown>={}) {
   return invoke<void>("quick_control",{command:{action,...options}});
@@ -80,16 +82,28 @@ export function CommandRim() {
 type Task = Extract<Update,{kind:"task"}>;
 type Position = {above:boolean; reduced:boolean; theme:number};
 
+function Checklist({task}:{task:Task}) {
+  return <>
+    <TaskProgress task={task}/>
+    {task.steps.map((step,i)=><div className="step" key={i}>{step.label} · {step.historical?"historical":step.state}{step.partial && " · partial"}</div>)}
+  </>;
+}
+
 export function QuickAsk() {
   const [position,setPosition]=useState<Position>();
   const [draft,setDraft]=useState("");
   const [answer,setAnswer]=useState("");
   const [streaming,setStreaming]=useState(false);
   const [task,setTask]=useState<Task>();
+  const lastChecklist=useRef<Task | undefined>(undefined);
+  const [previous,setPrevious]=useState<Task>();
+  const [showPrevious,setShowPrevious]=useState(false);
   const [error,setError]=useState("");
   const [busy,setBusy]=useState(false);
   const pending=useRef(false);
   const [sending,setSending]=useState(false);
+  const [dictating,setDictating]=useState(false);
+  const [voiceScope,setVoiceScope]=useState(0);
   const field=useRef<HTMLInputElement>(null);
   const reply=useRef<HTMLDivElement>(null);
   const pinned=useRef(true);
@@ -102,13 +116,17 @@ export function QuickAsk() {
   useEffect(()=>{
     const handlers=[
       listen<boolean|null>("quick-visible",({payload})=>{
-        if(payload===null) {setPosition(undefined); return;}
+        if(payload===null) {setVoiceScope(n=>n+1);setPosition(undefined); return;}
         setPosition({above:payload,...displayOptions()});
       }),
       listen("quick-close",()=>control("hide")),
       listen<Update>("assistant",({payload:e})=>{
         switch(e.kind){
           case "profile_changed":
+            lastChecklist.current=undefined;
+            setPrevious(undefined);
+            setShowPrevious(false);
+            setVoiceScope(n=>n+1);
             pending.current=false;
             setSending(false);
             setDraft("");
@@ -123,6 +141,8 @@ export function QuickAsk() {
             setError("Finish the current task and use a message up to 16 KiB. Your draft is still here.");
             break;
           case "quick_sent":
+            setPrevious(lastChecklist.current);
+            setShowPrevious(false);
             pending.current=false;
             setSending(false);
             setDraft(previous=>previous===e.text?"":previous);
@@ -144,6 +164,9 @@ export function QuickAsk() {
             setStreaming(false);
             break;
           case "task":
+            if(e.steps.length && ["completed","cancelled","failed"].includes(e.state)) {
+              lastChecklist.current={kind:"task",id:e.id,state:e.state,steps:e.steps};
+            }
             setTask(e);
             break;
           case "error":
@@ -154,14 +177,14 @@ export function QuickAsk() {
             setStreaming(false);
             break;
         }
-      }),
+      }, { target: "quick" }),
     ];
     void Promise.all(handlers).then(()=>quickControl("ready")).catch(()=>setError("Quick Ask unavailable."));
     return ()=>handlers.forEach(listener=>void listener.then(off=>off()));
   },[]);
   useLayoutEffect(()=>{
-    if(position) field.current?.focus();
-  },[position]);
+    if(position && !dictating) field.current?.focus();
+  },[position,dictating]);
   useEffect(()=>{
     if(position) void quickControl("panel",{visible:panel}).catch(()=>control("open"));
   },[panel,position]);
@@ -172,7 +195,7 @@ export function QuickAsk() {
   if(!position) return null;
   const {above,theme,reduced}=position;
   const submit=()=>{
-    if(pending.current || busy || running || !draft.trim()) return;
+    if(pending.current || busy || running || dictating || !draft.trim()) return;
     pending.current=true;
     setSending(true);
     setError("");
@@ -187,14 +210,19 @@ export function QuickAsk() {
       if(event.key==="Escape" && !event.nativeEvent.isComposing) {event.preventDefault();control("hide");}
     }}>
     <div className="quick-bar">
-      <div className="quick-orb"><GlassOrb phase={busy||running?"thinking":"idle"} reduced={reduced} quiet /></div>
+      <div className="quick-orb"><GlassOrb phase={dictating?"voice":busy||running?"thinking":"idle"} reduced={reduced} quiet /></div>
       <form className="command" data-reduced={reduced} onSubmit={event=>{event.preventDefault();submit();}}>
         <CommandRim/>
-        <input ref={field} value={draft} onChange={event=>setDraft(event.target.value)}
+        <input ref={field} disabled={dictating} value={draft} onChange={event=>setDraft(event.target.value)}
           aria-label="Quick Ask" placeholder="Ask J.A.R.V.I.S." autoComplete="off" maxLength={16384}/>
+        <Dictation key={voiceScope} disabled={busy||running||sending} onError={setError} onState={setDictating} onDraft={text=>{
+          const next=[draft.trimEnd(),text].filter(Boolean).join(" ");
+          if(new TextEncoder().encode(next).length>16384) setError("Dictation would exceed 16 KiB. Shorten your draft first.");
+          else setDraft(next);
+        }}/>
         {busy||running ? <button key="cancel" type="button" aria-label="Cancel" title="Cancel"
           onClick={()=>void invoke("dispatch",{input:{kind:"cancel"}}).catch(()=>setError("Cancellation unavailable."))}><Square/></button> :
-          <button key="send" className="primary" aria-label="Send" disabled={sending||!draft.trim()}><ArrowUp/></button>}
+          <button key="send" className="primary" aria-label="Send" disabled={dictating||sending||!draft.trim()}><ArrowUp/></button>}
         <button type="button" title="Open in J.A.R.V.I.S." aria-label="Open in J.A.R.V.I.S." onClick={()=>control("open")}><Maximize2/></button>
         <button type="button" title="Hide (Esc)" aria-label="Hide" onClick={()=>control("hide")}><X/></button>
       </form>
@@ -205,10 +233,13 @@ export function QuickAsk() {
       {(busy || sending) && !streaming && <small>Working…</small>}
       {answer && <ResponseMarkdown text={answer} draft={streaming}/>}
       {task && <section>
-        <small>{task.objective || "Task"} · {task.state}</small>
-        {task.steps.map((step,i)=><div className="step" key={i}>{step.label} · {step.state}</div>)}
+        <small>{task.objective || "Task"} · </small><Checklist task={task}/>
         {task.result && task.result!==answer && <ResponseMarkdown text={task.result}/>}
         {task.error && <p role="alert">{task.error}</p>}
+      </section>}
+      {previous && <section>
+        <button aria-expanded={showPrevious} onClick={()=>setShowPrevious(value=>!value)}>Previous checklist</button>
+        {showPrevious && <Checklist task={previous}/>}
       </section>}
     </div>}
   </main>;

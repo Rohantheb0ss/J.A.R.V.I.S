@@ -45,6 +45,10 @@ main.live-guide {
   flex:1; min-height:0; overflow:auto; overflow-wrap:anywhere;
   padding:16px 0; scrollbar-width:thin; scrollbar-color:#42444b transparent;
 }
+.guide-local {display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:16px 0 4px; padding-top:12px; border-top:1px solid var(--line)}
+.guide-local form {flex:1 1 190px; min-width:0}
+.guide-local small {width:100%; color:var(--muted)}
+.live-guide .guide-local button:not(:disabled) {color:var(--accent); background:#ffffff09}
 .guide-content:focus-visible {outline-offset:-2px}
 .guide-content p {white-space:pre-wrap; line-height:1.5; margin:0; color:#d5d6dc}
 .guide-content h2 {
@@ -125,6 +129,9 @@ main.live-guide {
   .guide-controls[data-crop=true] {flex-direction:column}
   .live-guide .guide-actions button:not(.primary) {width:28px; height:28px}
 }
+.live-guide .guide-actions .review-action {margin-left:auto;width:auto;padding:0 6px;color:var(--accent);background:#ffffff08}
+.live-guide .guide-actions:has(.review-action) {flex-wrap:wrap}
+.guide-review p {unicode-bidi:plaintext}
 .live-strokes {position:absolute; overflow:hidden; pointer-events:none}
 .live-strokes .sketch {width:100%; height:100%; display:block; fill:none; filter:drop-shadow(0 1px 1px #000e) drop-shadow(0 0 2px #0008)}
 .live-strokes .pen-line {vector-effect:non-scaling-stroke;stroke-width:3px}

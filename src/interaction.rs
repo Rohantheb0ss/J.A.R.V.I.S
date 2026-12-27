@@ -234,19 +234,47 @@ impl Actions<'_> {
 
     pub(crate) fn recent(&self, limit: usize) -> Value {
         let (current, recent) = self.manager.task_references(limit, |status, excerpt| {
-            (
-                status.id.clone(),
-                status.state,
-                status.provider,
-                excerpt.to_owned(),
-            )
+            let mut entry = json!({
+                "task_id":status.id.as_str(), "state":state_name(status.state),
+                "provider":status.provider.key(),"instruction_excerpt":excerpt
+            });
+            if let Some(plan) = &status.worker {
+                use agent::worker::StepState;
+                entry["provider"] = json!("local");
+                // Compact operation labels only. Never include a path, argument, or reading.
+                entry["checklist"] = json!(
+                    plan.steps
+                        .iter()
+                        .map(|s| {
+                            let label = match s.outcome {
+                                StepState::Completed { .. } if s.outcome.is_partial() => "partial",
+                                StepState::Completed { .. } if s.historical => "historical",
+                                StepState::Completed { .. } => "verified",
+                                StepState::Failed { .. } => "failed",
+                                StepState::Cancelled => "cancelled",
+                                StepState::Blocked { .. } => "blocked",
+                                StepState::Uncertain { .. } => "uncertain",
+                                StepState::Running => "running",
+                                StepState::Pending => "pending",
+                            };
+                            (s.tool, label)
+                        })
+                        .collect::<Vec<_>>()
+                );
+                if status.state == TaskState::Completed
+                    && plan
+                        .steps
+                        .iter()
+                        .any(|s| matches!(s.outcome, StepState::Pending))
+                {
+                    entry["state"] = json!("paused");
+                }
+            }
+            entry
         });
         json!({
             "current":current.as_ref().map(TaskId::as_str),
-            "recent":recent.into_iter().map(|(id, state, provider, instruction)| json!({
-                "task_id":id.as_str(), "state":state_name(state), "provider":provider.key(),
-                "instruction_excerpt":instruction
-            })).collect::<Vec<_>>()
+            "recent":recent
         })
     }
 

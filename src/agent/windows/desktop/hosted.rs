@@ -3,7 +3,7 @@ use crate::agent::{
     tools::{ToolCancellation, ToolError, ToolResult},
     windows::apps::launch::process_aumid,
 };
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use windows_sys::Win32::{
     Foundation::{HWND, LPARAM},
     System::SystemInformation::GetSystemDirectoryW,
@@ -17,13 +17,13 @@ const FRAME_CLASS: &str = "ApplicationFrameWindow";
 const CONTENT_CLASS: &str = "Windows.UI.Core.CoreWindow";
 const MAX_CHILD_WINDOWS: usize = 64;
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(in crate::agent) struct InspectionTarget {
     frame: PinnedWindow,
     hosted: Hosted,
 }
 
-#[derive(Clone, PartialEq, Eq, Hash)]
+#[derive(Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
 enum Hosted {
     Standard,
     Unavailable,

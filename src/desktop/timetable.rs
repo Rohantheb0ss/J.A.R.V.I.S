@@ -46,8 +46,8 @@ pub(super) async fn run(
             Err(fault) => json!({"stage":"error","message":fault.1}),
         },
         Request::Calendar { sheet, save } => {
-            let Some(mut turn) = google::Turn::new(actions.manager.permissions(), None, 16384)
-            else {
+            let calendar = actions.manager.permissions().for_workspace();
+            let Some(mut turn) = google::Turn::new(&calendar, None, 16384) else {
                 return json!({"stage":"error","message":"Google access is off. Enable Google access at launch."});
             };
             let transition = turn.transition.clone();

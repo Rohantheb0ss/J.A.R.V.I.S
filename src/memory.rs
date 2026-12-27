@@ -900,6 +900,8 @@ pub(crate) fn declarations() -> Vec<Value> {
 }
 
 mod local;
+#[cfg(feature = "desktop")]
+mod notebook;
 pub(crate) use local::Clear;
 #[cfg(test)]
 mod tests;

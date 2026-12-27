@@ -92,6 +92,58 @@ async fn google_write_scope_session_and_direct_address_checks_are_independent() 
     assert_eq!(f.calls(), 0);
 }
 
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn paired_gmail_keeps_recipients_exact_approval_and_revocation() {
+    use crate::agent::browser::live::Connection;
+    let (p, f) = setup();
+    let (pipe, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    assert!(p.attach_chrome(pipe));
+    let paired = p.for_workspace();
+    let mut t = f.turn(&paired);
+    t.select_gmail();
+    let defs = t.definitions();
+    assert!(defs.iter().any(|tool| tool["name"] == "gmail_send"));
+    assert!(
+        defs.iter()
+            .all(|tool| tool["name"].as_str().unwrap().starts_with("gmail_"))
+    );
+    for name in [
+        "calendar_list_events",
+        "calendar_create_event",
+        "productivity_overview",
+    ] {
+        assert_eq!(
+            review(&mut t, name, json!({}), &[]).await.0["error"]["code"],
+            "permission_denied"
+        );
+    }
+    t.bind_recipients("Send to fixture@example.com");
+    let mut bad = message();
+    bad["bcc"] = json!(["page@example.com"]);
+    assert_eq!(
+        review(&mut t, "gmail_send", bad, &[]).await.0["error"]["code"],
+        "google_recipient"
+    );
+    let (v, n) = review(&mut t, "gmail_send", message(), &[false]).await;
+    assert!(n[0].contains("SEND email") && n[0].contains("Second line"));
+    assert_eq!(v["error"]["code"], "permission_denied");
+    assert_eq!(f.calls(), 0);
+    let mut t = f.turn(&paired);
+    t.select_gmail();
+    assert!(t.recheck());
+    p.revoke(None);
+    assert!(!t.recheck());
+    assert_eq!(
+        review(&mut t, "gmail_search", json!({"query":"in:inbox"}), &[])
+            .await
+            .0["error"]["code"],
+        "permission_denied"
+    );
+    assert_eq!(f.calls(), 0);
+}
+
 #[tokio::test]
 async fn google_denied_changed_and_replayed_requests_never_send() {
     let (p, f) = setup();

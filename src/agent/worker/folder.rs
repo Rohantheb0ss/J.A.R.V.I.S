@@ -184,6 +184,10 @@ pub(crate) struct Summary {
 }
 
 impl Observation {
+    pub(super) fn partial(&self) -> bool {
+        self.coverage.stop.is_some() || self.coverage.skipped() > 0
+    }
+
     pub(super) fn valid(&self) -> bool {
         let coverage = &self.coverage;
         coverage.entries <= 2_000_000
@@ -226,7 +230,7 @@ impl Observation {
         Summary {
             logical_bytes: self.logical_bytes,
             files: self.coverage.files,
-            partial: self.coverage.stop.is_some() || self.coverage.skipped() > 0,
+            partial: self.partial(),
             skipped: self.coverage.skipped(),
             limit: self.coverage.stop,
             largest_category: self

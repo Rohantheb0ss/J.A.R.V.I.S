@@ -24,6 +24,10 @@ fn manifest(exe: &Path) -> serde_json::Value {
 }
 
 fn register() -> Result<(), &'static str> {
+    // The in-process test peer uses a disposable pipe and never registers a native host.
+    if cfg!(test) {
+        return Ok(());
+    }
     let exe = std::env::current_exe().map_err(|_| REG_ERROR)?;
     if !exe.is_absolute()
         || exe.to_str().is_none()
@@ -79,9 +83,8 @@ pub(super) fn forget() -> bool {
 
 impl Pairing {
     pub(super) fn restore() -> Option<Self> {
-        let key = resume::load(&record()?)?;
         Some(Self {
-            pipe: Connection::listen(&key)?,
+            pipe: resume::listener(&record()?)?,
             code: None,
             remember: true,
             expires: Instant::now() + Duration::from_secs(8),
@@ -89,8 +92,14 @@ impl Pairing {
     }
 
     pub(super) fn begin(view: &View, remember: bool) -> Option<Self> {
-        let result = register()
-            .and_then(|()| Connection::new().ok_or("Cannot open a private pairing channel."));
+        let result = register().and_then(|()| {
+            // A fresh manual pairing supersedes any older remembered session,
+            // even if the user chooses session-only this time.
+            if !forget() {
+                return Err("Could not retire the previous Chrome pairing. Check local storage.");
+            }
+            Connection::new().ok_or("Cannot open a private pairing channel.")
+        });
         match result {
             Ok((pipe, code)) => {
                 view(Event::Chrome {
@@ -117,13 +126,12 @@ impl Pairing {
         if Instant::now() >= waiting.expires {
             let restoring = waiting.code.is_none();
             slot.take();
-            if restoring {
-                forget();
-            }
+            // A late startup is not a revocation. Leave the protected binding
+            // available on next launch, unless the owner disconnects or revokes.
             disconnected(
                 view,
                 Some(if restoring {
-                    "Chrome did not reconnect. Select Connect Chrome to pair again."
+                    "Chrome did not reconnect. Keep Chrome open and reopen this build, or select Connect Chrome for a fresh pairing."
                 } else {
                     "Pairing expired. Select Connect Chrome for a fresh code."
                 }),

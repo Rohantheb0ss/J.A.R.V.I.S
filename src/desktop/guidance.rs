@@ -1,5 +1,5 @@
-//! Presentation only. A model may name a control in a bounded observation.
-//! The sole effect of a step is a marker. Only fresh, local UIA can advance it.
+//! Read-only lessons only move a marker. A separate local handoff can stop
+//! the lesson to request one exact, independently authorized native action.
 use super::*;
 use crate::{
     agent::application_ui::{Session, guidance::Observation},
@@ -121,6 +121,16 @@ fn node<'a>(o: &'a Observation, id: &str) -> Result<&'a Value, String> {
     }
     Ok(n)
 }
+fn selected_id<'a>(binding: Option<&'a Value>, o: &Observation) -> Result<Option<&'a str>, String> {
+    let Some(binding) = binding else {
+        return Ok(None);
+    };
+    let id = binding[0].as_str().ok_or(CHANGED)?;
+    if identity(node(o, id)?) != *binding {
+        return Err(CHANGED.into());
+    }
+    Ok(Some(id))
+}
 fn matches_state(spec: &StepSpec, n: &Value) -> bool {
     match spec.state {
         Check::Point => false,
@@ -150,6 +160,7 @@ struct Walk {
 #[derive(Default, Serialize)]
 pub(super) struct Update {
     message: String,
+    control: bool,
     pub(super) rect: Option<Rect>,
     page: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "String::is_empty")]
@@ -159,6 +170,8 @@ pub(super) struct Update {
     #[serde(skip)]
     pub(super) marks: Vec<diagram::Mark>,
     finished: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pending: Vec<&'static str>,
     watching: bool,
     preview: Option<String>,
 }
@@ -221,6 +234,11 @@ impl Walk {
             armed: false,
             skipped: false,
         })
+    }
+    fn progress(&self) -> Value {
+        json!({"presented":self.index,"skipped":self.skipped,
+        "current":self.plan.steps.get(self.index).map(|s|s.instruction.as_str()),
+        "remaining":self.plan.steps.len().saturating_sub(self.index)})
     }
     fn tick(&mut self, o: &Observation) -> Result<Update, String> {
         if Instant::now() >= self.deadline {
@@ -306,16 +324,33 @@ impl Walk {
 }
 
 // The foreground job owns the interaction, its transient crop and its deadline.
-// No command on this channel can invoke a control or start another task.
+// Deserialized commands cannot invoke a control or start another task.
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Command {
-    Inspect { area: Option<Rect> },
-    Crop { area: Rect },
-    Ask { text: String, image: bool },
+    #[serde(skip)]
+    Propose {
+        text: String,
+    },
+    Changes,
+    Locate {
+        label: String,
+    },
+    Inspect {
+        area: Option<Rect>,
+    },
+    Crop {
+        area: Rect,
+    },
+    Ask {
+        text: String,
+        image: bool,
+    },
     Tick,
     Skip,
-    Slide { index: usize },
+    Slide {
+        index: usize,
+    },
     Discard,
 }
 
@@ -339,9 +374,12 @@ impl Command {
 impl Mode {
     fn allows(self, cmd: &Command) -> bool {
         match cmd {
-            Command::Inspect { .. } | Command::Ask { image: false, .. } | Command::Skip => {
-                self == Self::Controls
-            }
+            Command::Propose { .. }
+            | Command::Inspect { .. }
+            | Command::Ask { image: false, .. }
+            | Command::Locate { .. }
+            | Command::Changes
+            | Command::Skip => self == Self::Controls,
             Command::Crop { .. } | Command::Ask { image: true, .. } | Command::Slide { .. } => {
                 self == Self::Crop
             }
@@ -352,7 +390,7 @@ impl Mode {
     pub(super) fn preview(self, target: &str) -> String {
         match self {
             Self::Controls => format!(
-                "Allow read-only inspection of {target} for this guide? Named controls and IDs, control types and enabled states may go to ChatGPT with your question. No clicks, typing or images."
+                "Allow read-only inspection of {target} for this guide? Named controls and IDs, types, enabled, selected and focused states may go to ChatGPT with your question. No clicks, typing or images."
             ),
             Self::Crop => format!(
                 "Allow local, read-only inspection of {target} for Circle & explain? Capture and sending to ChatGPT each need separate approval."
@@ -363,6 +401,7 @@ impl Mode {
 
 pub(super) struct Request(pub Command, pub oneshot::Sender<Result<Update, String>>);
 pub(super) struct Start {
+    pub anchor: crate::agent::application_ui::guidance::Anchor,
     pub mode: Mode,
     pub hwnd: usize,
     pub ink: usize,
@@ -371,6 +410,7 @@ pub(super) struct Start {
 }
 pub(super) struct Context<'a> {
     pub ui: &'a Session,
+    pub control: bool,
     pub broker: &'a Permissions,
     pub chat: &'a mut conversation::Session,
     pub config: &'a Config,
@@ -382,12 +422,21 @@ struct Site {
     frame: Rect,
     window: String,
     view: Vec<Value>,
+    partial: bool,
 }
 impl Site {
     fn view(o: &Observation) -> Vec<Value> {
         o.nodes
             .iter()
-            .map(|n| json!([identity(n), n["bounds"], n["scroll"], n["selected"]]))
+            .map(|n| {
+                json!([
+                    identity(n),
+                    n["bounds"],
+                    n["scroll"],
+                    n["selected"],
+                    n["enabled"]
+                ])
+            })
             .collect()
     }
     fn new(o: &Observation, area: Rect) -> Self {
@@ -396,10 +445,15 @@ impl Site {
             frame: o.frame,
             window: o.window.clone(),
             view: Self::view(o),
+            partial: o.truncated,
         }
     }
     fn check(&self, o: &Observation) -> Result<(), String> {
-        if o.window != self.window || o.frame != self.frame || self.view != Self::view(o) {
+        if o.window != self.window
+            || o.frame != self.frame
+            || self.partial != o.truncated
+            || self.view != Self::view(o)
+        {
             return Err("The window or page changed. Circle the area again.".into());
         }
         crop(o, self.area)?;
@@ -493,13 +547,152 @@ impl Illustration {
     }
 }
 
+// Only enum names survive an approved step. Re-inspect and resolve fresh
+// targets under the same window lease on every explicit request to continue.
+#[derive(Default)]
+struct Continuation {
+    verified: Vec<&'static str>,
+    pending: Vec<&'static str>,
+}
+impl Continuation {
+    fn accepts(&self, op: &str, tail: &[&str]) -> bool {
+        self.pending
+            .split_first()
+            .is_none_or(|(next, rest)| *next == op && rest == tail)
+    }
+    fn update(&mut self, op: &'static str, tail: Vec<&'static str>, receipt: &str) {
+        if !tail.is_empty() && receipt.starts_with("Partial workflow. Verified ") {
+            self.verified.push(op);
+            self.pending = tail;
+        } else {
+            *self = Self::default();
+        }
+    }
+}
+
+// One local baseline per approved guide. Keep no screen pixels, locations or reusable IDs.
+#[derive(Default)]
+struct ControlView {
+    labels: std::collections::BTreeMap<String, usize>,
+    partial: bool,
+}
+
+fn label(n: &Value) -> Option<&str> {
+    n["name"]
+        .as_str()
+        .filter(|s| !s.trim().is_empty())
+        .or_else(|| n["automation_id"].as_str())
+        .filter(|s| plain(s, 256))
+}
+
+impl ControlView {
+    fn observe(o: &Observation) -> Self {
+        let mut view = Self {
+            partial: o.truncated,
+            ..Self::default()
+        };
+        for n in &o.nodes {
+            let Some(name) = label(n) else { continue };
+            let mut line = format!("{} · {}", name, n["type"].as_str().unwrap_or("control"));
+            if n["enabled"] == false {
+                line.push_str(" · disabled");
+            }
+            if n["selected"] == true {
+                line.push_str(" · selected");
+            }
+            if n["focused"] == true {
+                line.push_str(" · focused");
+            }
+            *view.labels.entry(line).or_default() += 1;
+        }
+        view
+    }
+    fn compare(&mut self, o: &Observation) -> String {
+        let old = std::mem::replace(self, Self::observe(o));
+        let mut lines = Vec::new();
+        for (direction, a, b) in [
+            ("Now", &self.labels, &old.labels),
+            ("Before", &old.labels, &self.labels),
+        ] {
+            let mut changed = a
+                .iter()
+                .filter(|(key, n)| **n > b.get(*key).copied().unwrap_or(0));
+            for (name, count) in changed.by_ref().take(4) {
+                lines.push(format!(
+                    "{direction} · {name}{}",
+                    if *count > 1 {
+                        format!(" ×{count}")
+                    } else {
+                        String::new()
+                    }
+                ));
+            }
+            if changed.next().is_some() {
+                lines.push(format!("{direction} · more changes omitted"));
+            }
+        }
+        if lines.is_empty() {
+            lines.push("No change detected in the named controls inspected.".into());
+        }
+        if old.partial || self.partial {
+            lines.push("Partial view. Some controls may be missing.".into());
+        }
+        lines.join("\n")
+    }
+}
+
+fn locate(o: &Observation, query: &str) -> Result<Walk, String> {
+    let query = query.trim();
+    if !plain(query, 128) {
+        return Err("Enter a short control label.".into());
+    }
+    let mut hits = o
+        .nodes
+        .iter()
+        .filter(|n| label(n).is_some_and(|s| s.trim().eq_ignore_ascii_case(query)));
+    let item = hits
+        .next()
+        .ok_or("No exact match in this inspection. Try the full visible label.")?;
+    if hits.next().is_some() {
+        return Err(
+            "Several controls have that label. Circle the intended control instead.".into(),
+        );
+    }
+    let id = item["element_id"].as_str().ok_or(CHANGED)?.to_owned();
+    let title = format!(
+        "{} · {}",
+        label(item).ok_or(CHANGED)?,
+        if item["enabled"] == false {
+            "disabled"
+        } else {
+            "located"
+        }
+    );
+    Walk::new(
+        Plan {
+            answer: title.clone(),
+            steps: vec![StepSpec {
+                target: id.clone(),
+                watch: id,
+                state: Check::Point,
+                instruction: title,
+                expected: String::new(),
+            }],
+        },
+        o,
+    )
+}
+
 struct Interaction {
+    baseline: ControlView,
     mode: Mode,
     hwnd: usize,
     window: String,
     grant: String,
     selected: Option<Value>,
     prior: String,
+    objective: String,
+    continuation: Continuation,
     image: Option<Preview>,
     drawing: Option<Illustration>,
     walk: Option<Walk>,
@@ -517,7 +710,9 @@ fn summary(o: &Observation) -> Vec<Value> {
                 n["type"],
                 n["name"],
                 n["automation_id"],
-                n["enabled"]
+                n["enabled"],
+                n["selected"],
+                n["focused"]
             ])
         })
         .collect()
@@ -560,6 +755,108 @@ impl Interaction {
             Err(EXPIRED.into())
         }
     }
+    async fn propose(
+        &mut self,
+        ctx: &mut Context<'_>,
+        mut o: Observation,
+        progress: Option<Value>,
+        text: String,
+        signal: &mut watch::Receiver<u64>,
+    ) -> Result<Update, String> {
+        if !ctx.control || self.mode != Mode::Controls || self.image.is_some() {
+            return Err("Control unavailable. Use a control guide with --allow-ui-control.".into());
+        }
+        if !text.trim().is_empty() {
+            self.continuation = Continuation::default();
+        }
+        let request = if text.trim().is_empty() {
+            self.objective.clone()
+        } else {
+            text
+        };
+        if !plain(&request, 1600) {
+            return Err("Enter the action you want to review.".into());
+        }
+        let selected = selected_id(self.selected.as_ref(), &o)?;
+        if let Some(id) = selected {
+            if node(&o, id)?["enabled"] != true {
+                return Err(CHANGED.into());
+            }
+            // Also restrict the native allowlist. A circled control cannot become a batch on another target.
+            o.nodes.retain(|n| n["element_id"] == id);
+            o.truncated = true;
+        }
+        // Do not send a crop, generated explanation or model-provided instructions.
+        let data = json!({"request":request,"previous_user_question":self.objective,"guide_progress":progress,
+            "verified_operations":self.continuation.verified, "proposed_remaining": self.continuation.pending,"selected":selected,"window_id":o.window,
+            "partial":o.truncated,"controls":summary(&o)});
+        let broker = ctx.broker;
+        let response = ctx
+            .chat
+            .guide_reply(
+                ctx.config,
+                data,
+                None,
+                ctx.ui.control_definition(),
+                signal,
+                || self.check(broker),
+            )
+            .await?;
+        self.check(broker)?;
+        if signal.has_changed().unwrap_or(true) {
+            return Err(EXPIRED.into());
+        }
+        let [call] = response.calls.as_slice() else {
+            return Err("No single safe action proposed. Specify the operation and target.".into());
+        };
+        if call.id.is_empty() || !crate::agent::application_ui::is_action(call) {
+            return Err("Unsupported control proposal. No action attempted.".into());
+        }
+        let (op, tail) = crate::agent::application_ui::Turn::action_steps(call)
+            .map_err(|_| "Invalid action proposal. Nothing was dispatched.")?;
+        if !self.continuation.accepts(op, &tail) {
+            return Err("The proposed sequence changed. No action attempted. Describe the next action explicitly.".into());
+        }
+        let _review = broker
+            .review_control(&self.window, &self.grant)
+            .ok_or(EXPIRED)?;
+        let message = ctx
+            .ui
+            .control_observed(broker, &self.grant, &o, call)
+            .await?;
+        // No automatic follow-up, even if the provider claimed other steps remain.
+        self.continuation.update(op, tail, &message);
+        self.prior.clear();
+        let verified = crate::agent::application_ui::verified_action(&message);
+        let continuing = !self.continuation.pending.is_empty();
+        if continuing {
+            self.objective = request;
+        } else {
+            self.objective.clear();
+        }
+        let _ = VIEW.try_with(|v| {
+            activity(
+                v,
+                "desktop",
+                if continuing {
+                    format!(
+                        "Verified {op}. Proposed next steps (unexecuted) · {}",
+                        self.continuation.pending.join(", ")
+                    )
+                } else if verified {
+                    format!("Verified {op} by readback.")
+                } else {
+                    format!("Unverified {op}. Check the window before another action.")
+                },
+            )
+        });
+        Ok(Update {
+            finished: verified,
+            pending: self.continuation.pending.clone(),
+            message,
+            ..Default::default()
+        })
+    }
     async fn execute(
         &mut self,
         ctx: &mut Context<'_>,
@@ -569,6 +866,12 @@ impl Interaction {
         let Context {
             ui, broker, config, ..
         } = *ctx;
+        if matches!(
+            cmd,
+            Command::Ask { .. } | Command::Inspect { .. } | Command::Discard
+        ) {
+            self.continuation = Continuation::default();
+        }
         if matches!(cmd, Command::Discard) {
             self.image = None;
             self.walk = None;
@@ -581,9 +884,20 @@ impl Interaction {
                     .into(),
             );
         }
+        if matches!(cmd, Command::Propose { .. }) && (!ctx.control || self.window.is_empty()) {
+            return Err(
+                "Control needs --allow-ui-control and an approved inspection first.".into(),
+            );
+        }
         if matches!(cmd, Command::Crop { .. }) && !broker.window_vision_enabled() {
             return Err("Circle & explain needs --allow-window-vision at launch.".into());
         }
+        let progress = match cmd {
+            Command::Propose { .. } | Command::Ask { image: false, .. } => {
+                self.walk.as_ref().map(Walk::progress)
+            }
+            _ => None,
+        };
         match cmd {
             Command::Tick | Command::Slide { .. } if self.drawing.is_some() => {
                 if self
@@ -603,7 +917,12 @@ impl Interaction {
             {
                 return Err(EXPIRED.into());
             }
-            Command::Inspect { .. } | Command::Crop { .. } | Command::Ask { .. } => {
+            Command::Propose { .. }
+            | Command::Inspect { .. }
+            | Command::Locate { .. }
+            | Command::Changes
+            | Command::Crop { .. }
+            | Command::Ask { .. } => {
                 self.drawing = None;
                 self.walk = None;
             }
@@ -627,8 +946,27 @@ impl Interaction {
         if signal.has_changed().unwrap_or(true) {
             return Err(EXPIRED.into());
         }
+        if self.mode == Mode::Controls
+            && matches!(
+                cmd,
+                Command::Inspect { .. } | Command::Propose { .. } | Command::Ask { .. }
+            )
+        {
+            self.baseline = ControlView::observe(&o);
+        }
         let message = match cmd {
             Command::Discard => unreachable!(),
+            Command::Changes | Command::Locate { .. } if self.selected.is_some() => {
+                return Err("Use Guide this app to explore the whole window.".into());
+            }
+            Command::Changes => self.baseline.compare(&o),
+            Command::Locate { label } => {
+                let mut walk = locate(&o, &label)?;
+                let update = walk.tick(&o)?;
+                self.walk = Some(walk);
+                return Ok(update);
+            }
+            Command::Propose { text } => return self.propose(ctx, o, progress, text, signal).await,
             Command::Inspect { area } => {
                 if let Some(r) = area {
                     if !shell::board::visible(self.hwnd, r) {
@@ -731,19 +1069,11 @@ impl Interaction {
                     }
                     None
                 };
-                let selected = if let Some(binding) = &self.selected {
-                    let id = binding[0].as_str().ok_or(CHANGED)?;
-                    if identity(node(&o, id)?) != *binding {
-                        return Err(CHANGED.into());
-                    }
-                    Some(id)
-                } else {
-                    None
-                };
+                let selected = selected_id(self.selected.as_ref(), &o)?;
                 let data = if pixels.is_some() {
                     json!({"question":text})
                 } else {
-                    json!({"question":text,"prior":self.prior,"selected":selected,"controls":summary(&o),"partial":o.truncated})
+                    json!({"question":text,"prior":self.prior,"original_question":self.objective,"guide_progress":progress,"selected":selected,"controls":summary(&o),"partial":o.truncated})
                 };
                 let check = || {
                     self.check(broker)?;
@@ -786,6 +1116,9 @@ impl Interaction {
                     return Ok(update);
                 }
                 let plan = parse(response)?;
+                if self.objective.is_empty() || (progress.is_none() && !plan.steps.is_empty()) {
+                    self.objective.clone_from(&text);
+                }
                 let mut walk = Walk::new(plan, &o)?;
                 let mut update = if walk.plan.steps.is_empty() {
                     walk.tick(&o)?
@@ -824,6 +1157,7 @@ impl Interaction {
         };
         Ok(Update {
             message,
+            control: ctx.control && self.mode == Mode::Controls,
             ..Default::default()
         })
     }
@@ -831,11 +1165,14 @@ impl Interaction {
 pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut watch::Receiver<u64>) {
     let mut state = Interaction {
         mode: start.mode,
+        baseline: ControlView::default(),
         hwnd: start.hwnd,
         window: String::new(),
         grant: String::new(),
         selected: None,
         prior: String::new(),
+        objective: String::new(),
+        continuation: Continuation::default(),
         drawing: None,
         image: None,
         walk: None,
@@ -854,6 +1191,10 @@ pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut wat
             let Some(Request(cmd, tx)) = request else {
                 break;
             };
+            if start.anchor.current() != Some(start.hwnd) {
+                let _ = tx.send(Err(CHANGED.into()));
+                break;
+            }
             let mut result = state.execute(&mut ctx, cmd, &mut interrupt).await;
             if *interrupt.borrow() != 0 {
                 break;
@@ -866,6 +1207,8 @@ pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut wat
                 result = Err("Marked control is obscured. Move the guide and ask again.".into());
             }
             if result.is_err() {
+                state.continuation = Continuation::default();
+                state.objective.clear();
                 state.walk = None;
                 state.drawing = None;
                 state.image = None;

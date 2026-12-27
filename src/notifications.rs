@@ -25,6 +25,8 @@ use windows_sys::{
 pub(crate) enum Attention {
     Approval(u64),
     UserInput,
+    #[cfg(feature = "desktop")]
+    Schedule,
     Failure,
     Completion(Duration),
     Test,
@@ -36,6 +38,11 @@ impl Attention {
             Self::Approval(_) => (
                 "J.A.R.V.I.S. — Approval Required",
                 "Review the pending approval in J.A.R.V.I.S.",
+            ),
+            #[cfg(feature = "desktop")]
+            Self::Schedule => (
+                "J.A.R.V.I.S. — Scheduled update",
+                "Check Tools → Automation for the result.",
             ),
             Self::UserInput => (
                 "J.A.R.V.I.S. — Input Required",
@@ -87,6 +94,8 @@ impl Filter {
             }
             Attention::Approval(_) => false,
             Attention::UserInput => self.config.attention,
+            #[cfg(feature = "desktop")]
+            Attention::Schedule => self.config.attention,
             Attention::Failure => {
                 if !self.config.failure
                     || self

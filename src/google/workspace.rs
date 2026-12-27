@@ -55,6 +55,19 @@ pub(crate) fn is_read(name: &str) -> bool {
     )
 }
 
+fn calendar_tool(name: &str) -> bool {
+    matches!(
+        name,
+        CALENDAR_LIST
+            | CALENDAR_BUSY
+            | CALENDAR_SLOTS
+            | "calendar_get_event"
+            | "calendar_create_event"
+            | "calendar_update_event"
+            | "calendar_delete_event"
+    )
+}
+
 pub(crate) fn is_tool(name: &str) -> bool {
     is_read(name) || actions::known(name) || matches!(name, OVERVIEW | REMINDER)
 }
@@ -136,6 +149,7 @@ impl Transition {
 pub(crate) struct Turn<'a> {
     pub(crate) transition: Transition,
     proposed: bool,
+    paired_gmail: bool,
     pub(crate) followups: bool,
     pub(crate) productivity: Option<&'a crate::config::Config>,
     references: References,
@@ -173,6 +187,32 @@ impl<'a> Turn<'a> {
             .map(str::to_ascii_lowercase)
             .collect();
     }
+    pub(crate) fn paired(&self) -> bool {
+        self.permissions.paired_workspace()
+    }
+
+    // Timetable review and Calendar handoffs retain Calendar-only access. Only the
+    // isolated Gmail handoff selects the other tool set, before any tool runs.
+    pub(crate) fn select_gmail(&mut self) {
+        self.paired_gmail = self.paired();
+    }
+
+    pub(crate) fn paired_gmail(&self) -> bool {
+        self.paired_gmail
+    }
+
+    fn allows_tool(&self, name: &str) -> bool {
+        if !self.paired() {
+            return true;
+        }
+        if self.paired_gmail {
+            matches!(name, GMAIL_SEARCH | GMAIL_READ)
+                || name.starts_with("gmail_") && actions::known(name)
+        } else {
+            calendar_tool(name)
+        }
+    }
+
     pub(crate) fn definitions(&self) -> Vec<Value> {
         let mut tools = definitions();
         if self.productivity.is_some() {
@@ -186,6 +226,13 @@ impl<'a> Turn<'a> {
                 .map(|s| s.writes())
                 .unwrap_or_default();
             actions::extend(&mut tools, scopes);
+        }
+        if self.paired() {
+            tools.retain(|tool| {
+                tool["name"]
+                    .as_str()
+                    .is_some_and(|name| self.allows_tool(name))
+            });
         }
         tools
     }
@@ -256,6 +303,7 @@ impl<'a> Turn<'a> {
         Some(Self {
             transition: Transition::default(),
             proposed: false,
+            paired_gmail: false,
             addresses: Vec::new(),
             followups: false,
             direct_user: None,
@@ -360,7 +408,7 @@ impl<'a> Turn<'a> {
     }
 
     async fn execute(&mut self, name: &str, arguments: &str) -> Result<Value> {
-        if !self.recheck() {
+        if !self.recheck() || !self.allows_tool(name) {
             return Err(DENIED);
         }
         let action = actions::known(name) && name != DRAFT_LIST;

@@ -2,8 +2,13 @@
 use super::*;
 use crate::agent::visual::Operation;
 use std::fmt::Write;
-use windows_sys::Win32::UI::WindowsAndMessaging::{GWL_STYLE, GetWindowLongW, WS_DISABLED};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    GWL_STYLE, GetLastActivePopup, GetWindowLongW, IsWindowVisible, WS_DISABLED,
+};
 
+#[cfg(all(test, feature = "desktop"))]
+mod observed;
+mod sequence;
 #[cfg(test)]
 mod tests;
 
@@ -46,7 +51,7 @@ struct Action {
 }
 
 fn printable(text: &str) -> bool {
-    !looks_sensitive(text)
+    !vision::sensitive_label(text)
         && safe_text(text) == text
         && !text.chars().any(|ch| {
             ch.is_control()
@@ -103,9 +108,28 @@ impl Action {
         })
     }
 
+    fn gui_receipt(&self, receipt: String) -> String {
+        if self.remaining_actions.is_empty() {
+            return receipt;
+        }
+        let pending = self
+            .remaining_actions
+            .iter()
+            .map(|op| op.name())
+            .collect::<Vec<_>>();
+        format!(
+            "Partial workflow. {receipt} Proposed later operations, not attempted: {}.",
+            pending.join(", ")
+        )
+    }
+
     fn validate(&self, observed: &[String]) -> ToolResult<()> {
         let invoke = matches!(self.action, Operation::Invoke);
-        if self.value.as_ref().is_some_and(|v| !printable(v)) {
+        if self.value.as_ref().is_some_and(|v| {
+            !printable(v)
+                || v.split(|c: char| !c.is_numeric() && !matches!(c, ' ' | '-'))
+                    .any(|part| part.chars().filter(|c| c.is_numeric()).count() >= 6)
+        }) {
             return Err(ToolError::Unsupported(
                 "value contains unsafe or sensitive text.",
             ));
@@ -178,13 +202,30 @@ impl Action {
 // These references and the untrusted local preview live only through confirmation.
 struct Plan {
     target: InspectionTarget,
-    root: Vec<i32>,
     action: Action,
-    controls: Vec<Element>,
-    display: Option<Element>,
+    check: Preflight,
 }
 
-#[derive(PartialEq)]
+// No broker tickets, alias grants, proposed text or expected answers in IPC.
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Preflight {
+    root: Vec<i32>,
+    operation: Operation,
+    controls: Vec<Location>,
+    display: Option<Location>,
+    empty_edit: bool,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Location {
+    path: Vec<usize>,
+    runtime: Vec<i32>,
+}
+
+#[derive(PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct Identity {
     role: i32,
     name: String,
@@ -194,6 +235,15 @@ struct Identity {
 }
 
 impl Identity {
+    fn safe(&self) -> bool {
+        printable(&self.name)
+            && printable(&self.automation_id)
+            && self.name.encode_utf16().count() <= 150
+            && self.automation_id.encode_utf16().count() <= 96
+            && (!self.name.trim().is_empty() || !self.automation_id.trim().is_empty())
+            && (!matches!(self.role, 50004 | 50030) || self.name.is_empty())
+    }
+
     fn describe(&self) -> String {
         format!(
             "{} {:?} (automation ID {:?})",
@@ -204,10 +254,69 @@ impl Identity {
     }
 }
 
-struct Review {
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Review {
     controls: Vec<Identity>,
     display: Option<Identity>,
-    preview: String,
+}
+
+#[cfg(feature = "desktop")]
+impl Session {
+    pub(crate) fn control_definition(&self) -> Value {
+        json!([{"type":"namespace","name":NAMESPACE,"description":"Exact, locally approved actions in the inspected window.",
+            "tools":[Tool::InteractWindow.definition(&self.registry)]}])
+    }
+
+    pub(crate) async fn control_observed(
+        &self,
+        broker: &Permissions,
+        grant: &str,
+        observation: &guidance::Observation,
+        call: &FunctionCall,
+    ) -> Result<String, String> {
+        if !self.registry.windows.access.detailed() || !broker.ui_control_enabled() {
+            return Err(
+                "Desktop control requires system details, inspection and control access.".into(),
+            );
+        }
+        let mut turn = self
+            .turn(broker, MAX_BYTES, 6)
+            .ok_or("The control session ended.")?;
+        let (_, lease) = broker
+            .application_ui_lease(&observation.window)
+            .filter(|(id, _)| id == grant)
+            .ok_or("The inspection permission changed. Inspect again.")?;
+        turn.bound = Some((observation.window.clone(), lease));
+        turn.observed = observation
+            .nodes
+            .iter()
+            .filter_map(|n| n["element_id"].as_str().map(str::to_owned))
+            .collect();
+        turn.review_and_run(call, Some(&observation.nodes))
+            .await
+            .map_err(|e| e.to_string())
+    }
+}
+
+impl Identity {
+    fn matches_observation(&self, id: &str, nodes: &[Value]) -> bool {
+        let same = |node: &Value| {
+            node["type"] == role_name(self.role)
+                && node["name"].as_str().unwrap_or_default() == self.name
+                && node["automation_id"].as_str().unwrap_or_default() == self.automation_id
+        };
+        let mut matching = nodes
+            .iter()
+            .filter(|node| node["element_id"] == id || same(node));
+        let Some(node) = matching.next() else {
+            return false;
+        };
+        matching.next().is_none()
+            && node["element_id"] == id
+            && node["enabled"] == true
+            && same(node)
+    }
 }
 
 impl Turn<'_> {
@@ -289,6 +398,14 @@ impl Turn<'_> {
     }
 
     async fn request_action(&self, call: &FunctionCall) -> ToolResult<String> {
+        self.review_and_run(call, None).await
+    }
+
+    async fn review_and_run(
+        &self,
+        call: &FunctionCall,
+        observed: Option<&[Value]>,
+    ) -> ToolResult<String> {
         self.check()?;
         if !is_action(call) || !self.permissions.ui_control_enabled() {
             return Err(ToolError::DeniedDesktop("--allow-ui-control"));
@@ -315,7 +432,12 @@ impl Turn<'_> {
                 .ok_or(ToolError::StaleTarget)?
                 .1
                 .clone();
-            let resolve = |id: &String| refs.resolve(window, &grant, id);
+            let resolve = |id: &String| {
+                refs.resolve(window, &grant, id).map(|e| Location {
+                    path: e.path,
+                    runtime: e.runtime,
+                })
+            };
             let controls = action
                 .element_ids
                 .iter()
@@ -324,32 +446,44 @@ impl Turn<'_> {
             let display = action.verify_element_id.as_ref().map(resolve).transpose()?;
             Plan {
                 target,
-                root,
+                check: Preflight {
+                    root,
+                    operation: action.action,
+                    controls,
+                    display,
+                    empty_edit: observed.is_some() && matches!(action.action, Operation::SetValue),
+                },
                 action,
-                controls,
-                display,
             }
         };
         let timeout = self.timeout;
         let registry = &self.session.registry;
-        let (plan, review) = tokio::time::timeout(
+        let (plan, review, preview) = tokio::time::timeout(
             timeout,
             registry.blocking(Some(lease), move |cancel| {
-                let review = with_reader(
-                    &plan.target,
-                    &cancel,
-                    Instant::now() + timeout,
-                    |client, reader| plan.review(client, &reader),
-                )?;
-                Ok((plan, review))
+                let deadline = Instant::now() + timeout;
+                let review = helper::review(&plan.target, &plan.check, &cancel, deadline)?;
+                let preview = plan.preview(&review)?;
+                checkpoint(&cancel, deadline)?;
+                Ok((plan, review, preview))
             }),
         )
         .await
         .map_err(|_| ToolError::Timeout)??;
+        if let Some(nodes) = observed {
+            let controls = review.controls.iter().zip(&plan.action.element_ids);
+            let display = review.display.iter().zip(&plan.action.verify_element_id);
+            if controls
+                .chain(display)
+                .any(|(identity, id)| !identity.matches_observation(id, nodes))
+            {
+                return Err(ToolError::StaleTarget);
+            }
+        }
         self.check()?;
         let approval = self
             .permissions
-            .approve_ui_action(&plan.action.window_id, &grant, review.preview.clone())
+            .approve_ui_action(&plan.action.window_id, &grant, preview)
             .await
             .map_err(|decision| match decision {
                 Decision::Denied => ToolError::ConfirmationDenied,
@@ -359,6 +493,10 @@ impl Turn<'_> {
         self.check()?;
         // Retain the broker ticket until the worker returns. Dropping it (including on
         // cancellation) revokes the worker lease. The ticket depends on the window grant.
+        let count = plan.check.controls.len();
+        let gui = observed.is_some();
+        let progress = Arc::new(Mutex::new(sequence::Progress::default()));
+        let worker = progress.clone();
         let result = tokio::time::timeout(
             timeout,
             registry.blocking(Some(approval.lease.clone()), move |cancel| {
@@ -366,22 +504,43 @@ impl Turn<'_> {
                     &plan.target,
                     &cancel,
                     Instant::now() + timeout,
-                    |client, reader| plan.run(client, &reader, &review),
+                    |client, reader| {
+                        let receipt = plan.run(client, &reader, &review, &worker)?;
+                        Ok(if gui {
+                            plan.action.gui_receipt(receipt)
+                        } else {
+                            receipt
+                        })
+                    },
                 )
             }),
         )
         .await;
-        Ok(match result {
-            Ok(Ok(receipt)) => receipt,
-            _ => "Interaction unverified. The operation may be partial. Check the window before any retry.".into(),
-        })
+        let reason = match result {
+            Ok(Ok(receipt)) if self.check().is_ok() => return Ok(receipt),
+            Ok(Ok(_)) => "access withdrawn",
+            Ok(Err(ToolError::Unsupported(reason))) => reason,
+            Ok(Err(error)) => error.code(),
+            Err(_) => "timeout",
+        };
+        // Never classify a timeout as a retryable argument fault. Closing the
+        // counter here also blocks a late worker from starting the next step.
+        Ok(progress.lock().unwrap().stop(count, reason))
     }
 }
 
 pub(crate) const STALE_ACTION: &str = "Control reference changed before dispatch. Use the fresh inspection of the same window. Require an exact match for the requested control and selection pattern.";
 
-impl Plan {
-    fn resolve(&self, client: &Client, reader: &Reader<'_>, entry: &Element) -> ToolResult<Object> {
+pub(super) const NONEMPTY: &str =
+    "Desktop text entry requires an empty field. Clear or review it locally first.";
+
+impl Preflight {
+    fn resolve(
+        &self,
+        client: &Client,
+        reader: &Reader<'_>,
+        entry: &Location,
+    ) -> ToolResult<Object> {
         let root = reader.probe(|| client.window(reader.hwnd))?;
         if entry.path.is_empty()
             || reader.probe(|| root.handle())? != reader.hwnd
@@ -391,35 +550,114 @@ impl Plan {
         {
             return Err(ToolError::StaleTarget);
         }
-        reader.resolve(root, entry)
+        reader.resolve(root, &entry.path, &entry.runtime)
     }
 
-    fn ready(&self, reader: &Reader<'_>) -> ToolResult<()> {
-        let frame = self.target.frame().window()?;
-        if self.target.content()?.window()? != reader.hwnd
-            || unsafe {
-                IsIconic(frame) != 0
-                    || GetWindowLongW(frame, GWL_STYLE) as u32 & WS_DISABLED != 0
-                    || IsHungAppWindow(reader.hwnd) != 0
-            }
+    fn prepare(
+        &self,
+        reader: &Reader<'_>,
+        item: &Object,
+    ) -> ToolResult<(Identity, Option<Object>)> {
+        let (identity, pattern) = reader.prepare(item, self.operation)?;
+        if self.empty_edit
+            && !reader
+                .probe(|| pattern.as_ref().ok_or(ToolError::StaleTarget)?.text(4, 1))?
+                .is_empty()
+        {
+            return Err(ToolError::Unsupported(NONEMPTY));
+        }
+        Ok((identity, pattern))
+    }
+
+    fn check_surface(&self, client: &Client, reader: &Reader<'_>) -> ToolResult<()> {
+        vision::safety_check(client, reader, &self.root, false)
+    }
+
+    pub(super) fn read(
+        &self,
+        target: &InspectionTarget,
+        client: &Client,
+        reader: &Reader<'_>,
+    ) -> ToolResult<Review> {
+        ready(target, reader)?;
+        vision::check_apps(target)?;
+        let controls = self
+            .controls
+            .iter()
+            .map(|entry| {
+                let item = self.resolve(client, reader, entry)?;
+                self.prepare(reader, &item).map(|(identity, _)| identity)
+            })
+            .collect::<ToolResult<_>>()?;
+        let display = self
+            .display
+            .as_ref()
+            .map(|entry| reader.display(&self.resolve(client, reader, entry)?))
+            .transpose()?;
+        Ok(Review { controls, display })
+    }
+
+    fn validate(&self, review: &Review) -> ToolResult<()> {
+        if self.controls.len() != review.controls.len()
+            || self.display.is_some() != review.display.is_some()
+            || review.display.as_ref().is_some_and(|d| {
+                !d.safe()
+                    || !matches!(d.role, 50020 | 50017)
+                    || d.name.trim().is_empty()
+                    || d.toggle.is_some()
+                    || d.scroll_position.is_some()
+            })
+            || review.controls.iter().any(|c| {
+                !c.safe()
+                    || (matches!(self.operation, Operation::SetValue) && c.role != 50004)
+                    || matches!(self.operation, Operation::Toggle) != c.toggle.is_some()
+                    || c.toggle.is_some_and(|t| !(0..=2).contains(&t))
+                    || scroll_direction(self.operation).is_some() != c.scroll_position.is_some()
+                    || c.scroll_position
+                        .is_some_and(|p| !(0.0..=100.0).contains(&p))
+            })
         {
             return Err(ToolError::StaleTarget);
         }
-        checkpoint(reader.cancel, reader.deadline)
+        Ok(())
+    }
+}
+
+fn ready(target: &InspectionTarget, reader: &Reader<'_>) -> ToolResult<()> {
+    let frame = target.capture_frame(reader.cancel)?;
+    let popup = unsafe { GetLastActivePopup(frame) };
+    if target.content()?.window()? != reader.hwnd
+        || unsafe { IsIconic(frame) != 0 || IsHungAppWindow(reader.hwnd) != 0 }
+    {
+        return Err(ToolError::StaleTarget);
+    }
+    if unsafe {
+        (!popup.is_null() && popup != frame && IsWindowVisible(popup) != 0)
+            || GetWindowLongW(reader.hwnd, GWL_STYLE) as u32 & WS_DISABLED != 0
+            || GetWindowLongW(frame, GWL_STYLE) as u32 & WS_DISABLED != 0
+    } {
+        return Err(ToolError::Unsupported(
+            "A popup or disabled window blocks this action.",
+        ));
+    }
+    checkpoint(reader.cancel, reader.deadline)
+}
+
+impl Plan {
+    fn ready(&self, reader: &Reader<'_>) -> ToolResult<()> {
+        ready(&self.target, reader)
     }
 
-    fn review(&self, client: &Client, reader: &Reader<'_>) -> ToolResult<Review> {
-        self.ready(reader)?;
+    fn preview(&self, review: &Review) -> ToolResult<String> {
+        self.check.validate(review)?;
+        vision::check_apps(&self.target)?;
         let mut preview = format!(
             "One-time desktop action | {} | {}\nReview all steps. App labels are untrusted. Actions can have external effects.",
             self.action.window_id,
             window_label(&self.target)?
         );
-        let mut controls = Vec::new();
-        for (i, entry) in self.controls.iter().enumerate() {
-            let item = self.resolve(client, reader, entry)?;
-            let (identity, _) = reader.prepare(&item, self.action.action)?;
-            if self.controls.len() > 1 && identity.role != 50000 {
+        for (i, identity) in review.controls.iter().enumerate() {
+            if self.check.controls.len() > 1 && identity.role != 50000 {
                 return Err(ToolError::Unsupported(
                     "Sequences require accessible buttons.",
                 ));
@@ -439,7 +677,10 @@ impl Plan {
             if let Some(position) = identity.scroll_position {
                 write!(preview, " (scroll position {position:.1}%)").unwrap();
             }
-            controls.push(identity);
+        }
+        if matches!(self.action.action, Operation::Focus) {
+            preview
+                .push_str("\n  Request keyboard focus. This may switch your active application.");
         }
         if let Some(value) = &self.action.value {
             write!(
@@ -448,44 +689,75 @@ impl Plan {
             )
             .unwrap();
         }
-        let display = self
-            .display
-            .as_ref()
-            .map(|entry| {
-                let item = self.resolve(client, reader, entry)?;
-                let identity = reader.display(&item)?;
-                write!(
-                    preview,
-                    "\n  Check {} | {} for a change to {:?}",
-                    self.action.verify_element_id.as_deref().unwrap(),
-                    identity.describe(),
-                    self.action.expected_name.as_deref().unwrap()
-                )
-                .unwrap();
-                Ok::<_, ToolError>(identity)
-            })
-            .transpose()?;
-        if display.is_none() && matches!(self.action.action, Operation::Invoke) {
+        if let Some(identity) = &review.display {
+            write!(
+                preview,
+                "\n  Check {} | {} for a change to {:?}",
+                self.action.verify_element_id.as_deref().unwrap(),
+                identity.describe(),
+                self.action.expected_name.as_deref().unwrap()
+            )
+            .unwrap();
+            if identity.automation_id == "CalculatorResults" {
+                preview.push_str("\n  Calculator integer comparisons allow the display prefix and thousands separators.");
+            }
+        } else if matches!(self.action.action, Operation::Invoke) {
             preview.push_str("\n  No display check. The effect will be unverified.");
         }
-        Ok(Review {
-            controls,
-            display,
-            preview,
-        })
+        Ok(preview)
     }
 
-    fn run(&self, client: &Client, reader: &Reader<'_>, review: &Review) -> ToolResult<String> {
+    fn run(
+        &self,
+        client: &Client,
+        reader: &Reader<'_>,
+        review: &Review,
+        progress: &Mutex<sequence::Progress>,
+    ) -> ToolResult<String> {
         let action = self.action.action;
-        if let (Some(entry), Some(before)) = (&self.display, &review.display) {
-            let item = self.resolve(client, reader, entry)?;
-            if reader.display(&item)? != *before {
-                return Err(ToolError::StaleTarget);
+        let keypad = review
+            .display
+            .as_ref()
+            .filter(|d| d.automation_id == "CalculatorResults")
+            .and_then(|_| {
+                sequence::keypad(review.controls.iter().map(|c| c.automation_id.as_str()))
+            });
+        for (index, (entry, approved)) in
+            self.check.controls.iter().zip(&review.controls).enumerate()
+        {
+            self.ready(reader)?;
+            self.check.check_surface(client, reader)?;
+            if let (Some(display), Some(before)) = (&self.check.display, &review.display) {
+                let expected = keypad
+                    .as_ref()
+                    .and_then(|checks| checks[..index].iter().rev().flatten().next());
+                let deadline = Instant::now() + Duration::from_millis(650);
+                loop {
+                    let actual = reader.display(&self.check.resolve(client, reader, display)?)?;
+                    if before.role != actual.role
+                        || before.automation_id != actual.automation_id
+                        || (index == 0 && actual != *before)
+                    {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    let Some(expected) = expected else { break };
+                    if sequence::integer(&actual.name).as_ref() == Some(expected) {
+                        if keypad.as_ref().unwrap()[index - 1].is_some() {
+                            progress.lock().unwrap().checked();
+                        }
+                        break;
+                    }
+                    if Instant::now() >= deadline {
+                        return Err(ToolError::Unsupported(
+                            "The intermediate Calculator display did not match.",
+                        ));
+                    }
+                    std::thread::sleep(Duration::from_millis(25));
+                    self.ready(reader)?;
+                }
             }
-        }
-        for (entry, approved) in self.controls.iter().zip(&review.controls) {
-            let item = self.resolve(client, reader, entry)?;
-            let (current, pattern) = reader.prepare(&item, action)?;
+            let item = self.check.resolve(client, reader, entry)?;
+            let (current, pattern) = self.check.prepare(reader, &item)?;
             if current != *approved
                 || !reader.eligible(&item)?
                 || !reader.probe(|| item.enabled())?
@@ -493,6 +765,9 @@ impl Plan {
                 return Err(ToolError::StaleTarget);
             }
             self.ready(reader)?;
+            if !progress.lock().unwrap().begin() {
+                return Err(ToolError::Cancelled);
+            }
             match action {
                 Operation::Focus => item.command(3)?,
                 Operation::SetValue => pattern
@@ -507,23 +782,30 @@ impl Plan {
                 }
                 _ => pattern.unwrap().command(3)?,
             }
+            progress.lock().unwrap().returned();
             checkpoint(reader.cancel, reader.deadline)?;
         }
         // Invoke is asynchronous. Poll readback only, never repeat a dispatch.
+        self.check.check_surface(client, reader)?;
         let deadline = Instant::now() + Duration::from_millis(650);
         loop {
             self.ready(reader)?;
             if matches!(action, Operation::Invoke) {
-                let (Some(entry), Some(before)) = (&self.display, &review.display) else {
+                let (Some(entry), Some(before)) = (&self.check.display, &review.display) else {
                     return Ok("Invoke requested. Effect unverified because no display check was specified.".into());
                 };
-                let item = self.resolve(client, reader, entry)?;
+                let item = self.check.resolve(client, reader, entry)?;
                 let actual = reader.display(&item)?;
                 if before.role != actual.role || before.automation_id != actual.automation_id {
                     return Err(ToolError::StaleTarget);
                 }
-                let verified = actual.name != before.name
-                    && Some(&actual.name) == self.action.expected_name.as_ref();
+                self.ready(reader)?;
+                let verified = sequence::matches_result(
+                    &actual.automation_id,
+                    &before.name,
+                    &actual.name,
+                    self.action.expected_name.as_deref().unwrap(),
+                );
                 if verified || Instant::now() >= deadline {
                     let status = if verified {
                         "Verified display change"
@@ -532,13 +814,16 @@ impl Plan {
                     };
                     return Ok(format!(
                         "{status} after {} invocation(s). Observed display (untrusted) {:?}.",
-                        self.controls.len(),
+                        self.check.controls.len(),
                         actual.name
                     ));
                 }
             } else {
-                let item = self.resolve(client, reader, &self.controls[0])?;
+                let item = self
+                    .check
+                    .resolve(client, reader, &self.check.controls[0])?;
                 if reader.verified(&item, &self.action, &review.controls[0])? {
+                    self.ready(reader)?;
                     let mut receipt = format!(
                         "Verified {} on {} in {} by reading back its state.",
                         action.name(),
@@ -558,10 +843,11 @@ impl Plan {
                     return Ok(receipt);
                 }
                 if Instant::now() >= deadline {
-                    return Ok(
+                    return Ok(if matches!(action,Operation::SetValue) {
+                        "Unverified text replacement. The field may be partially updated. Check it before any retry."
+                    } else {
                         "Unverified interaction. The expected control state was not observed."
-                            .into(),
-                    );
+                    }.into());
                 }
             }
             std::thread::sleep(Duration::from_millis(25));
@@ -578,23 +864,19 @@ impl Reader<'_> {
             self.probe(|| item.text(23, 151))?
         };
         let automation_id = self.probe(|| item.text(29, 97))?;
-        if !printable(&name)
-            || !printable(&automation_id)
-            || name.encode_utf16().count() > 150
-            || automation_id.encode_utf16().count() > 96
-            || (name.trim().is_empty() && automation_id.trim().is_empty())
-        {
-            return Err(ToolError::Unsupported(
-                "No safe, complete control label or ID for confirmation.",
-            ));
-        }
-        Ok(Identity {
+        let identity = Identity {
             role,
             name,
             automation_id,
             toggle: None,
             scroll_position: None,
-        })
+        };
+        if !identity.safe() || (role == 50004 && vision::private_edit(self, item)?) {
+            return Err(ToolError::Unsupported(
+                "No safe, complete control label or ID for confirmation.",
+            ));
+        }
+        Ok(identity)
     }
 
     fn display(&self, item: &Object) -> ToolResult<Identity> {
@@ -711,4 +993,94 @@ fn scroll_moved(before: f64, after: f64, forward: bool) -> bool {
         } else {
             after < before
         }
+}
+
+#[test]
+fn ambiguous_or_disabled_observations_and_untrusted_preflights_fail_closed() {
+    let id = Identity {
+        role: 50000,
+        name: "Sort".into(),
+        automation_id: "SortList".into(),
+        toggle: None,
+        scroll_position: None,
+    };
+    let mut row = json!({"type":"button","name":"Sort","automation_id":"SortList","element_id":"ui-1","enabled":true});
+    let mut other = row.clone();
+    other["element_id"] = json!("ui-2");
+    assert!(!id.matches_observation("ui-1", &[row.clone(), other]));
+    row["enabled"] = json!(false);
+    assert!(!id.matches_observation("ui-1", &[row]));
+    let check = Preflight {
+        root: vec![1],
+        controls: vec![Location {
+            path: vec![1],
+            runtime: vec![2],
+        }],
+        operation: Operation::Invoke,
+        display: None,
+        empty_edit: false,
+    };
+    let mut review = Review {
+        controls: vec![id],
+        display: None,
+    };
+    assert!(check.validate(&review).is_ok());
+    review.controls[0].name = "Password".into();
+    assert!(check.validate(&review).is_err());
+    review.controls.clear();
+    assert!(check.validate(&review).is_err());
+}
+
+#[test]
+fn owned_edit_change_and_new_password_field_stop_later_actions() {
+    use crate::agent::visual::{TEST_DESKTOP, TestFixture};
+    use windows_sys::{
+        Win32::UI::WindowsAndMessaging::{GetDlgItem, SW_SHOWNA, SetWindowTextW, ShowWindow},
+        core::w,
+    };
+    let _guard = TEST_DESKTOP.lock().unwrap();
+    let cancel = ToolCancellation::default();
+    let fixture = TestFixture::start(&cancel).unwrap();
+    let session = Session::new(WindowsAccess::Detailed);
+    let window = session.registry.windows.fixture_alias(&fixture);
+    let target = session.registry.windows.ui_window(&window).unwrap();
+    with_reader(
+        &target,
+        &cancel,
+        Instant::now() + Duration::from_secs(6),
+        |client, reader| {
+            let edit = unsafe { GetDlgItem(reader.hwnd, 112) };
+            let field = client.window(edit)?;
+            let check = Preflight {
+                root: client.window(reader.hwnd)?.runtime_id()?,
+                controls: vec![],
+                operation: Operation::SetValue,
+                display: None,
+                empty_edit: true,
+            };
+            assert_ne!(unsafe { SetWindowTextW(edit, w!("")) }, 0);
+            check.prepare(&reader, &field)?;
+            assert_ne!(unsafe { SetWindowTextW(edit, w!("Local correction")) }, 0);
+            assert!(matches!(
+                check.prepare(&reader, &field),
+                Err(ToolError::Unsupported(NONEMPTY))
+            ));
+            check.check_surface(client, &reader)?;
+            unsafe {
+                ShowWindow(GetDlgItem(reader.hwnd, 117), SW_SHOWNA);
+            }
+            assert!(
+                client
+                    .window(unsafe { GetDlgItem(reader.hwnd, 100) })?
+                    .enabled()?
+            );
+            assert!(matches!(
+                check.check_surface(client, &reader),
+                Err(ToolError::Unsupported(vision::PRIVATE_REASON))
+            ));
+            assert_eq!(fixture.counter(), 0);
+            Ok(())
+        },
+    )
+    .unwrap();
 }

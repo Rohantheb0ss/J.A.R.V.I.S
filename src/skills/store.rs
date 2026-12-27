@@ -15,6 +15,8 @@ use std::{
 };
 
 const DISABLED: &str = ".disabled";
+// A managed-only marker, empty until the first revision. Never a loadable resource.
+const PROCEDURE: &str = ".procedure";
 
 #[derive(Clone)]
 pub(super) struct Store(PathBuf);
@@ -87,7 +89,16 @@ impl Store {
             Err(error) if error.kind() == io::ErrorKind::NotFound => true,
             Err(error) => return Err(error.into()),
         };
-        Ok(Entry { data, enabled })
+        let learned = match fs::symlink_metadata(path.join(PROCEDURE)) {
+            Ok(_) => true,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => false,
+            Err(error) => return Err(error.into()),
+        };
+        Ok(Entry {
+            data,
+            enabled,
+            learned,
+        })
     }
 
     fn path(&self, key: &str) -> Result<PathBuf> {
@@ -143,9 +154,44 @@ impl Store {
         let stage = tempfile::Builder::new()
             .prefix(".skill-stage-")
             .tempdir_in(&self.0)?;
-        package.write(stage.path())?;
-        fs::write(stage.path().join(DISABLED), [])?;
+        package.write_disabled(stage.path())?;
         move_new(stage.path(), &dest)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn revise(&self, current: &Package, replacement: &Package) -> Result<()> {
+        let _writer = self.writer()?;
+        let key = &current.data.name;
+        let dest = self.path(key)?;
+        if current.history.is_none()
+            || replacement.data.name != *key
+            || replacement.history.as_deref() != current.resource(MANIFEST)
+        {
+            return Err(invalid("Only a reviewed local procedure can be revised."));
+        }
+        let stage = tempfile::Builder::new()
+            .prefix(".skill-stage-")
+            .tempdir_in(&self.0)?;
+        let next = stage.path().join("next");
+        let old = stage.path().join("previous");
+        fs::create_dir(&next)?;
+        replacement.write_disabled(&next)?;
+        if self.package(key)? != *current {
+            return Err(invalid("The skill changed. Review it again before saving."));
+        }
+        // Publish the entire reviewed package at once, including the disabled marker.
+        move_new(&dest, &old)?;
+        if let Err(error) = move_new(&next, &dest) {
+            if move_new(&old, &dest).is_err() {
+                // Never let cleanup remove the original if the destination was taken.
+                let _ = stage.keep();
+                return Err(invalid(
+                    "Could not restore the original skill. Its copy is preserved in the skill store.",
+                ));
+            }
+            return Err(error);
+        }
+        Ok(())
     }
 
     pub(super) fn enable(&self, key: &str, enable: bool) -> Result<()> {
@@ -231,6 +277,7 @@ impl Store {
 pub(super) struct Entry {
     pub(super) data: Metadata,
     pub(super) enabled: bool,
+    pub(super) learned: bool,
 }
 
 #[derive(PartialEq, Eq)]
@@ -238,6 +285,7 @@ pub(super) struct Package {
     pub(super) data: Metadata,
     pub(super) body: String,
     files: BTreeMap<String, String>,
+    pub(super) history: Option<String>,
 }
 
 impl Package {
@@ -257,7 +305,12 @@ impl Package {
         {
             return Err(invalid("Invalid bundled skill text."));
         }
-        Ok(Self { data, body, files })
+        Ok(Self {
+            data,
+            body,
+            files,
+            history: None,
+        })
     }
 
     pub(super) fn read(dir: &Path, managed: bool) -> Result<Self> {
@@ -267,6 +320,7 @@ impl Package {
             data,
             body,
             files: BTreeMap::from([(MANIFEST.into(), text)]),
+            history: None,
         };
         let mut remaining = MAX_ENTRIES;
         package.collect(dir, "", managed, &mut remaining)?;
@@ -297,6 +351,10 @@ impl Package {
                 return Err(invalid("Duplicate skill entry name."));
             }
             if prefix.is_empty() && name == MANIFEST {
+                continue;
+            }
+            if prefix.is_empty() && managed && name == PROCEDURE {
+                self.history = Some(read_text(&child.path(), true)?);
                 continue;
             }
             if prefix.is_empty() && managed && name == DISABLED {
@@ -341,7 +399,11 @@ impl Package {
         self.files.get(key).map(String::as_str)
     }
 
-    fn write(&self, directory: &Path) -> Result<()> {
+    fn write_disabled(&self, directory: &Path) -> Result<()> {
+        fs::write(directory.join(DISABLED), [])?;
+        if let Some(previous) = &self.history {
+            fs::write(directory.join(PROCEDURE), previous)?;
+        }
         for (path, text) in &self.files {
             let target = directory.join(path);
             if let Some(parent) = target.parent() {

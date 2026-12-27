@@ -88,9 +88,8 @@ impl Filter {
         }
         Ok(())
     }
-    fn matches(&self, row: &Row) -> bool {
-        let path = Path::new(&row.path);
-        (self.kind == "both" || self.kind == row.kind)
+    fn matches_path(&self, path: &Path, kind: &str) -> bool {
+        (self.kind == "both" || self.kind == kind)
             && self.name.as_ref().is_none_or(|n| {
                 path.file_name()
                     .unwrap_or_default()
@@ -101,10 +100,13 @@ impl Filter {
             && self
                 .path_contains
                 .as_ref()
-                .is_none_or(|s| row.path.to_lowercase().contains(s))
+                .is_none_or(|s| path.to_string_lossy().to_lowercase().contains(s))
             && self.extension.as_ref().is_none_or(|s| {
-                row.kind == "file" && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(s))
+                kind == "file" && path.extension().is_some_and(|e| e.eq_ignore_ascii_case(s))
             })
+    }
+    fn matches(&self, row: &Row) -> bool {
+        self.matches_path(Path::new(&row.path), row.kind)
             && self
                 .min_bytes
                 .is_none_or(|n| row.kind == "file" && row.logical >= n)
@@ -312,6 +314,7 @@ impl Coverage {
 #[derive(Default)]
 struct Summary {
     coverage: Coverage,
+    filtered_files: u32,
     top: Vec<Row>,
     nested: Vec<Row>,
     largest: Vec<Row>,
@@ -546,6 +549,12 @@ impl Walk<'_> {
                 c.links_or_placeholders += 1;
                 continue;
             }
+            // Reject obvious nonmatches only. Descend into every eligible directory
+            // and still pin and verify every candidate before returning metadata.
+            if !hint.is_dir() && self.filter.is_some_and(|f| !f.matches_path(&child, "file")) {
+                self.stats.filtered_files += 1;
+                continue;
+            }
             // Each ancestor stays pinned (no write/delete sharing) through recursion.
             let Ok(handle) = files::open_part(&dir.join(name), false) else {
                 if hint.is_dir() {
@@ -752,9 +761,12 @@ fn survey(
     let partial = s.coverage.skipped() > 0 || s.coverage.stop.is_some();
     let mut out = json!({"source":"native","index_status":status,"elapsed_ms":start.elapsed().as_millis(),"partial":partial,"coverage":s.coverage});
     if filter.is_some() {
+        out["coverage"]["filtered_files"] = json!(s.filtered_files);
         out["fallback_reason"] = json!(status);
         out["matches"] = json!(s.hits);
-        out["note"] = json!("Top eight. Logical file bytes only, no folder totals.");
+        out["note"] = json!(
+            "Top eight. Logical file bytes only, no folder totals. filtered_files counts nonmatching paths skipped before verification."
+        );
     } else {
         let mut extensions: Vec<_> = s.extensions.into_iter().collect();
         extensions.sort_by_key(|(_, v)| std::cmp::Reverse(v.logical));

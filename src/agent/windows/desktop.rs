@@ -150,19 +150,20 @@ impl Inspection {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 struct WindowIdentity {
     handle: usize,
     process_id: u32,
     thread_id: u32,
 }
 
-#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 pub(in crate::agent) struct PinnedWindow {
     identity: WindowIdentity,
     created: u64,
     class: u32,
     #[cfg(test)]
+    #[serde(skip)]
     fixture: Option<crate::agent::visual::FixtureIdentity>,
 }
 
@@ -485,6 +486,33 @@ impl InspectionTarget {
             .ok_or(ToolError::StaleTarget)?;
         Self::discover(owner, Some(&app), cancel).ok_or(ToolError::StaleTarget)
     }
+}
+
+// Exact executable only. Never expose other windows, titles or a partial search.
+#[cfg(feature = "desktop")]
+pub(in crate::agent) fn named_window(exe: &str) -> Option<InspectionTarget> {
+    let cancel = ToolCancellation::default();
+    let (handles, truncated) = enumerate(&cancel, MAX_WINDOW_SCAN).ok()?;
+    if truncated {
+        return None;
+    }
+    let mut found = None;
+    for hwnd in handles {
+        let Ok(target) = InspectionTarget::guide_at(hwnd, &cancel) else {
+            continue;
+        };
+        let name = match target.hosted_summary() {
+            Some(hosted) => hosted.app_name,
+            None => target.frame().app_name(),
+        };
+        if name.is_some_and(|name| name.eq_ignore_ascii_case(exe)) {
+            if found.is_some() {
+                return None;
+            }
+            found = Some(target);
+        }
+    }
+    found
 }
 
 fn is_current(hwnd: HWND, expected: WindowIdentity) -> bool {

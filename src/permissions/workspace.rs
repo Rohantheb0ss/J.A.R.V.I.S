@@ -246,7 +246,9 @@ impl Permissions {
         grant: Option<&WebGrant<'_>>,
     ) -> bool {
         let mut state = self.state.lock().unwrap();
-        if !state.google
+        if !self.google_available(&state)
+            || self.paired_workspace()
+                && !matches!(scope, WorkspaceScope::Calendar | WorkspaceScope::Gmail)
             || state.google_epoch != epoch
             || !state.owns(&TaskId::local_access())
             || (scope == WorkspaceScope::Drafts && !state.google_writes)
@@ -279,7 +281,9 @@ impl Permissions {
         connection: &str,
     ) -> Option<Lease> {
         let state = self.state.lock().unwrap();
-        if !state.google
+        if !self.google_available(&state)
+            || self.paired_workspace()
+                && !matches!(scope, WorkspaceScope::Calendar | WorkspaceScope::Gmail)
             || state.google_epoch != epoch
             || !state.owns(&TaskId::local_access())
             || state.pending.is_some()

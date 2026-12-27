@@ -13,7 +13,8 @@ use windows_sys::Win32::{
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetForegroundWindow, IsWindow, SetForegroundWindow, WM_HOTKEY, WM_NCDESTROY,
+            GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
+            WM_HOTKEY, WM_NCDESTROY,
         },
     },
 };
@@ -173,6 +174,19 @@ impl Placement {
     }
 }
 
+#[derive(Default)]
+pub(super) struct Previous(
+    pub std::sync::Mutex<Option<crate::agent::application_ui::guidance::Anchor>>,
+);
+
+pub(super) fn dismiss() {
+    OVERLAY.with(|slot| {
+        if let Some(overlay) = slot.borrow_mut().as_mut() {
+            let _ = overlay.hide(false);
+        }
+    });
+}
+
 struct Overlay {
     main: WebviewWindow,
     quick: WebviewWindow,
@@ -180,6 +194,7 @@ struct Overlay {
     ink: Registration,
     placement: Option<Placement>,
     previous: HWND,
+    previous_thread: u32,
     ready: bool,
     panel: bool,
     blocked: bool,
@@ -198,12 +213,21 @@ impl Overlay {
         if self.placement.is_none() {
             return Ok(());
         }
+        self.quick.state::<speech::Mic>().cancel("quick");
         let foreground = unsafe { GetForegroundWindow() };
         let owns_focus = foreground == hwnd(&self.quick)?;
         let previous = std::mem::replace(&mut self.previous, std::ptr::null_mut());
         self.placement = None;
         let _ = self.quick.emit_to("quick", "quick-visible", None::<bool>);
-        if restore && owns_focus && unsafe { IsWindow(previous) } != 0 {
+        let pinned = self.quick.state::<Previous>().0.lock().unwrap().take();
+        if restore
+            && owns_focus
+            && unsafe { IsWindow(previous) } != 0
+            && self.previous_thread != 0
+            && unsafe { GetWindowThreadProcessId(previous, std::ptr::null_mut()) }
+                == self.previous_thread
+            && pinned.is_none_or(|a| a.current() == Some(previous as usize))
+        {
             unsafe {
                 SetForegroundWindow(previous);
             }
@@ -251,6 +275,14 @@ impl Overlay {
             [cursor.x as i32, cursor.y as i32],
         )?;
         self.previous = unsafe { GetForegroundWindow() };
+        self.previous_thread =
+            unsafe { GetWindowThreadProcessId(self.previous, std::ptr::null_mut()) };
+        let access = self.quick.state::<Access>();
+        *self.quick.state::<Previous>().0.lock().unwrap() = if access.details && access.inspection {
+            crate::agent::application_ui::guidance::Anchor::pin(self.previous as usize)
+        } else {
+            None
+        };
         self.quick
             .set_position(PhysicalPosition::new(p.x, p.y))
             .map_err(|_| UNAVAILABLE)?;
@@ -351,6 +383,7 @@ pub(super) fn init(app: &tauri::App) -> tauri::Result<()> {
                 },
                 placement: None,
                 previous: std::ptr::null_mut(),
+                previous_thread: 0,
                 ready: false,
                 panel: false,
                 blocked: false,

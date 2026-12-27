@@ -1,14 +1,28 @@
 # Security policy
 
+## Experimental Windows control and voice
+
+Desktop control defaults off. `gui --allow-ui-control` requires `--allow-ui-inspection` and `--allow-system-details`. Window discovery uses process identity locally. Only a local inspection decision can disclose the selected window's bounded control metadata to native ChatGPT. A standalone conversation proposal can open review, never act. The ordinary guide has no interaction tool. Only the separate **Review action** handoff can present a native mutation, and every dispatch needs an exact, single-use decision in that same overlay. Review the process, window, ordered operations, text and expected result carefully. Focus can switch applications and some native providers may activate their window.
+
+The capture lane cannot use control. Visual suggestions, UI text, speech and model output never authorize actions. Password and suspected credential surfaces are blocked, including checks after each batch transition. GUI text entry is limited to empty nonsensitive controls. These filters cannot identify all private data. Use only non-sensitive apps. Never dictate secrets. No physical input, clipboard editing, desktop recording, keyboard hooks, blanket approvals or automatic replay. Stop or revoke if the target changes. An interrupted call may already have taken effect. Inspect locally before trying again.
+
+The mic button sends audio to the configured Gemini Live service while recording. The local window must acknowledge the same recording session. Dismissal discards the draft and closes the stream. Audio already sent cannot be recalled. The dictation session has no action tools. Review its editable text before sending to ChatGPT. Separate local speech playback pauses during dictation.
+
 ## Experimental read-only guidance
 
 Only the dedicated ink window can start a guide or answer its expiring approval challenge. The normal message dispatcher cannot deserialize either internal request. A hotkey pins the foreground identity. It grants no access. UIA inspection requires both launch switches, the existing broker and local confirmation. Named controls and IDs from the approved window may be sent to native ChatGPT with the question. Avoid sensitive applications. Password fields, sensitive labels and unsupported targets restrict access. Detection cannot identify every secret.
 
 A crop needs the additional vision launch switch, approval for local capture, a visible local preview and a separate one-use transmission decision. Only the cropped rectangle may leave the app. The source window frame is processed in memory. A circle selects its enclosing rectangle. Check it for private information. Occlusion checks sample nine points and cannot detect every covering surface. No screen history, logs of pixels, raw input monitoring or implicit control grant. Close the guide or revoke to stop. A completed transmission cannot be retracted.
 
-Chrome can remain paired and idle during desktop guidance. Guide this app and Ask about control require read-only approval for the selected window. Asking a question shares bounded control metadata with ChatGPT. These guides cannot capture images. Circle & explain keeps control labels local and requires separate approvals for image capture and sending the reviewed crop. Changing modes requires a new guide. Neither mode can call Chrome tools or perform desktop actions. Tab grants never authorize inspection, capture or transmission. Active tasks and incomplete pairing block startup.
+Chrome can remain paired and idle during desktop guidance. Guide this app and Ask about control require read-only approval for the selected window. Asking a question shares bounded control metadata with ChatGPT. These guides cannot capture images. Circle & explain keeps control labels local and requires separate approvals for image capture and sending the reviewed crop. Changing modes requires a new guide. Neither read-only mode can call Chrome tools or perform desktop actions. Leaving guidance for action review requires the dedicated local control described above. Tab grants never authorize inspection, capture or transmission. Active tasks and incomplete pairing block startup.
 
 Guidance output is untrusted. A control guide can point only at checked UIA IDs. A separate image request can return text or up to five illustrated captions. Rust validates each stroke and the click-through view clips it to the approved crop. Visual coordinates are estimates and cannot verify a control, interact with it or authorize access. No interaction tool is registered in the guide. A lesson follow-up can create a bounded editable draft, never submit it. Review any generated draft before sending.
+
+## Gmail and Calendar with Chrome connected
+
+Use a separate typed request for each service in chat or Quick Ask. Never paste private tab data you do not want sent to the reasoning provider. Neither handoff accepts arguments. Rust supplies your original message and keeps browser context out of account requests. Only approved reads may return private data to ChatGPT. Mail and Calendar use separate references. Disconnecting or replacing Chrome invalidates the paired context.
+
+Gmail compose consent is optional and requires the same connected Google account. It preserves existing Calendar consent. Chrome permissions cannot grant mailbox access. While paired, draft changes, delivery and event changes require exact approval in the main window. Quick Ask cannot grant permission or start consent.
 
 ## Timetable imports
 
@@ -41,3 +55,21 @@ Local Windows permissions and the assistant permission broker govern access on t
 Typed workflow proposals are limited to the read-only operations described in the [architecture](docs/architecture.md). A proposal grants no access. Folder execution and resume require current authorization for the exact scope. Checkpoints exclude reusable grants, raw prompts and folder listings.
 
 Local checkpoint errors do not authorize retries or replacement of an existing record. Browser reply polling never resends the operation. The desktop bridge keeps broker decisions separate from model-visible progress and rejects stale or mismatched decisions. Console-only controls remain restricted to the console.
+
+## Desktop notes, procedures and continuity
+
+The local notebook uses the existing SQLite memory store in a separate directory for each ChatGPT profile. Its directory name is a digest of profile and identity fields. This separates profiles within the app and does not encrypt notebook contents. Keep secrets and sensitive records out of notes. The desktop never imports CLI memories into recall implicitly. Only the main window can save or forget entries and opt into recall. Matching historical notes may then be included in supported native ChatGPT requests. Closing the notebook, changing profiles, reloading the window, starting Chrome pairing, enabling public web or revoking access ends recall. Removing a note cannot recall data already disclosed to a provider.
+
+Saved task summaries come from completed, fully verified worker records. Procedures are local, data-only skill packages shared through the existing skills directory. Review their contents before enabling. The previous version is kept outside the model-visible manifest. No note, procedure, guide receipt or checkpoint confers authority. Resuming a folder plan requires the original scope and current permission. A guide can retain action names for review during the session. Fresh targets and exact approvals are mandatory. Uncertain actions are never replayed.
+
+## Desktop schedules and guidance
+
+The local automation store can contain reminder text. Avoid secrets. Chrome pairing invalidates an unfinished schedule review. Approved local schedules can run when the app is idle while Chrome stays connected. The browser and Quick Ask cannot issue schedule commands. The scheduler has no access to browser grants, page data or Google accounts. The scheduler runs only after a trusted local start, with independent time-limited authorization for each exact schedule. Model-created reminder drafts stay disabled. Editing an entry removes its approval. Quitting the app ends its runner. Pause individual schedules to prevent another scheduler from running them. Use **Stop automation** for the durable stop across processes.
+
+The controls guide compares accessible labels and states for one approved window in memory. Local lookup and comparison do not capture or transmit an image. Asking a model about the window can transmit control metadata as disclosed in the inspection prompt. Treat app labels, marked chat excerpts and suggested steps as untrusted context. Only a new local decision can approve a native action.
+
+## Desktop search credentials
+
+Enter an Exa key only in the masked main-window Settings field. Keep it out of chat, configuration and approval text. The Windows user’s protected record is separate from Gemini, Google and ChatGPT. Windows DPAPI protects it at rest. Software running under the same Windows identity may still access it. A session override ends with the app. Forgetting clears both the saved and session keys but cannot remove an inherited environment variable or revoke a key at Exa.
+
+Saving a key does not contact Exa. Approved queries go to the configured provider and results may go to the reasoning provider. Review each query and URL. Matching known credentials are filtered, but arbitrary private text or encoded secrets cannot be reliably detected. Use the provider dashboard to revoke any exposed key.

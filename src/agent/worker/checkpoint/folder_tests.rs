@@ -29,6 +29,7 @@ pub(super) struct Run {
     scans: usize,
     approvals: usize,
     scan_ms: Option<u128>,
+    answer: Option<String>,
 }
 
 pub(super) async fn run(plan: Plan, decision: Decision, access: WindowsAccess) -> Run {
@@ -121,8 +122,13 @@ pub(super) async fn run(plan: Plan, decision: Decision, access: WindowsAccess) -
                 .as_micros()
         );
     }
+    let answer = manager
+        .get_task_result(Some(task.as_str()))
+        .unwrap()
+        .map(|result| result.text);
     manager.shutdown();
     Run {
+        answer,
         status,
         started,
         scans: scan_reports,
@@ -210,6 +216,55 @@ async fn model_folder_plan_requires_exact_broker_approval_and_reuses_checkpoint_
 }
 
 #[tokio::test]
+async fn mixed_checkpoint_preserves_scan_order_and_requires_fresh_access() {
+    let (root, folder) = fixture();
+    let slot = root.path().join("worker");
+    let plan = super::super::proposal::validate(
+        &json!({"operations":["get_memory_usage","analyze_storage","get_cpu_usage"],"folder":folder}).to_string(),
+        &format!("Read memory, inventory \"{}\", then CPU.", folder.display()),
+        true,
+        true,
+    ).unwrap();
+    let mut plan = super::super::proposal::checkpoint(plan, true).unwrap();
+    plan.checkpoint.as_mut().unwrap().root = slot.clone();
+    let paused = run(plan, Decision::Approve, WindowsAccess::Detailed).await;
+    assert_eq!(paused.started, [1]);
+    assert_eq!((paused.approvals, paused.scans), (1, 0));
+    let saved = tests::load(&slot);
+    assert_eq!(saved.version, 4);
+    assert_eq!(saved.status()["requires_folder"], true);
+    assert_eq!(saved.status()["total_steps"], 4);
+    assert!(command_at(slot.clone(), &format!("resume {}", saved.id)).is_err());
+    let resume = || resume_plan(&slot, &saved.id, &folder);
+    let denied = run(resume(), Decision::Deny, WindowsAccess::Detailed).await;
+    assert!(denied.started.is_empty());
+    assert_eq!(report(&denied)["steps"][0]["state"], "pending");
+    assert_eq!(tests::load(&slot).phase, Phase::Ready);
+
+    let completed = run(resume(), Decision::Approve, WindowsAccess::Detailed).await;
+    assert_eq!(completed.status.state, TaskState::Completed);
+    assert_eq!(completed.started, [2, 3, 4]);
+    assert_eq!((completed.approvals, completed.scans), (1, 1));
+    let report = completed.status.worker.as_ref().unwrap();
+    assert!(report.steps[0].historical);
+    assert_eq!(report.folder_files().unwrap().len(), 3);
+    let lines: Vec<_> = completed.answer.as_deref().unwrap().lines().collect();
+    assert_eq!(lines.len(), 3);
+    assert!(lines[0].contains("Historical") && lines[0].contains("Memory"));
+    assert!(lines[1].contains("115 logical bytes"));
+    assert!(lines[2].starts_with("CPU"));
+    assert!(!lines[1].contains("archive.zip"));
+    let complete = tests::load(&slot);
+    assert_eq!(complete.phase, Phase::Completed);
+    assert!(
+        !serde_json::to_string(&complete)
+            .unwrap()
+            .contains("archive.zip")
+    );
+    assert!(command_at(slot, &format!("resume {} {}", saved.id, folder.display())).is_err());
+}
+
+#[tokio::test]
 async fn folder_fixture_reports_unicode_rank_totals_and_no_mutation() {
     let (_root, folder) = fixture();
     let media = folder.join("nested/録画.mp4");
@@ -282,6 +337,16 @@ async fn folder_fixture_distinguishes_empty_and_excluded_coverage() {
     )
     .await;
     assert_eq!(result.status.state, TaskState::Completed);
+    assert!(
+        result
+            .status
+            .worker
+            .as_ref()
+            .unwrap()
+            .steps
+            .iter()
+            .all(|step| step.outcome.is_partial())
+    );
     let report = report(&result);
     assert_eq!(
         report["steps"][0]["result"]["folder_scan"]["coverage"]["excluded"],
@@ -428,6 +493,7 @@ async fn folder_checkpoint_restores_only_aggregates_after_live_reapproval() {
     assert_eq!(recovered.status.state, TaskState::Completed);
     assert_eq!(recovered.started, [2]);
     assert_eq!((recovered.approvals, recovered.scans), (1, 0));
+    assert!(recovered.answer.as_ref().unwrap().contains("Historical"));
     let report = report(&recovered);
     assert_eq!(report["steps"][0]["historical"], true);
     assert_eq!(

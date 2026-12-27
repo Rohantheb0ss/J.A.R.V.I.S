@@ -125,7 +125,7 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
     if (!data) return;
     if (data.stage==="classes") {
       setRows(data.classes);
-      automatic.current = prefs.auto;
+      automatic.current = prefs.auto && !chromeMode;
     } else if (data.stage==="preview") {
       setPreview(data.preview);
     } else if (data.stage==="report") {
@@ -142,9 +142,9 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
       request({action:"preview",sheet:details});
     } else if (automatic.current && data?.stage==="preview" && preview===data.preview) {
       automatic.current = false;
-      if (canWrite) request({action:"calendar",sheet:details,save:true});
+      if (canWrite && !chromeMode) request({action:"calendar",sheet:details,save:true});
     }
-  },[data,rows,preview,visible,busy,complete,canWrite]);
+  },[data,rows,preview,visible,busy,complete,canWrite,chromeMode]);
   const field = (label:string,name:keyof Omit<Preferences,"auto">,type:string) =>
     <label>{label}<input type={type} value={prefs[name]} min={type==="number"?0:undefined}
       max={type==="number"?1440:undefined} maxLength={254}
@@ -165,7 +165,8 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
         </div>}
         <div>
           {busy && <p role="status">{!rows.length ? "Reading the screenshot…" : "Checking the schedule…"}</p>}
-          {!busy && !canWrite && <p>{chromeMode ? "Disconnect Chrome in Settings to check or save to Calendar." : canRead ? "Calendar reads only. Enable writes in Settings to save." : "You can review offline. Connect Google in Settings to check Calendar."}</p>}
+          {!busy && !canWrite && <p>{canRead ? "Calendar reads only. Enable writes in Settings to save." : "You can review offline. Connect Google in Settings to check Calendar."}</p>}
+          {!busy && chromeMode && canWrite && <p>Chrome stays connected. Choose Check Calendar or Review &amp; save when ready.</p>}
           <fieldset disabled={busy}>
             <legend>Term and destination</legend>
             <div className="timetable-fields">

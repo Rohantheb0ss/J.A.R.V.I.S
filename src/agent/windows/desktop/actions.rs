@@ -140,7 +140,7 @@ pub(super) fn process_creation(pid: u32) -> Option<u64> {
     creation_time(&process)
 }
 
-pub(super) fn creation_time(process: &Handle) -> Option<u64> {
+pub(in crate::agent) fn creation_time(process: &Handle) -> Option<u64> {
     let [mut created, mut exited, mut kernel, mut user] = [FILETIME::default(); 4];
     let mut exit_code = 0;
     (unsafe {

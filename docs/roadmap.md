@@ -77,3 +77,23 @@ Explore outcome feedback, reusable skill discovery and user-approved capability 
 The owner authenticated core Phase 5 recall, correction and forgetting, plus Phase 5B summary and historical imports. Automatic retention, private-session and shared voice acceptance remain open.
 
 Phase 6 uses a serialized worker, workflow revisions and independent unattended approvals. MCP, external account integrations, cross-mode report writes and visual control outside the owned fixture remain deferred. Phase 7 adds [local skills](architecture.md#extensible-skills).
+
+## Desktop continuity milestones
+
+| Milestone | Implemented locally | Acceptance still needed |
+| --- | --- | --- |
+| 15A | Capability readiness, approved public web and productivity routes, searchable recent tasks, profile-bound notebook and optional recall in chat and Quick Ask | Live recall, provider selection and opt-out with disposable notes |
+| 15B | Reviewed task-to-skill drafts, edits and one-revision restore with separate enablement | Live discovery of a reviewed procedure |
+| 15C | Mixed read-only plans, visible checklists, opt-in desktop recovery and reviewed guide continuation | Authenticated mixed plan and a real multi-step guide with a changed control |
+
+See [verification](verification.md#phases-15a15c). Automated self-editing, unattended desktop execution and recovery of mutations remain outside these milestones.
+
+## Desktop milestones 15D–15F
+
+| Milestone | Local implementation | Owner checks pending |
+| --- | --- | --- |
+| 15D | Bounded earlier reply excerpts, task-aware tool discovery, content-free request metrics | Real provider follow-ups, task selection, actual token and quality comparison |
+| 15E | Find a control, compare approved window observations, state-aware guidance | Changed layouts, highlighting and fresh action review on a real application |
+| 15F | Local schedule drafts, exact approval, pause, session runner with Chrome connected, inbox and last result | Disposable reminder and Windows notification delivery |
+
+Earlier 15A–15C live checks remain deferred. Multimedia and external service integrations remain separate proposals.

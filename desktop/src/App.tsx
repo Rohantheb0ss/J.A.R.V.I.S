@@ -45,11 +45,13 @@ import { Orb } from "./Orb";
 import { GlassOrb } from "./GlassOrb";
 import { Skills, type SkillData } from "./Skills";
 import { Timetable, TimetableTarget, type TimetableData } from "./Timetable";
+import { Notebook, TaskActions, TaskControls, TaskProgress, type Book, type CheckpointMode } from "./Continuity";
 import { Toolbox, type ToolData } from "./Toolbox";
 import { CommandRim, quickControl, ShortcutSettings, useShortcut } from "./QuickAsk";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
 import { ResponseMarkdown } from "./Markdown";
-import { sampleDiagram, type Diagram } from "./Diagram";
+import type { Diagram } from "./Diagram";
+import waterCycle from "./water-cycle.json";
 import {
   EffectCanvas,
   EffectsPage,
@@ -62,13 +64,18 @@ import {
 } from "./attachments";
 
 type Page = "Home" | "Tasks" | "Files" | "Skills" | "Tools" | "Settings" | "Effects" | "Timetable";
-type CalendarStatus = { message: string; action: string | null; reads?: boolean; writes?: boolean };
+type CalendarStatus = { message: string; action: string | null; reads?: boolean; writes?: boolean; gmail_writes?: boolean; can_enable_gmail?: boolean };
 type Setup = {
   kind: "ready";
   model: string;
   effort: string;
   details: boolean;
   folders: boolean;
+  inspection?:boolean;
+  control?:boolean;
+  vision?:boolean;
+  web?:boolean;
+  productivity?:boolean;
   calendar?: CalendarStatus;
   gemini_configured?: boolean;
   gemini_saved?: boolean;
@@ -78,7 +85,7 @@ type Task = {
   objective?: string | null;
   id: string;
   state: string;
-  steps: { tool: string; label: string; historical: boolean; state: string }[];
+  steps: { tool: string; label: string; historical: boolean; state: string; partial?:boolean; observed?:number|null }[];
   result?: string;
   error?: string;
 };
@@ -128,7 +135,7 @@ function ChromeSettings({ chrome, disabled, send }: {
       )}
       <p>
         Approved tab titles, origins and page content may reach ChatGPT.
-        Voice, folder tools and Google Workspace pause while paired.
+        Gmail and Calendar work in separate requests in chat and Quick Ask. Voice and folder tools pause while paired.
       </p>
       {error && <p role="alert">{error}</p>}
       {off && <label className="chrome-remember">
@@ -149,10 +156,19 @@ type Approval = {
 } & (
   | { kind: "permission"; path: string }
   | { kind: "chrome_approval"; preview: string; session: boolean }
+  | { kind:"web_approval";preview:string }
   | { kind: "google_approval"; preview: string; write: boolean }
 );
 type Log = { kind: "activity"; area: string; text: string };
+type ExaStatus = {
+  source: "missing" | "environment" | "session" | "saved" | "unavailable";
+  saved: boolean;
+  unreadable: boolean;
+  provider: "exa" | "brave";
+};
 export type Update =
+  | { kind: "exa"; status: ExaStatus; message: string | null }
+  | { kind: "exa_check"; message: string }
   | ChromeState
   | Setup
   | Task
@@ -174,6 +190,8 @@ export type Update =
   | { kind: "timetable"; data: TimetableData }
   | { kind: "calendar_reads"; session: boolean }
   | { kind: "profile_changed" }
+  | { kind:"notebook";data:Book|null }
+  | { kind:"public_web";enabled:boolean }
   | { kind: "toolbox"; data: Partial<ToolData> }
   | { kind: "dismiss" };
 const pages = [
@@ -259,7 +277,8 @@ function Confirm({
   const [left, setLeft] = useState(request.seconds);
   const google = request.kind === "google_approval";
   const chrome = request.kind === "chrome_approval";
-  const title = chrome
+  const web=request.kind==="web_approval";
+  const title = web ? "Allow this public web request?" : chrome
     ? request.session ? "Allow Chrome access for this session?" : "Confirm exact Chrome action"
     : google
     ? request.write
@@ -285,7 +304,7 @@ function Confirm({
   return (
     <dialog
       ref={dialog}
-      className={chrome || google ? "approval google-approval" : "approval"}
+      className={chrome || google || web ? "approval google-approval" : "approval"}
       aria-labelledby="approval-title"
       onCancel={(e) => {
         e.preventDefault();
@@ -293,11 +312,11 @@ function Confirm({
       }}
     >
       <h2 id="approval-title">{title}</h2>
-      {chrome || google ? (
+      {chrome || google || web ? (
         <code
           dir="ltr"
           tabIndex={0}
-          aria-label={chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
+          aria-label={web ? "Public web request preview" : chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
         >
           {request.preview}
         </code>
@@ -347,6 +366,18 @@ export function App() {
   const [consoleOpen, setConsole] = useState(false);
   const [busy, setBusy] = useState(false);
   const [tasks, setTasks] = useState<Task[]>([]);
+  const [query,setQuery]=useState("");
+  const [mode,setMode]=useState<CheckpointMode>("off");
+  const [web,setWeb]=useState(false);
+  const [exa, setExa] = useState<ExaStatus>();
+  const [exaMessage, setExaMessage] = useState<string | null>(null);
+  const focusWeb = useRef(false);
+  const publicWeb = useRef<HTMLElement>(null);
+  const [book,setBook]=useState<Book>();
+  const [saving,setSaving]=useState<Task>();
+  const [procedure,setProcedure]=useState<string>();
+  const term=query.trim().toLowerCase();
+  const matches=term ? tasks.filter(t=>[t.objective,t.state,t.error,t.result,...t.steps.flatMap(s=>[s.label,s.tool,s.state])].some(v=>v?.toLowerCase().includes(term))) : tasks;
   const [draft, setDraft] = useState("");
   const [attachments, setAttachments] = useState<Attachment[]>([]);
   const [timetable, setTimetable] = useState<Attachment>();
@@ -355,6 +386,8 @@ export function App() {
   const [circling, setCircling] = useState<Attachment>();
   const [loadingImages, setLoadingImages] = useState(false);
   const readingImages = useRef(false);
+  const profileEpoch = useRef(0);
+  const messageId = useRef(0);
   const composing = useRef(false);
   composing.current = !!draft.trim() || attachments.length > 0 || loadingImages;
   const picker = useRef<HTMLInputElement>(null);
@@ -364,13 +397,15 @@ export function App() {
     void invoke("show_diagram", { diagram }).catch(() => fail("Could not open the visual explanation."));
   }
   const [messages, setMessages] = useState<
-    { from: string; text: string; usage?: string; images?: Attachment[]; diagram?: Diagram }[]
+    { id: number; from: string; text: string; usage?: string; images?: Attachment[]; diagram?: Diagram }[]
   >([]);
   const [stream, setStream] = useState("");
   const [approval, setApproval] = useState<Approval>();
   const [problem, setProblem] = useState("");
   const [voice, setVoice] = useState("off");
   const [mini, setMini] = useState(false);
+  const [minimized, setMinimized] = useState(false);
+  const reduceMotion = prefs.reduced || minimized;
   const miniRef = useRef(false);
   const [closing, setClosing] = useState(false);
   useEffect(() => {
@@ -400,11 +435,11 @@ export function App() {
     <Orb
       key={prefs.theme}
       phase={phase}
-      reduced={prefs.reduced}
+      reduced={reduceMotion}
       density={prefs.density}
     />
   ) : (
-    <GlassOrb phase={phase} reduced={prefs.reduced} quiet={prefs.liquidGlass} />
+    <GlassOrb phase={phase} reduced={reduceMotion} quiet={prefs.liquidGlass} />
   );
   function log(area: string, text: string) {
     setLogs((rows) => [...rows.slice(-119), { kind: "activity", area, text }]);
@@ -441,6 +476,10 @@ export function App() {
     localStorage.setItem(displayKey, JSON.stringify(prefs));
   }, [prefs]);
   useEffect(() => {
+    if (page === "Tools" && focusWeb.current) {
+      publicWeb.current?.focus();
+      focusWeb.current = false;
+    }
     if (page === "Settings" && focusGemini.current) {
       geminiField.current?.focus();
       focusGemini.current = false;
@@ -459,7 +498,32 @@ export function App() {
             setTimetableData(e.data);
             if (e.data.stage === "report" && e.data.save) setTimetable(undefined);
             break;
+          case "exa":
+            setExa(e.status);
+            setExaMessage(e.message);
+            break;
+          case "exa_check":
+            setExaMessage(e.message);
+            break;
+          case "public_web":
+            setWeb(e.enabled);
+            if(e.enabled){setBook(undefined);setSaving(undefined);}
+            break;
+          case "notebook":
+            setBook(e.data??undefined);
+            if(!e.data) setSaving(undefined);
+            break;
           case "profile_changed":
+            profileEpoch.current++;
+            nextDiagram.current = undefined;
+            setTasks([]);
+            setQuery("");
+            setMode("off");
+            setLogs([]);
+            setSaving(undefined);
+            setBook(undefined);
+            setProcedure(undefined);
+            setToolbox(previous=>previous && {...previous,memory_text:undefined});
             setCircling(undefined);
             setTimetable(undefined);
             setTimetableData(undefined);
@@ -480,6 +544,7 @@ export function App() {
             setSetup(e);
             break;
           case "chrome":
+            if(e.status!=="disconnected"){setMode("off");setBook(undefined);setSaving(undefined);}
             setChrome(e);
             break;
           case "calendar":
@@ -512,11 +577,13 @@ export function App() {
             fail(e.message);
             setStream("");
             break;
-          case "quick_sent":
+          case "quick_sent": {
             setProblem("");
-            setMessages(rows=>[...rows.slice(-23),{from:"You",text:e.text}]);
+            const id = ++messageId.current;
+            setMessages(rows => [...rows.slice(-23), { id, from: "You", text: e.text }]);
             setPage("Tasks");
             break;
+          }
           case "busy":
             setBusy(e.active);
             break;
@@ -533,17 +600,19 @@ export function App() {
             showDiagram(e.diagram);
             break;
           case "answer": {
+            const id = ++messageId.current;
             const diagram = nextDiagram.current;
             nextDiagram.current = undefined;
             setMessages((rows) => [
               ...rows.slice(-23),
-              { from: "J.A.R.V.I.S.", text: e.text, usage: e.usage, diagram },
+              { id, from: "J.A.R.V.I.S.", text: e.text, usage: e.usage, diagram },
             ]);
             setStream("");
             break;
           }
           case "permission":
           case "chrome_approval":
+          case "web_approval":
           case "google_approval":
             if (miniRef.current) void layout("expand");
             setApproval(e);
@@ -552,7 +621,7 @@ export function App() {
             setApproval(undefined);
             break;
         }
-      }),
+      }, { target: "main" }),
       listen<string>("lesson-draft",({payload})=>{
         if(miniRef.current)void layout("expand");
         go("Tasks");
@@ -567,6 +636,10 @@ export function App() {
         if (miniRef.current) void layout("expand");
         go("Tasks");
       }),
+      // WebView2 can keep document.hidden false while the native window is iconic.
+      listen<{ width: number; height: number }>("tauri://resize", ({ payload }) => {
+        if (live) setMinimized(payload.width === 0 || payload.height === 0);
+      }, { target: { kind: "Window", label: "main" } }),
       listen<string>("quick-error", ({payload})=>setProblem(payload)),
       listen("closing", () => {
         if (miniRef.current) void layout("expand");
@@ -602,7 +675,7 @@ export function App() {
           payload.result
         )
           task = Math.ceil(performance.now() - start);
-      });
+      }, { target: "main" });
       const start = performance.now();
       await send("sample");
       await wait(1000);
@@ -633,18 +706,21 @@ export function App() {
   }
   async function dropTimetable(files: File[]) {
     if (!setup || pairing || busy || running || closing || approval || readingImages.current) return;
+    const epoch = profileEpoch.current;
     readingImages.current = true;
     setLoadingImages(true);
     try {
       if (files.length !== 1) throw new Error("Choose one timetable image.");
       checkAttachmentBatch(files);
       const [image] = await readAttachments(files);
+      if (epoch !== profileEpoch.current) return;
       setProblem("");
       setTimetableData(undefined);
       setTimetable(image);
       setPage("Timetable");
       requestTimetable({action:"analyze", image:image.url.split(",")[1]});
     } catch (error) {
+      if (epoch !== profileEpoch.current) return;
       fail(error instanceof Error ? error.message : "Could not read that timetable.");
     } finally {
       readingImages.current = false;
@@ -653,14 +729,17 @@ export function App() {
   }
   async function addImages(files: File[]) {
     if (!files.length || busy || readingImages.current) return;
+    const epoch = profileEpoch.current;
     readingImages.current = true;
     setLoadingImages(true);
     try {
       checkAttachmentBatch([...attachments, ...files]);
       const images = await readAttachments(files);
+      if (epoch !== profileEpoch.current) return;
       setAttachments((current) => [...current, ...images]);
       setProblem("");
     } catch (error) {
+      if (epoch !== profileEpoch.current) return;
       setProblem(
         error instanceof Error
           ? error.message
@@ -696,8 +775,14 @@ export function App() {
       readingImages.current
     )
       return;
+    if (new TextEncoder().encode(draft).length > 16384) {
+      setProblem("Shorten your message to 16 KiB or less. Your draft is still here.");
+      return;
+    }
+    const id = ++messageId.current;
     setProblem("");
     setPage("Tasks");
+    setQuery("");
     setBusy(true);
     setMessages((rows) => {
       const recent = rows.slice(-23);
@@ -712,13 +797,16 @@ export function App() {
             : row,
         ),
         {
+          id,
           from: "You",
           text: draft,
           images: attachments.length ? attachments.filter(image => !image.transient) : undefined,
         },
       ];
     });
-    void send(
+    if (page==="Tasks" && mode!=="off" && !chromeMode && !attachments.length) {
+      void send("workflow",{text:draft,pause:mode==="pause"});
+    } else void send(
       "ask",
       attachments.length
         ? {
@@ -727,10 +815,13 @@ export function App() {
           }
         : { text: draft },
     );
+    setMode("off");
     setDraft("");
     setAttachments([]);
   }
   function go(next: Page) {
+    if(next!=="Tasks"){setMode("off");setQuery("");}
+    if(next!=="Tools")setSaving(undefined);
     if (next !== "Settings" && next !== "Timetable") {
       if (page === "Timetable" && busy) return;
       setTimetable(undefined);
@@ -785,7 +876,7 @@ export function App() {
   return (
     <main
       data-theme={prefs.theme}
-      data-reduced={prefs.reduced}
+      data-reduced={reduceMotion}
       data-liquid={prefs.liquidGlass}
       className={mini ? "compact" : ""}
       onDragOver={(event) => {
@@ -836,7 +927,7 @@ export function App() {
                 key={background + String(prefs.liquidGlass)}
                 effect={background}
                 background
-                reduced={prefs.reduced}
+                reduced={reduceMotion}
                 theme={prefs.theme}
               />
             )}
@@ -935,31 +1026,43 @@ export function App() {
                     {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
                       visible={page === "Timetable"} busy={busy || running || loadingImages}
                       chromeMode={chromeMode}
-                      canRead={!chromeMode && !!setup?.calendar?.reads} canWrite={!chromeMode && !!setup?.calendar?.writes}
+                      canRead={!pairing && !!setup?.calendar?.reads} canWrite={!pairing && !!setup?.calendar?.writes}
                       request={requestTimetable} cancel={()=>void send("cancel")}
                       close={()=>go("Home")} settings={()=>go("Settings")}/>}
                     {page === "Tasks" && (
                       <>
                         <h2>Workspace</h2>
+                        <TaskControls filter={query} search={setQuery} mode={mode} change={setMode}
+                          disabled={chromeMode||busy||running||!!attachments.length}/>
+                        {book?.recall && <small className="recall-status">Profile {book.profile} · Notebook recall on for text</small>}
+                        {term && !matches.length && <p>No matching tasks in this session. Check your saved summaries in Tools.</p>}
+                        {logs.some(l=>l.area==="desktop") && !term && <details className="guide-records">
+                          <summary>Recent desktop checks</summary>
+                          {logs.filter(l=>l.area==="desktop").slice(-10).reverse().map((l,i)=><p key={i}>{l.text}</p>)}
+                        </details>}
                         {!tasks.length && !messages.length && !stream && (
                           <p>Start a task or ask a question below.</p>
                         )}
-                        {tasks.map((t) => (
+                        {matches.map((t) => (
                           <section className="task" key={t.id}>
                             <div className="line">
                               <Activity />
                               <strong>{t.objective ?? "Delegated task"}</strong>
-                              <small>{t.state}</small>
+                              <TaskProgress task={t}/>
                             </div>
                             {t.steps.map((s, i) => (
-                              <div className="step" key={i} title={s.tool}>
+                              <div className="step" key={i} data-state={s.state} title={s.observed ? s.tool+" · "+new Date(s.observed).toLocaleString():s.tool}>
                                 <span>{i + 1}</span>
                                 {s.label}
                                 <small>
-                                  {s.historical ? "historical" : s.state}
+                                  {s.historical ? "historical" : s.state}{s.partial && " · partial"}
                                 </small>
                               </div>
                             ))}
+                            <TaskActions task={t} busy={busy||running} paired={chromeMode||web}
+                              learn={text=>{setProcedure(text);go("Skills");}}
+                              save={()=>{setSaving(t);go("Tools");if(!book?.session)void send("notebook",{request:{action:"open"}});}}
+                              recover={()=>go("Tools")}/>
                             {t.error && <p className="error">{t.error}</p>}
                             {t.result && (
                               <>
@@ -983,8 +1086,8 @@ export function App() {
                             )}
                           </section>
                         ))}
-                        {messages.map((m, i) => (
-                          <section className="message" key={i}>
+                        {messages.map((m) => (
+                          <section className="message" key={m.id}>
                             <small>{m.from}</small>
                             {m.from === "You" ? (
                               <p>{m.text}</p>
@@ -1061,17 +1164,44 @@ export function App() {
                       </>
                     )}
                     {page === "Skills" && (
-                      <Skills data={skills} busy={busy || running}
+                      <Skills data={skills} busy={busy || running} draft={procedure} onDraftConsumed={()=>setProcedure(undefined)}
                         request={request => void send("skills", { request })} />
                     )}
                     {page === "Tools" && (
-                      <Toolbox data={toolbox} busy={busy || running}
-                        request={request => void send("toolbox", { request })} />
+                      <div className="tools-view">
+                        <Toolbox data={toolbox} busy={busy || running || pairing} paired={chromeMode} productivity={setup?.productivity}
+                          request={request => void send("toolbox", { request })}>
+                          <Notebook web={web} key={book?.session ?? 0} data={book} paired={chromeMode} busy={busy||running}
+                            request={request=>void send("notebook",{request})} summary={saving} cancel={()=>setSaving(undefined)}/>
+                          {setup?.web && <section className="public-web" ref={publicWeb} tabIndex={-1}>
+                            <h3>Public web</h3>
+                            <p>{chromeMode?"Disconnect Chrome first. ":""}Review each search and public page request. While on, this closes your notebook and pauses Chrome pairing and desktop guides.</p>
+                            <button disabled={busy||running||chromeMode} onClick={()=>void send("public_web",{enabled:!web})}>{web?"Turn off public web":"Enable public web"}</button>
+                          </section>}
+                          <details className="capabilities">
+                            <summary>Capability readiness</summary>
+                            <dl>{[
+                              ["Native ChatGPT",toolbox?.profiles?.some(p=>p.active)?"Profile selected · "+(setup?.model||"default"):"Connect a profile below"],
+                              ["Quick Ask",shortcut.error||shortcut.binding||"Enable in Settings"],
+                              ["Productivity",!setup?.productivity?"Needs productivity access at launch":chromeMode?"Local schedules available · goal reads paused":"Approved goal reads and local schedules in Tools"],
+                              ["Public web",web?"Ask every time":setup?.web?"Enable in Tools":"Needs web access at launch"],
+                              ["Chrome",web?"Turn off public web first":chrome.status==="disconnected"?"Connect in Settings":chrome.status],
+                              ["Folder inventory",chromeMode?"Disconnect Chrome first":setup?.folders?"Approval required per folder":"Needs system details and folder access at launch"],
+                              ["Screen guides",web?"Turn off public web first":setup?.inspection?"Inspection approval required":"Needs UI inspection at launch"],
+                              ["Screen capture",setup?.vision?"Review each crop before sending":"Needs window vision at launch"],
+                              ["Desktop control",setup?.control?"Exact confirmation per action":"Needs UI control at launch"],
+                              ["Calendar",pairing?"Finish Chrome pairing first":setup?.calendar?.message||"Check Settings"],
+                              ["Voice",chromeMode?"Disconnect Chrome first":setup?.gemini_configured?"Key configured · audio untested":"Configure Gemini in Settings"],
+                            ].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
+                            <button onClick={()=>go("Settings")}>Open settings</button>
+                          </details>
+                        </Toolbox>
+                      </div>
                     )}
                     {page === "Effects" && (
                       <EffectsPage
                         back={() => go("Settings")}
-                        reduced={prefs.reduced}
+                        reduced={reduceMotion}
                         theme={prefs.theme}
                         background={prefs.appBackground}
                         setBackground={(effect) =>
@@ -1171,7 +1301,7 @@ export function App() {
                         <section className="settings-block" id="lessons">
                           <h3>Visual explanations</h3>
                           <div className="lesson-library">
-                            <button type="button" className="sample-lesson" onClick={()=>showDiagram(sampleDiagram)}>
+                            <button type="button" className="sample-lesson" onClick={()=>showDiagram(waterCycle as Diagram)}>
                               <Play/>Preview visual explanation
                             </button>
                             {exampleGroups.map(({name,icon:Icon,items})=><details key={name}>
@@ -1239,6 +1369,39 @@ export function App() {
                               </button>
                             )}
                           </section>
+                          <section className="gemini-access" aria-labelledby="exa-heading">
+                            <h4 id="exa-heading">Web search · Exa</h4>
+                            {!setup?.web ? <p>Launch with --allow-web to set up web search.</p> : exa && <>
+                              <p role="status">
+                                {{session: "Session only", saved: "Securely saved", environment: "Environment variable (EXA_API_KEY)",
+                                  missing: "Missing key", unavailable: "Key unavailable"}[exa.source]}
+                                {exa.unreadable && " · Saved key is unreadable. Replace or forget it, or use a session key."}
+                                {exaMessage && <> · {exaMessage}</>}
+                              </p>
+                              <p>Exa receives approved search queries. Saving a key does not test it or enable Public web.</p>
+                              {exa.provider === "brave" && <p>Brave is selected. Saving an Exa key won’t change your search provider.</p>}
+                              <form autoComplete="off" onSubmit={event => {
+                                event.preventDefault();
+                                const field = event.currentTarget.elements.namedItem("exa") as HTMLInputElement;
+                                const key = field.value.trim();
+                                field.value = "";
+                                const remember = (event.nativeEvent as SubmitEvent).submitter?.id === "save-exa";
+                                void send("set_exa_key", {key, remember});
+                              }}>
+                                <input name="exa" type="password" aria-label="Exa API key" placeholder="Exa API key"
+                                  required autoComplete="off" spellCheck={false} maxLength={512} disabled={busy || running || pairing} />
+                                <button type="submit" id="save-exa" disabled={busy || running || pairing}>Save securely</button>
+                                <button type="submit" disabled={busy || running || pairing}>Use for session</button>
+                              </form>
+                              <div className="skill-actions">
+                                {(exa.saved || exa.unreadable || exa.source === "session") &&
+                                  <button disabled={busy || running || pairing} onClick={() => void send("forget_exa_key")}>Forget saved key</button>}
+                                <button onClick={() => { focusWeb.current = true; go("Tools"); }}>Open Public web</button>
+                              </div>
+                              {exa.source === "session" && <p>Forgetting clears both the session and saved Exa keys.</p>}
+                              {chromeMode && <p>Disconnect Chrome before enabling Public web.</p>}
+                            </>}
+                          </section>
                           {setup?.calendar && (
                             <section
                               className="calendar-access"
@@ -1251,10 +1414,11 @@ export function App() {
                                 <p role="status">
                                   {connecting
                                     ? "Preparing Google sign-in. If prompted, select your Desktop OAuth client JSON."
-                                    : chromeMode ? "Disconnect Chrome to resume Google Workspace." : setup.calendar.message}
+                                    : pairing ? "Finish Chrome pairing first." : setup.calendar.message}
                                 </p>
                               )}
-                            {!chromeMode && setup.calendar.writes && <>
+                            {chrome.status === "connected" && <p>Ask about Calendar or Gmail in separate messages. Tab contents stay out of both. Event changes require approval.</p>}
+                            {!pairing && setup.calendar.writes && <>
                               <p>For one-confirmation imports, allow Calendar reads for this session.
                                 This also applies to chat and can share selected entries with ChatGPT.
                                 Writes still need approval.</p>
@@ -1271,10 +1435,27 @@ export function App() {
                               ) : setup.calendar.action && (
                                 <button
                                   type="button"
-                                  disabled={chromeMode || busy || running}
+                                  disabled={pairing || busy || running}
                                   onClick={() => void send("connect_google")}
                                 >
                                   {setup.calendar.action}
+                                </button>
+                              )}
+                            </section>
+                          )}
+                          {setup?.calendar && (
+                            <section className="calendar-access" aria-labelledby="gmail-heading">
+                              <h4 id="gmail-heading">Gmail</h4>
+                              <p>{!setup.calendar.reads
+                                ? setup.calendar.action ? "Connect Google above to read mail and calendar events." : "Google access is unavailable. Check the Google Calendar status above."
+                                : setup.calendar.gmail_writes
+                                  ? "Gmail drafts and sending are enabled. Review each delivery here before sending."
+                                  : setup.calendar.can_enable_gmail ? "You can search and read mail. Drafts and sending require Gmail compose access." : "This session allows mail reads only."}</p>
+                              {setup.calendar.reads && <p>Approved messages may be shared with ChatGPT. Chrome can stay connected.</p>}
+                              {setup.calendar.can_enable_gmail && !connecting && (
+                                <button type="button" disabled={pairing || busy || running}
+                                  onClick={() => void send("enable_gmail")}>
+                                  Enable Gmail drafts and sending
                                 </button>
                               )}
                             </section>
@@ -1385,7 +1566,7 @@ export function App() {
               )}
               <form
                 className="command"
-                data-reduced={prefs.reduced}
+                data-reduced={reduceMotion}
                 onPointerMove={({ currentTarget, clientX }) => {
                   if (prefs.liquidGlass) return;
                   const { left } = currentTarget.getBoundingClientRect();

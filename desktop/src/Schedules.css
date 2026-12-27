@@ -1,0 +1,10 @@
+.routines {margin:20px 0; min-width:0; border:1px solid var(--line); border-radius:16px; padding:16px; color:var(--text)}
+.routines legend {display:flex; align-items:center; gap:8px; padding:0 6px; font-weight:550}
+.routines p {color:var(--muted); margin:8px 0 14px; font-size:14px; line-height:1.5}
+.routines strong {display:block; margin-top:4px; overflow-wrap:anywhere; white-space:pre-wrap}
+.routines label {display:flex; flex-wrap:wrap; align-items:center; gap:12px; font-size:14px; margin:10px 0}
+.routines select,.routines input {background:var(--panel); color:inherit; border:1px solid var(--line); padding:8px 10px; border-radius:9px; min-width:0; max-width:100%; color-scheme:dark}
+.routine-draft label input {flex:1; min-width:115px}
+.routines .run-tools {margin:0}
+.routines .skill-actions {margin:8px 0}
+.routines .note-row {margin-top:14px}

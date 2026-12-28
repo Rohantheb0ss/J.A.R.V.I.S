@@ -1,11 +1,11 @@
 /* Only the experimental workspace uses these surfaces. */
 main[data-liquid="true"] {
-  --bg: #101113;
-  --panel: #1a1b1e;
-  --line: #ffffff18;
-  --text: #f3f3f5;
-  --muted: #a5a7af;
-  --hover: #25272b;
+  --bg: #0c0d11;
+  --panel: #191b22;
+  --line: #ffffff20;
+  --text: #f4f5fb;
+  --muted: #adb1bf;
+  --hover: #242731;
   --glow: transparent;
   --glass: var(--panel);
   --glass-edge: none;
@@ -17,40 +17,57 @@ main[data-liquid="true"] {
   padding: 0 32px 24px;
 }
 [data-liquid="true"] header {
-  height: 64px;
+  height: 68px;
   gap: 8px;
 }
 [data-liquid="true"] .badge {
-  padding: 0;
+  padding: 0 16px 0 0;
+  font-size: .875rem;
+  margin-right: 4px;
+  border-right: 1px solid var(--line);
 }
 [data-liquid="true"] .badge .connected {
   background: var(--success);
 }
 [data-liquid="true"] .sidebar-panel,
 [data-liquid="true"] .sidebar-dialog {
-  padding: 16px 12px;
-  gap: 4px;
-  background: #0b0c0e;
+  padding: 16px 10px;
+  gap: 6px;
+  background: #111217;
   box-shadow: none;
 }
 [data-liquid="true"] .brand {
-  font-size: 20px;
-  margin-bottom: 20px;
+  font-size: 23px;
+  margin: 0 0 18px;
 }
 [data-liquid="true"] .sidebar-link {
-  height: 36px;
-  gap: 12px;
   justify-content: flex-start;
-  padding: 0 10px;
   border: 0;
-  white-space: nowrap;
+  color: var(--muted);
 }
-[data-liquid="true"] .sidebar-dialog .sidebar-link {
-  width: 100%;
+[data-liquid="true"] .sidebar-link[aria-current="true"] {
+  background: color-mix(in srgb,var(--accent) 8%,var(--bg));
+  color: var(--accent);
 }
-[data-liquid="true"] .sidebar-link[aria-current="true"],
-[data-liquid="true"] .option:has(svg) {
-  background: var(--hover);
+[data-liquid="true"] .sidebar-dialog .sidebar-link { width: 100%; }
+[data-liquid="true"] .option:has(svg) { background: var(--hover); }
+@media (min-width: 48rem) {
+  [data-liquid="true"] .sidebar-rail { width: 88px; }
+  [data-liquid="true"] .brand { padding: 0; text-align: center; }
+  [data-liquid="true"] .brand-name { display: none; }
+  [data-liquid="true"] .sidebar-rail > .sidebar-panel .sidebar-link {
+    justify-content: center;
+    flex-direction: column;
+    flex: 0 0 auto;
+    height: clamp(46px, 8vh, 60px);
+    gap: 4px;
+    font-size: .8rem;
+    line-height: 1.25;
+    padding: 0;
+    border-radius: 12px;
+  }
+  [data-liquid="true"] .sidebar-panel .sidebar-link svg { width: 20px; height: 20px; }
+  [data-liquid="true"] .sidebar-panel { overflow: auto; scrollbar-width: thin; }
 }
 [data-liquid="true"] :is(.task, .console, dialog, .overlay > div, .option, .cards button, .command) {
   backdrop-filter: none;
@@ -117,6 +134,7 @@ main[data-liquid="true"] {
 }
 [data-liquid="true"] .cards {
   display: flex;
+  justify-content: center;
   flex-wrap: wrap;
   gap: 4px;
 }
@@ -124,6 +142,16 @@ main[data-liquid="true"] {
   height: 36px;
   padding: 0 12px;
   font-size: 14px;
+}
+[data-liquid="true"] .timetable-target button { border-style: dashed; border-color: #ffffff45; }
+[data-liquid="true"] .timetable-target small { flex: 0 1 410px; font-size: .82rem; text-wrap: balance; }
+.launch-hint {
+  flex-basis: 100%;
+  max-width: none;
+  margin-top: 6px;
+  font-size: .82rem;
+  text-align: center;
+  text-wrap: balance;
 }
 [data-liquid="true"] .cards button::before,
 [data-liquid="true"] .cards button::after,
@@ -145,7 +173,7 @@ main[data-liquid="true"] {
 }
 [data-liquid="true"] .command-rim span {
   offset-path: inset(1px round 15px);
-  filter: brightness(1.16);
+  filter: brightness(1.3);
 }
 [data-liquid="true"] .command-rim .tinted {
   animation-name: command-shimmer, command-tint;
@@ -169,6 +197,30 @@ main[data-liquid="true"] {
   color: var(--muted);
 }
 
+[data-liquid="true"] .composer .command {
+  background: #1c1e26;
+  padding: 11px;
+  gap: 7px;
+  box-shadow: 0 0 14px #8baaff35, 0 6px 18px #0003;
+}
+[data-liquid="true"] .composer .command input { font-size: 1.1rem; }
+[data-liquid="true"] .composer .command button svg { width: 21px; height: 21px; }
+[data-liquid="true"] .composer .command button { flex: none; border-radius: 10px; }
+[data-liquid="true"] .composer .command button.primary:disabled {
+  opacity: 1;
+  color: #9396a3;
+  background: #30323d;
+}
+[data-liquid="true"] .composer .command button[aria-label="Start voice"] {
+  border-right: 1px solid var(--line);
+  padding-right: 9px;
+  border-radius: 0;
+}
+[data-liquid="true"] .composer .command:has(input:focus-visible) {
+  outline: 2px solid #c0cdff;
+}
+[data-liquid="true"] .composer > small { display: block; text-align: center; padding-bottom: 8px; }
+[data-liquid="true"][data-page="Home"] .body:has(:is(.console, .attachment-draft, .voice)) .welcome .orb { width: 112px; }
 @media (max-width: 800px) {
   [data-liquid="true"] .body {
     padding: 0 16px 16px;

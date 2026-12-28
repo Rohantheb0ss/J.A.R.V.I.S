@@ -45,8 +45,8 @@ export function SidebarBody({ children, className, quiet }: { children: ReactNod
         data-open={open}
         data-quiet={quiet}
         data-motion={animate}
-        onMouseEnter={() => setOpen(true)}
-        onMouseMove={open ? undefined : () => setOpen(true)}
+        onMouseEnter={quiet ? undefined : () => setOpen(true)}
+        onMouseMove={quiet || open ? undefined : () => setOpen(true)}
         onMouseLeave={(event) => {
           if (!event.currentTarget.querySelector(":focus-visible")) setOpen(false);
         }}
@@ -121,7 +121,9 @@ function MobileSidebar({ children }: { children: ReactNode }) {
   );
 }
 
-export function SidebarLink({ label, icon, active, disabled, onClick }: {
+export function SidebarLink({ label, icon, active, disabled, onClick, quiet, hint }: {
+  quiet?: boolean;
+  hint?: string;
   label: string;
   icon: ReactNode;
   active?: boolean;
@@ -144,7 +146,7 @@ export function SidebarLink({ label, icon, active, disabled, onClick }: {
     <button
       ref={ref}
       type="button"
-      title={label}
+      title={hint || label}
       aria-label={label}
       aria-current={active}
       disabled={disabled}
@@ -152,7 +154,7 @@ export function SidebarLink({ label, icon, active, disabled, onClick }: {
       className="sidebar-link"
     >
       {icon}
-      <span aria-hidden="true" className="whitespace-nowrap">{label}</span>
+      <span aria-hidden="true" className={quiet ? undefined : "whitespace-nowrap"}>{label}</span>
     </button>
   );
 }

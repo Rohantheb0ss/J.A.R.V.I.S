@@ -57,7 +57,7 @@ export function TimetableTarget({model, disabled, select}: {
         event.target.value = "";
         if (files.length && !disabled) select(files);
       }}/>
-    <small id="timetable-disclosure">Drop here or choose one image to send it to {model} for analysis. Calendar changes require approval.</small>
+    <small id="timetable-disclosure">Choosing or dropping a timetable sends it to {model}. Calendar changes require approval.</small>
   </div>;
 }
 

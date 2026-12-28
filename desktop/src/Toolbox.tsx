@@ -43,14 +43,15 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
   return (
     <section className="tool-page">
       <div className="line">
-        <h2>Tools</h2>
+        <h2>Connections</h2>
         <button disabled={busy} onClick={refresh}>Refresh</button>
       </div>
+      {busy && <small role="status">Finish or cancel the current task or pairing before changing tools.</small>}
       {data?.error && <p role="alert" className="error">{data.error}</p>}
       {data?.message && <p role="status">{data.message}</p>}
       {children}
       {data && <>
-        <h3>ChatGPT profiles</h3>
+        <h3 id="profiles">ChatGPT profiles</h3>
         <p>Changing profiles or signing in starts a new conversation and clears the current draft.</p>
         {data.profiles === null && <p>Could not open the protected profile store.</p>}
         {data.profiles?.length === 0 && <p>Signed out</p>}
@@ -69,7 +70,7 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
           </button>
           <button disabled={busy} onClick={() => request({ action: "login", new: true })}>Add profile</button>
         </div>
-        <h3>Runtime permissions</h3>
+        <h3 id="permissions">Runtime permissions</h3>
         {data.grants.length === 0 && <p>No active grants</p>}
         {data.grants.map(grant => (
           <div className="line" key={grant.grant_id}>
@@ -77,7 +78,7 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
             <button onClick={() => request({ action: "revoke", id: grant.grant_id })}>Revoke</button>
           </div>
         ))}
-        <h3>Worker checkpoint</h3>
+        <h3 id="checkpoint">Worker checkpoint</h3>
         {checkpoint?.resumable && <p>{paired?"Disconnect Chrome to resume. ":""}Review the saved plan and verified count before resuming. Completed observations stay historical. Pending reads require current access.</p>}
         {checkpoint?.plan && typeof checkpoint.plan==="object" && <p>{Object.values(checkpoint.plan).flat().filter(v=>typeof v==="string").map(v=>v.replaceAll("_"," ")).join(" → ")}</p>}
         <p>{checkpoint?.state.replaceAll("_", " ") ?? "No saved checkpoint"}
@@ -107,7 +108,7 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
           </button>
           <button disabled={busy} onClick={() => request({ action: "test_notification" })}>Send test notification</button>
         </div>
-        <h3>Automation</h3>
+        <h3 id="automation">Automation</h3>
         {automation ? <>
           <p>{automation.stopped ? "Stopped" : "Available"} · {automation.goals} goals · {automation.workflows} workflows · {automation.schedules} schedules</p>
           {!automation.stopped && <button onClick={() => request({ action: "stop_automation" })}>Stop automation</button>}

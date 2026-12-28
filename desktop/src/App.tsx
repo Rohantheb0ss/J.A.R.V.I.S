@@ -8,6 +8,17 @@ import {
   Settings,
   AudioLines,
   ArrowUp,
+  ShieldCheck,
+  Globe,
+  AlertCircle,
+  Clock3,
+  Keyboard,
+  Palette,
+  Chrome,
+  Search,
+  KeyRound,
+  CalendarDays,
+  NotebookText,
   Monitor,
   Terminal,
   Mic,
@@ -33,6 +44,9 @@ import {
   Play,
 } from "lucide-react";
 import "./Settings.css";
+import { extractFrames, FULL_VIDEO_LIMIT, isRecording, videoPacket, videoQuestion } from "./video";
+import { VideoDraft } from "./VideoDraft";
+import { readModel } from "./media";
 import { CircleAsk } from "./Ink";
 import lessons from "./lessons.json";
 import jet from "./jet-engine.json";
@@ -50,6 +64,7 @@ import { Notebook, TaskActions, TaskControls, TaskDetail, type Book, type Checkp
 import { Toolbox, type ToolData } from "./Toolbox";
 import { CommandRim, mirrorShortcutKeys, quickControl, ShortcutSettings, useShortcut } from "./QuickAsk";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
+import { ResponseMarkdown } from "./Markdown";
 import { Chat, AttachmentStrip, useImageDrag } from "./Chat";
 import { InteractionDemo, ConnectionState, DecisionActions } from "./Interactions";
 import "./interactions.css";
@@ -99,7 +114,23 @@ type ChromeState = {
   error?: string | null;
 };
 
-function ChromeSettings({ chrome, disabled, send }: {
+function focusSection(id: string) {
+  const section = document.getElementById(id);
+  if (!section) return;
+  section.tabIndex = -1;
+  section.focus({ preventScroll: true });
+  section.scrollIntoView?.({ block: "start" });
+}
+
+const settingsLinks = [
+  ["shortcuts", "Shortcuts", Keyboard], ["chrome-heading", "Chrome", Chrome],
+  ["appearance", "Appearance", Palette], ["lessons", "Visual lessons", BookOpen],
+  ["gemini-heading", "Gemini Live", Mic], ["exa-heading", "Web search · Exa", Search],
+] as const;
+
+function ChromeSettings({ chrome, disabled, web, openWeb, send }: {
+  web: boolean;
+  openWeb: () => void;
   chrome: ChromeState;
   disabled: boolean;
   send: (kind: string, fields?: Record<string, unknown>) => void;
@@ -121,7 +152,8 @@ function ChromeSettings({ chrome, disabled, send }: {
   }
   return (
     <section className="settings-block chrome-access" aria-labelledby="chrome-heading">
-      <h3 id="chrome-heading">Google Chrome</h3>
+      <h3 id="chrome-heading">Google Chrome <span className="mode-state" data-on={status==="connected"}>{off ? "Disconnected" : status}</span></h3>
+      {off && web && <p className="mode-help">Turn off Public web in Tools before pairing Chrome. <button onClick={openWeb}>Review Public web</button></p>}
       <p role="status">
         <ConnectionState state={status==="connected"?"connected":error?"failed":off?"idle":"connecting"}/>
         {off && "Pair the J.A.R.V.I.S. extension for chat and Quick Ask. Connecting registers the bridge for this Windows account."}
@@ -146,7 +178,7 @@ function ChromeSettings({ chrome, disabled, send }: {
         <input type="checkbox" checked={remember} onChange={event => setRemember(event.target.checked)} />
         Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open
       </label>}
-      <button type="button" disabled={off ? disabled : status === "disconnecting"}
+      <button type="button" disabled={off ? disabled || web : status === "disconnecting"}
         onClick={() => off ? send("connect_chrome", { remember }) : send("disconnect_chrome")}>
         {off ? "Connect Chrome" : status === "connected" ? "Disconnect Chrome" : "Cancel pairing"}
       </button>
@@ -154,11 +186,29 @@ function ChromeSettings({ chrome, disabled, send }: {
   );
 }
 
+const desktopLabels = {
+  disabled: "Disabled at launch",
+  available: "Available on request",
+  blocked: "Desktop control blocked",
+  awaiting: "Awaiting permission",
+  executing: "Controlling desktop",
+  paused: "Paused — you took control",
+  verified: "Verified",
+  uncertain: "Effect unconfirmed",
+  cancelled: "Desktop control cancelled",
+  denied: "Permission denied",
+};
+type DesktopStatus = {
+  kind: "desktop_status";
+  state: keyof typeof desktopLabels;
+  message: string;
+};
 type Approval = {
   id: string;
   seconds: number;
 } & (
   | { kind: "permission"; path: string }
+  | { kind: "desktop_approval"; preview: string; action: boolean }
   | { kind: "chrome_approval"; preview: string; session: boolean }
   | { kind:"web_approval";preview:string }
   | { kind: "google_approval"; preview: string; write: boolean }
@@ -177,6 +227,7 @@ export type Update =
   | Setup
   | Task
   | Approval
+  | DesktopStatus
   | Log
   | { kind: "voice"; state: string }
   | { kind: "voice_level"; source: "speaking" | "listening"; level: number }
@@ -273,6 +324,16 @@ function GoogleCountdown({ deadline }: { deadline: number }) {
     </p>
   );
 }
+// Preserve the broker's literal preview, including the complete URL. Never make it a link.
+function RequestText({ request }: { request: Exclude<Approval, { kind: "permission" }> }) {
+  const { preview } = request;
+  const prefix = "one public HTTPS GET. Page excerpts may be sent to ChatGPT. URL: ";
+  if (request.kind === "web_approval" && preview.startsWith(prefix)) {
+    return <>{prefix}<span className="approval-url">{preview.slice(prefix.length)}</span></>;
+  }
+  return <>{preview}</>;
+}
+
 function Confirm({
   request,
   decide,
@@ -282,11 +343,15 @@ function Confirm({
 }) {
   const dialog = useRef<HTMLDialogElement>(null);
   const used = useRef(false);
+  const deny = useRef<HTMLButtonElement>(null);
   const [left, setLeft] = useState(request.seconds);
   const google = request.kind === "google_approval";
   const chrome = request.kind === "chrome_approval";
   const web=request.kind==="web_approval";
-  const title = web ? "Allow this public web request?" : chrome
+  const desktop = request.kind === "desktop_approval";
+  const title = desktop
+    ? request.action ? "Confirm exact desktop action" : "Allow this desktop access?"
+    : web ? "Allow this public web request?" : chrome
     ? request.session ? "Allow Chrome access for this session?" : "Confirm exact Chrome action"
     : google
     ? request.write
@@ -300,33 +365,43 @@ function Confirm({
     }
   }
   useEffect(() => {
+    const previous = document.activeElement;
     dialog.current?.showModal();
+    deny.current?.focus({ preventScroll: true });
     const end = Date.now() + request.seconds * 1000;
     const timer = setInterval(() => {
       const remaining = Math.max(0, Math.ceil((end - Date.now()) / 1000));
       setLeft(remaining);
       if (!remaining) act(false);
     }, 1000);
-    return () => clearInterval(timer);
+    return () => {
+      clearInterval(timer);
+      if (previous instanceof HTMLElement && previous.isConnected) previous.focus({ preventScroll: true });
+    };
   }, []);
   return (
     <dialog
       ref={dialog}
-      className={chrome || google || web ? "approval google-approval" : "approval"}
+      className={chrome || google || web || desktop ? "approval google-approval" : "approval"}
       aria-labelledby="approval-title"
       onCancel={(e) => {
         e.preventDefault();
         act(false);
       }}
     >
+      <div className="review-line">
+        <ShieldCheck aria-hidden="true" />
+        {desktop ? "Desktop control" : web ? "Public web" : chrome ? "Paired Chrome" : google ? "Google Workspace" : "Folder metadata"}
+        <small><Clock3 aria-hidden="true" />Up to {left}s</small>
+      </div>
       <h2 id="approval-title">{title}</h2>
-      {chrome || google || web ? (
+      {chrome || google || web || desktop ? (
         <code
           dir="ltr"
           tabIndex={0}
-          aria-label={web ? "Public web request preview" : chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
+          aria-label={desktop ? "Desktop request preview" : web ? "Public web request preview" : chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
         >
-          {request.preview}
+          <RequestText request={request}/>
         </code>
       ) : (
         <>
@@ -334,15 +409,17 @@ function Confirm({
             Read-only directory metadata for this task. Inspect file names,
             sizes and categories within
           </p>
-          <code dir="ltr">{request.path}</code>
+          <code tabIndex={0} dir="ltr">{request.path}</code>
           <p>
             Metadata and results may reach the reasoning provider. No file
             contents or changes. The broker may expire this request earlier.
           </p>
         </>
       )}
-      <small>Decision window · up to {left}s</small>
-      <DecisionActions decide={act} approve={chrome && request.session ? "Approve for session" : "Approve once"}/>
+      {desktop && request.action && (
+        <p>Release the button or key to approve. Moving the mouse or pressing a key then pauses control.</p>
+      )}
+      <DecisionActions decide={act} denyRef={deny} scope={chrome && request.session ? "This session only" : "This request only"} desktop={desktop} approve={chrome && request.session ? "Approve for session" : "Approve once"}/>
     </dialog>
   );
 }
@@ -377,8 +454,7 @@ export function App() {
   const [web,setWeb]=useState(false);
   const [exa, setExa] = useState<ExaStatus>();
   const [exaMessage, setExaMessage] = useState<string | null>(null);
-  const focusWeb = useRef(false);
-  const publicWeb = useRef<HTMLElement>(null);
+  const jump = useRef<string | null>(null);
   const [book,setBook]=useState<Book>();
   const [saving,setSaving]=useState<Task>();
   const [procedure,setProcedure]=useState<string>();
@@ -392,6 +468,12 @@ export function App() {
   const [circling, setCircling] = useState<Attachment>();
   const [loadingImages, setLoadingImages] = useState(false);
   const readingImages = useRef(false);
+  const sampling = useRef<AbortController | null>(null);
+  const frames = !!attachments[0]?.time;
+  const [recording, setRecording] = useState<File>();
+  const [whole, setWhole] = useState(false);
+  const fullVideo = frames && !!recording && whole;
+  const [preparingVideo, setPreparingVideo] = useState<false | "encoding" | "submitting">(false);
   const profileEpoch = useRef(0);
   const messageId = useRef(0);
   const composing = useRef(false);
@@ -399,6 +481,16 @@ export function App() {
   const picker = useRef<HTMLInputElement>(null);
   const [folder, setFolder] = useState("");
   const nextDiagram = useRef<Diagram | undefined>(undefined);
+  const modelPicker = useRef<HTMLInputElement>(null);
+  async function openSavedModel(file: File) {
+    const epoch = profileEpoch.current;
+    try {
+      const diagram = await readModel(file);
+      if (epoch === profileEpoch.current) await invoke("show_diagram", { diagram });
+    } catch {
+      if (epoch === profileEpoch.current) fail("Choose a valid J.A.R.V.I.S. 3D model JSON file up to 128 KiB.");
+    }
+  }
   function showDiagram(diagram: Diagram) {
     void invoke("show_diagram", { diagram }).catch(() => fail("Could not open the visual explanation."));
   }
@@ -407,6 +499,11 @@ export function App() {
   >([]);
   const [stream, setStream] = useState("");
   const [approval, setApproval] = useState<Approval>();
+  const [desktop, setDesktop] = useState<DesktopStatus>();
+  const recentRequests = useRef<string[]>([]);
+  const executing = desktop?.state === "executing";
+  const desktopResult = desktop && !["disabled", "available", "awaiting"].includes(desktop.state)
+    && !(desktop.state === "blocked" && chromeMode);
   const [problem, setProblem] = useState("");
   const [voice, setVoice] = useState("off");
   const audioLevel = useRef(0);
@@ -454,10 +551,11 @@ export function App() {
   const [retry, setRetry] = useState("");
   const decision = useRef<{id:string; area:string} | undefined>(undefined);
   const [receipt, setReceipt] = useState("");
+  const article = useRef<HTMLElement>(null);
   const running = tasks.some(active);
   const talking = voice !== "off";
   const home = page === "Home";
-  const voicePaused = chromeMode || !setup || busy;
+  const voicePaused = chromeMode || !setup || busy || !!preparingVideo;
   const dragging = useImageDrag(
     !tour && !demo && !circling && !minimized && !busy && !blocked && !mini &&
       !loadingImages && !pairing && page !== "Timetable", 3 - attachments.length,
@@ -548,6 +646,7 @@ export function App() {
     log("error", message);
   }
   function send(kind: string, fields: Record<string, unknown> = {}) {
+    if (kind === "cancel" || kind === "revoke") sampling.current?.abort();
     return invoke("dispatch", { input: { kind, ...fields } }).catch(() => {
       if (kind === "ask") revealReply();
       fail("Backend unavailable. Reopen the desktop assistant.");
@@ -573,6 +672,9 @@ export function App() {
     }
   }
   useEffect(() => {
+    if (mini && executing) void layout("expand");
+  }, [mini, executing]);
+  useEffect(() => {
     try {
       localStorage.setItem(displayKey, JSON.stringify(prefs));
       if (prefs === initialPrefs.current) return;
@@ -590,9 +692,10 @@ export function App() {
     return () => clearTimeout(timer);
   }, [receipt]);
   useEffect(() => {
-    if (page === "Tools" && focusWeb.current) {
-      publicWeb.current?.focus();
-      focusWeb.current = false;
+    if (article.current && page !== "Tasks") article.current.scrollTop = 0;
+    if (jump.current) {
+      focusSection(jump.current);
+      jump.current = null;
     }
     if (page === "Settings" && focusGemini.current) {
       geminiField.current?.focus();
@@ -635,6 +738,7 @@ export function App() {
             decision.current = undefined;
             setReceipt("");
             setRetry("");
+            sampling.current?.abort();
             nextDiagram.current = undefined;
             setTasks([]);
             setQuery("");
@@ -644,6 +748,8 @@ export function App() {
             setBook(undefined);
             setProcedure(undefined);
             setToolbox(previous=>previous && {...previous,memory_text:undefined});
+            setApproval(undefined);
+            setDesktop(undefined);
             setCircling(undefined);
             setTimetable(undefined);
             setTimetableData(undefined);
@@ -652,6 +758,7 @@ export function App() {
             setStream("");
             setDraft("");
             setAttachments([]);
+            setRecording(undefined);
             setProblem("");
             break;
           case "skills":
@@ -753,10 +860,21 @@ export function App() {
                 : area + (e.allow ? " approved · execution separate" : " denied"));
             }
             break;
+          case "desktop_status":
+            setDesktop(e);
+            if (e.state !== "awaiting") {
+              setApproval(current => current?.kind === "desktop_approval" ? undefined : current);
+            }
+            break;
           case "permission":
           case "chrome_approval":
           case "web_approval":
           case "google_approval":
+          case "desktop_approval":
+            if (e.kind === "desktop_approval") {
+              if (recentRequests.current.includes(e.id)) break;
+              recentRequests.current = [...recentRequests.current.slice(-31), e.id];
+            }
             if (miniRef.current) void layout("expand");
             setReceipt("");
             setApproval(e);
@@ -789,6 +907,7 @@ export function App() {
       listen<string>("quick-error", ({payload})=>{ if (live) setProblem(payload); }),
       listen("closing", () => {
         if (!live) return;
+        sampling.current?.abort();
         if (miniRef.current) void layout("expand");
         setClosing(true);
       }),
@@ -800,6 +919,7 @@ export function App() {
       .catch(() => fail("Open this workspace from J.A.R.V.I.S."));
     return () => {
       live = false;
+      sampling.current?.abort();
       listeners.forEach((p) => void p.then((f) => f()).catch(() => {}));
     };
   }, []);
@@ -878,19 +998,30 @@ export function App() {
     readingImages.current = true;
     setLoadingImages(true);
     try {
-      checkAttachmentBatch([...attachments, ...files]);
-      const images = await readAttachments(files);
-      if (epoch !== profileEpoch.current) return;
+      const video = files.some(isRecording);
+      if (frames || (video && (attachments.length || files.length !== 1)))
+        throw new Error("Send one recording separately from your other attachments.");
+      let images: Attachment[];
+      if (video) {
+        sampling.current = new AbortController();
+        images = await extractFrames(files[0], sampling.current.signal);
+      } else {
+        checkAttachmentBatch([...attachments, ...files]);
+        images = await readAttachments(files);
+      }
+      if (epoch !== profileEpoch.current || sampling.current?.signal.aborted) return;
+      if (video) {
+        setRecording(files[0]);
+        setWhole(files[0].size <= FULL_VIDEO_LIMIT && setup?.gemini_configured !== undefined);
+      }
       setAttachments((current) => [...current, ...images]);
       setProblem("");
     } catch (error) {
       if (epoch !== profileEpoch.current) return;
-      setProblem(
-        error instanceof Error
-          ? error.message
-          : "The image could not be attached.",
-      );
+      if (!sampling.current?.signal.aborted)
+        setProblem(error instanceof Error ? error.message : "Could not prepare the attachment.");
     } finally {
+      sampling.current = null;
       readingImages.current = false;
       setLoadingImages(false);
     }
@@ -898,6 +1029,7 @@ export function App() {
   function reuseImage(image: Attachment) {
     if (busy || readingImages.current) return;
     try {
+      if (frames) throw new Error("Send the recording separately from other images.");
       checkAttachmentBatch([...attachments, image]);
       setAttachments([...attachments, image]);
       setProblem("");
@@ -907,6 +1039,47 @@ export function App() {
           ? error.message
           : "The image could not be attached.",
       );
+    }
+  }
+  async function sendVideo() {
+    if (!fullVideo || !recording || !setup?.gemini_configured || busy || running ||
+        closing || approval || pairing || circling || talking || readingImages.current) return;
+    if (new TextEncoder().encode(draft).length > 16384) {
+      setProblem("Shorten your question to 16 KiB or less.");
+      return;
+    }
+    const epoch = profileEpoch.current;
+    const controller = new AbortController();
+    sampling.current = controller;
+    readingImages.current = true;
+    setPreparingVideo("encoding");
+    setLoadingImages(true);
+    setProblem("");
+    try {
+      const packet = await videoPacket(recording, draft);
+      if (controller.signal.aborted || epoch !== profileEpoch.current) return;
+      // Once IPC starts, only the runtime can cancel the request.
+      sampling.current = null;
+      setPreparingVideo("submitting");
+      await invoke("analyze_video", packet);
+      if (epoch !== profileEpoch.current) return;
+      const id = ++messageId.current;
+      const text = (draft.trim() || "Explain this recording.") + " · Video + audio · Gemini review";
+      setMessages(rows => [...rows.slice(-23), { id, from: "You", text }]);
+      setPage("Tasks");
+      setMode("off");
+      setQuery("");
+      setDraft("");
+      setAttachments([]);
+      setRecording(undefined);
+    } catch {
+      if (!controller.signal.aborted && epoch === profileEpoch.current)
+        setProblem("Could not submit this recording. Check the MP4 or WebM file and the desktop connection.");
+    } finally {
+      sampling.current = null;
+      readingImages.current = false;
+      setPreparingVideo(false);
+      setLoadingImages(false);
     }
   }
   function submit(e: FormEvent) {
@@ -920,7 +1093,12 @@ export function App() {
       readingImages.current
     )
       return;
-    if (new TextEncoder().encode(draft).length > 16384) {
+    if (fullVideo) {
+      setProblem("Use the video controls to confirm sharing the entire recording or choose Frames only.");
+      return;
+    }
+    const question = videoQuestion(draft, attachments);
+    if (new TextEncoder().encode(question).length > 16384) {
       setProblem("Shorten your message to 16 KiB or less. Your draft is still here.");
       return;
     }
@@ -946,7 +1124,7 @@ export function App() {
         {
           id,
           from: "You",
-          text: draft,
+          text: frames ? (draft.trim() || "Explain this recording.") + " · Video frames at " + attachments.map(frame=>frame.time).join(", ") : draft,
           images: attachments.length ? attachments.filter(image => !image.transient) : undefined,
         },
       ];
@@ -957,7 +1135,7 @@ export function App() {
       "ask",
       attachments.length
         ? {
-            text: draft,
+            text: question,
             images: attachments.map(({ url }) => url.split(",")[1]),
           }
         : { text: draft },
@@ -965,6 +1143,14 @@ export function App() {
     setMode("off");
     setDraft("");
     setAttachments([]);
+    setRecording(undefined);
+  }
+  function locate(next: "Settings" | "Tools", id: string) {
+    if (page === next) focusSection(id);
+    else {
+      jump.current = id;
+      go(next);
+    }
   }
   function go(next: Page) {
     waitingAtHome.current = false;
@@ -1020,6 +1206,17 @@ export function App() {
         : busy
           ? "Thinking"
           : chrome.status === "connected" ? "Chrome connected" : pairing ? "Pairing Chrome in Settings" : "Ready for a task";
+  const stopDesktop = executing && (
+    <button type="button" aria-label="Stop desktop control" onClick={() => void send("cancel")}>
+      <Square /> Stop
+    </button>
+  );
+  const webSetup = !!setup?.web && exa?.provider === "exa" && (exa.source === "missing" || exa.source === "unavailable");
+  const inUse = busy || running;
+  const model = setup?.model === "gpt-6.2-sol" ? "GPT-6.2 Sol" : setup?.model;
+  const availability = pairing ? "Finish or cancel Chrome pairing in Settings."
+    : inUse ? "Finish or cancel the current task to change connections."
+    : undefined;
   const background =
     !mini && page !== "Effects" && !approval && !closing
       ? prefs.appBackground
@@ -1029,6 +1226,7 @@ export function App() {
       data-theme={theme}
       data-reduced={reduceMotion}
       data-liquid={prefs.liquidGlass}
+      data-page={page}
       className={mini ? "compact" : ""}
       data-previewing={themePreview !== undefined && page==="Settings"}
       onDragOver={(event) => {
@@ -1052,9 +1250,11 @@ export function App() {
           >
             {orb}
           </button>
-          <button aria-label="Minimize" onClick={() => void layout("minimize")}>
-            <Minus />
-          </button>
+          {executing ? stopDesktop : (
+            <button aria-label="Minimize" onClick={() => void layout("minimize")}>
+              <Minus />
+            </button>
+          )}
         </div>
       ) : (
         <>
@@ -1065,13 +1265,15 @@ export function App() {
                 <SidebarLink
                   key={name}
                   label={name}
+                  quiet={prefs.liquidGlass}
+                  hint={name === "Files" && !setup?.folders ? "Files require folder metadata access at launch" : undefined}
                   icon={<Icon />}
                   active={page === name || (page === "Effects" && name === "Settings")}
                   disabled={(name === "Files" && !setup?.folders) || (page === "Timetable" && busy)}
                   onClick={() => go(name)}
                 />
               ))}
-              <SidebarLink label="Exit" icon={<Power />} onClick={() => setClosing(true)} />
+              <SidebarLink quiet={prefs.liquidGlass} label="Exit" icon={<Power />} onClick={() => { sampling.current?.abort(); setClosing(true); }} />
             </SidebarBody>
           </Sidebar>
           <section className={background === "off" ? "body" : "body has-experimental-background"}>
@@ -1086,15 +1288,17 @@ export function App() {
             )}
             <header>
               <b>J.A.R.V.I.S.</b>
-              <small className="badge">
+              {setup && !home && <span className="model-name">{model} <span>· {setup.effort}</span></span>}
+              <div className="spacer" />
+              <small className="badge" role="status">
                 <i
                   className={setup ? "connected" : undefined}
                   aria-hidden="true"
                 />
                 {receipt ? <span role="status" className="decision-note">{receipt}</span> :
-                  setup ? "Local session" : "Connecting"}
+                  !setup ? "Connecting" : approval ? "Waiting for approval" : stream ? "Replying" : (inUse || talking) ? status :
+                  web ? "Public web on" : chromeMode ? status : "Local session"}
               </small>
-              <div className="spacer" />
               {tools}
               <button aria-label="Draw over desktop" title="Draw over desktop" disabled={!!approval || busy || running}
                 onClick={() => void invoke("open_ink").catch(() => fail("Could not open desktop ink."))}>
@@ -1103,14 +1307,45 @@ export function App() {
               <button
                 title="Floating orb"
                 aria-label="Floating orb"
-                disabled={!!approval}
+                disabled={!!approval || executing}
                 onClick={() => void layout("orb")}
               >
                 <Minimize2 />
               </button>
             </header>
+            {desktop && desktopResult && (
+              <div className="desktop-progress" data-state={desktop.state}>
+                <div role="status">
+                  <strong>{desktopLabels[desktop.state]}</strong>{" "}
+                  {desktop.message}
+                  {desktop.state === "paused" && " Type a fresh request to continue."}
+                  {executing && " Press any key to stop."}
+                </div>
+                {!closing && stopDesktop}
+              </div>
+            )}
             <div className={"workspace " + (home ? "home" : "")}>
-              {page !== "Timetable" && (
+              {page === "Settings" || page === "Tools" ? (
+                    <nav className="section-index" aria-label={page + " sections"}>
+                      <h2>{page}</h2>
+                      {page === "Settings" ? <>
+                        {settingsLinks.map(([id, label, Icon]) => <button key={id} onClick={() => focusSection(id)}>
+                          <Icon aria-hidden="true"/>{label}
+                        </button>)}
+                        {setup?.calendar && <button onClick={() => focusSection("calendar-heading")}><CalendarDays/>Calendar &amp; Gmail</button>}
+                        <button onClick={() => focusSection("providers")}><KeyRound/>Access &amp; providers</button>
+                      </> : <>
+                        <button onClick={() => focusSection("public-web")}><Globe/>Public web</button>
+                        <button onClick={() => focusSection("notebook")}><NotebookText/>Notebook</button>
+                        {toolbox && <>
+                          <button onClick={() => focusSection("profiles")}><KeyRound/>Profiles</button>
+                          <button onClick={() => focusSection("permissions")}><ShieldCheck/>Permissions</button>
+                          <button onClick={() => focusSection("checkpoint")}><History/>Checkpoint</button>
+                          <button onClick={() => focusSection("automation")}><Clock3/>Automation</button>
+                        </>}
+                      </>}
+                    </nav>
+                ) : page !== "Timetable" && (
                 <aside className={home ? "welcome" : undefined}>
                   <div ref={anchor} className="orb-anchor">
                     {orb}
@@ -1168,7 +1403,7 @@ export function App() {
                       }}
                     >
                       <button
-                        disabled={!setup?.details || busy || running}
+                        disabled={!setup?.details || inUse}
                         title="Requires --allow-system-details"
                         onClick={() => {
                           setProblem("");
@@ -1192,11 +1427,15 @@ export function App() {
                         Recent tasks
                       </button>
                     </div>
-                    <TimetableTarget model={setup?.model || "ChatGPT"} select={dropTimetable}
+                    <TimetableTarget model={model || "ChatGPT"} select={dropTimetable}
                       disabled={!setup || pairing || busy || running || closing || loadingImages || talking}/>
+                    {setup && (!setup.details || !setup.folders) && <small className="launch-hint">
+                      {!setup.details && "System analysis needs --allow-system-details. "}
+                      {!setup.folders && "Files need --allow-system-details and --allow-folder-metadata."}
+                    </small>}
                   </div>
               ) : (
-                  <article className={page === "Settings" ? "desktop-settings" : undefined}>
+                  <article ref={article} tabIndex={page === "Tasks" ? 0 : undefined} aria-label={page === "Tasks" ? "Conversation and tasks" : undefined} className={page === "Settings" ? "desktop-settings" : undefined}>
                     {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
                       visible={page === "Timetable"} busy={busy || running || loadingImages}
                       chromeMode={chromeMode}
@@ -1205,7 +1444,7 @@ export function App() {
                       close={()=>go("Home")} settings={()=>go("Settings")}/>}
                     {page === "Tasks" && (
                       <>
-                        <h2>Workspace</h2>
+                        <h2 className="sr-only">Workspace</h2>
                         <TaskControls filter={query} search={setQuery} mode={mode} change={setMode}
                           disabled={chromeMode||busy||running||!!attachments.length}/>
                         {book?.recall && <small className="recall-status">Profile {book.profile} · Notebook recall on for text</small>}
@@ -1227,7 +1466,7 @@ export function App() {
                             {t.error && <p className="error">{t.error}</p>}
                             {t.result && (
                               <>
-                                <p>{t.result}</p>
+                                <ResponseMarkdown text={t.result} />
                                 <button
                                   onClick={async () => {
                                     try {
@@ -1259,6 +1498,8 @@ export function App() {
                           Inspect sizes and categories using local metadata.
                           You’ll review access before scanning.
                         </p>
+                        {chromeMode && <p>Disconnect Chrome in Settings to review a folder.</p>}
+                        {inUse && <p>{availability}</p>}
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -1296,13 +1537,27 @@ export function App() {
                       <div className="tools-view">
                         <Toolbox data={toolbox} busy={busy || running || pairing} paired={chromeMode} productivity={setup?.productivity}
                           request={request => void send("toolbox", { request })}>
-                          <Notebook web={web} key={book?.session ?? 0} data={book} paired={chromeMode} busy={busy||running}
-                            request={request=>void send("notebook",{request})} summary={saving} cancel={()=>setSaving(undefined)}/>
-                          {setup?.web && <section className="public-web" ref={publicWeb} tabIndex={-1}>
-                            <h3>Public web</h3>
-                            <p>{chromeMode?"Disconnect Chrome first. ":""}Review each search and public page request. While on, this closes your notebook and pauses Chrome pairing and desktop guides.</p>
-                            <button disabled={busy||running||chromeMode} onClick={()=>void send("public_web",{enabled:!web})}>{web?"Turn off public web":"Enable public web"}</button>
-                          </section>}
+                          <section className="public-web" id="public-web" tabIndex={-1}>
+                            <h3><Globe aria-hidden="true"/>Public web <span className="mode-state" data-on={web}>
+                              {web ? "On" : !setup?.web ? "Disabled" : chromeMode ? "Paused" : "Off"}
+                            </span></h3>
+                            <p>Search or open a public page with approval for each request. Public web and paired Chrome work separately.</p>
+                            {!setup?.web ? <p>Launch with --allow-web to enable this mode.</p> : <>
+                              <p>{chromeMode ? "Disconnect Chrome in Settings to enable Public web." :
+                                "Turning it on closes your notebook and pauses Chrome pairing and desktop guides."}</p>
+                              {webSetup && <p className="mode-help">Exa needs a key for searches. Public links still work with approval.</p>}
+                              <div className="skill-actions">
+                                <button disabled={inUse||chromeMode} onClick={()=>void send("public_web",{enabled:!web})}>{web?"Turn off public web":"Enable public web"}</button>
+                                {webSetup && <button onClick={()=>locate("Settings","exa-heading")}>Set up Exa</button>}
+                              </div>
+                            </>}
+                            <div className="connection-row">
+                              <Chrome aria-hidden="true"/>Paired Chrome
+                              <span className="mode-state" data-on={chrome.status==="connected"}>{chrome.status}</span>
+                              <button onClick={()=>locate("Settings","chrome-heading")}>Chrome settings</button>
+                            </div>
+                            {web && <small>Turn off Public web before connecting Chrome.</small>}
+                          </section>
                           <details className="capabilities">
                             <summary>Capability readiness</summary>
                             <dl>{[
@@ -1310,6 +1565,7 @@ export function App() {
                               ["Quick Ask",shortcut.error||shortcut.binding||"Enable in Settings"],
                               ["Productivity",!setup?.productivity?"Needs productivity access at launch":chromeMode?"Local schedules available · goal reads paused":"Approved goal reads and local schedules in Tools"],
                               ["Public web",web?"Ask every time":setup?.web?"Enable in Tools":"Needs web access at launch"],
+                              ["Web search",!setup?.web?"Needs web access at launch":webSetup?"Set up Exa in Settings":exa?.provider==="brave"?"Brave selected":exa?"Exa configured · untested":"Checking configuration"],
                               ["Chrome",web?"Turn off public web first":chrome.status==="disconnected"?"Connect in Settings":chrome.status],
                               ["Folder inventory",chromeMode?"Disconnect Chrome first":setup?.folders?"Approval required per folder":"Needs system details and folder access at launch"],
                               ["Screen guides",web?"Turn off public web first":setup?.inspection?"Inspection approval required":"Needs UI inspection at launch"],
@@ -1320,6 +1576,8 @@ export function App() {
                             ].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
                             <button onClick={()=>go("Settings")}>Open settings</button>
                           </details>
+                          <Notebook web={web} key={book?.session ?? 0} data={book} paired={chromeMode} busy={busy||running}
+                            request={request=>void send("notebook",{request})} summary={saving} cancel={()=>setSaving(undefined)}/>
                         </Toolbox>
                       </div>
                     )}
@@ -1339,7 +1597,8 @@ export function App() {
                     )}
                     {page === "Settings" && (
                       <>
-                        <h2>Settings</h2>
+                        <h2 className="settings-title">Settings</h2>
+                        {availability && <p role="status">{availability}</p>}
                         {timetable && <button disabled={busy} onClick={()=>go("Timetable")}>Return to timetable</button>}
                         <section className="settings-block" id="shortcuts" ref={mirrorShortcutKeys}>
                           <h3>Shortcuts</h3>
@@ -1348,7 +1607,14 @@ export function App() {
                           <ShortcutSettings shortcut={inkShortcut}/>
                           <p className="shortcut-note">Circle &amp; explain works while Chrome stays connected. Review crops before sharing. Use Desktop ink over an app for Guide this app or Ask about control.</p>
                         </section>
-                        <ChromeSettings key={chrome.status} chrome={chrome} disabled={busy || running || !setup} send={send}/>
+                        <section className="settings-block" id="desktop-control">
+                          <h3>Desktop control</h3>
+                          <strong>{desktop ? desktopLabels[desktop.state] : "Checking availability…"}</strong>
+                          {desktop && !desktopResult && <p>{desktop.message}</p>}
+                          <p>Ask in this window. Review each exact action before it runs.
+                            Move the mouse, click, scroll or press a key to pause. An action already in progress may finish.</p>
+                        </section>
+                        <ChromeSettings key={chrome.status} chrome={chrome} web={web} openWeb={()=>locate("Tools","public-web")} disabled={inUse || !setup} send={send}/>
                         <section className="settings-block" id="appearance">
                           <h3>Appearance {saveNote && <small role="status" className="save-note">{saveNote}</small>}</h3>
                           <div className="theme-options" role="group" aria-label="Color theme">
@@ -1436,6 +1702,15 @@ export function App() {
                         </section>
                         <section className="settings-block" id="lessons">
                           <h3>Visual explanations</h3>
+                          <input hidden type="file" aria-label="Select saved model" accept=".json" ref={modelPicker}
+                            onChange={event=>{
+                              const file=event.currentTarget.files?.[0];
+                              event.currentTarget.value="";
+                              if(file) void openSavedModel(file);
+                            }}/>
+                          <button type="button" className="open-model" onClick={()=>modelPicker.current?.click()}>
+                            <Box/>Open saved 3D model
+                          </button>
                           <div className="lesson-library">
                             <button type="button" className="sample-lesson" onClick={()=>showDiagram(waterCycle as Diagram)}>
                               <Play/>Preview visual explanation
@@ -1452,6 +1727,7 @@ export function App() {
                         </section>
                         <section className="settings-block" id="providers">
                           <h3>Access &amp; providers</h3>
+                          {availability && <p>{availability}</p>}
                         <div className="skill-actions">
                           <button onClick={() => go("Skills")}>Manage skills</button>
                           <button onClick={() => go("Tools")}>Accounts & tools</button>
@@ -1532,7 +1808,7 @@ export function App() {
                               <div className="skill-actions">
                                 {(exa.saved || exa.unreadable || exa.source === "session") &&
                                   <button disabled={busy || running || pairing} onClick={() => void send("forget_exa_key")}>Forget saved key</button>}
-                                <button onClick={() => { focusWeb.current = true; go("Tools"); }}>Open Public web</button>
+                                <button onClick={() => locate("Tools","public-web")}>Open Public web</button>
                               </div>
                               {exa.source === "session" && <p>Forgetting clears both the session and saved Exa keys.</p>}
                               {chromeMode && <p>Disconnect Chrome before enabling Public web.</p>}
@@ -1617,7 +1893,8 @@ export function App() {
             </div>}
             {problem && (
               <div className="error" role="alert">
-                {problem}
+                <AlertCircle aria-hidden="true"/><span>{problem}</span>
+                {web && webSetup && page !== "Settings" && page !== "Tools" && <button className="fix-key" onClick={()=>locate("Settings","exa-heading")}>Set up Exa</button>}
                 {retry === problem && voice === "off" &&
                   <button disabled={voicePaused || blocked} onClick={connectVoice}>Retry voice</button>}
                 <button aria-label="Dismiss error" onClick={() => setProblem("")}>
@@ -1672,7 +1949,19 @@ export function App() {
               </section>
             )}
             <div className="composer" hidden={page === "Timetable"}>
-              {!!attachments.length && (
+              {pairing && <small id="pairing-notice">{availability}</small>}
+              {chrome.status==="connected" && page === "Home" && <small>Disconnect Chrome in Settings to use voice or folder tools.</small>}
+              {preparingVideo === "submitting" && <div className="video-loading" role="status">Submitting recording to Gemini…</div>}
+              {loadingImages && sampling.current && <div className="video-loading" role="status">
+                {preparingVideo ? "Preparing video locally…" : "Preparing frames locally…"} <button type="button" onClick={()=>sampling.current?.abort()}>Cancel preview</button>
+              </div>}
+              {frames ? <VideoDraft frames={attachments} model={model || "ChatGPT"}
+                file={recording} full={fullVideo} available={!!setup?.gemini_configured}
+                disabled={busy || running || loadingImages || pairing || talking || !!approval || closing || !!circling}
+                onFull={value=>{setWhole(value);setProblem("");}}
+                configure={()=>locate("Settings","gemini-heading")} send={()=>void sendVideo()}
+                remove={index=>{setRecording(undefined);setAttachments(list=>list.filter((_,i)=>index!==i));}}
+                clear={()=>{setRecording(undefined);setAttachments([]);setProblem("");}}/> : !!attachments.length && (
                 <div className="attachment-draft">
                   <AttachmentStrip images={attachments} reduced={reduceMotion}
                     remove={index=>setAttachments(current=>current.filter((_,i)=>i!==index))}/>
@@ -1715,8 +2004,9 @@ export function App() {
                   ref={picker}
                   type="file"
                   multiple
-                  accept="image/png,image/jpeg,image/webp"
+                  accept="image/png,image/jpeg,image/webp,video/mp4,video/webm,.mp4,.webm"
                   aria-label="Select images"
+                  aria-description="Or choose a short MP4 or WebM video."
                   hidden
                   onChange={(event) => {
                     const files = Array.from(event.currentTarget.files ?? []);
@@ -1726,8 +2016,9 @@ export function App() {
                 />
                 <button
                   type="button"
-                  title="Attach images"
+                  title="Attach images or one MP4 / WebM recording"
                   aria-label="Attach images"
+                  aria-description="Also supports one video up to 3 minutes and 128 MiB."
                   disabled={!setup || busy || loadingImages}
                   onClick={() => picker.current?.click()}
                 >
@@ -1742,8 +2033,9 @@ export function App() {
                   onCompositionStart={()=>{ime.current=true;}}
                   onCompositionEnd={()=>{ime.current=false;}}
                   onBlur={()=>{ime.current=false;}}
-                  disabled={pairing}
-                  placeholder={prefs.liquidGlass ? "Message J.A.R.V.I.S." : "What should I do?"}
+                  aria-describedby={pairing ? "pairing-notice" : undefined}
+                  disabled={pairing || !!preparingVideo}
+                  placeholder={prefs.liquidGlass ? "Ask J.A.R.V.I.S. anything" : "What should I do?"}
                   value={draft}
                   maxLength={16384}
                   onChange={(e) => setDraft(e.target.value)}
@@ -1753,32 +2045,29 @@ export function App() {
                     title={chromeMode ? "Disconnect Chrome to resume voice" : "Start Gemini Live"}
                     aria-label="Start voice"
                     type="button"
-                    disabled={chromeMode || busy || !setup}
+                    disabled={voicePaused}
                     onClick={connectVoice}
                   >
                     <Mic />
                   </button>
                 )}
-                {running || busy ? (
+                {running || busy || preparingVideo === "submitting" ? (
                   <button
                     type="button"
                     key="cancel"
                     className="primary stop-command"
+                    title="Cancel"
                     aria-label="Cancel"
                     onClick={() => void send("cancel")}
                   >
                     <Square />
                   </button>
-                ) : (
+                ) : !fullVideo && (
                   <button
                     key="send"
                     className="primary send-command"
-                    aria-label={
-                      attachments.length ? "Send images to ChatGPT" : "Send"
-                    }
-                    title={
-                      attachments.length ? "Send images to ChatGPT" : "Send"
-                    }
+                    aria-label={frames ? "Send selected frames to ChatGPT" : attachments.length ? "Send images to ChatGPT" : "Send"}
+                    title={frames ? "Send selected frames to ChatGPT" : attachments.length ? "Send images to ChatGPT" : "Send"}
                     disabled={
                       !setup || pairing || blocked ||
                       loadingImages ||
@@ -1798,9 +2087,10 @@ export function App() {
         <InteractionDemo reduced={reduceMotion} close={() => setTour(false)}/>}
       {demo && page === "Settings" && !blocked && !mini && !busy && !running &&
         <OrbDemo reduced={reduceMotion} close={() => setDemo(false)}/>}
-      {circling && !approval && !closing && <CircleAsk image={circling} onClose={crop=>{
+      {circling && !approval && !closing && !executing && <CircleAsk image={circling} onClose={crop=>{
         setCircling(undefined);
         if (!crop) return;
+        setRecording(undefined);
         setAttachments([crop]);
         if (!draft.trim()) setDraft("Explain what’s in this circled area.");
       }}/>}
@@ -1811,7 +2101,8 @@ export function App() {
           decide={(allow) => {
             decision.current = { id: approval.id, area: approval.kind === "permission" ? "Folder access"
               : approval.kind === "chrome_approval" ? "Chrome request" : approval.kind === "web_approval"
-                ? "Public web request" : approval.write ? "Google change" : "Google access" };
+                ? "Public web request" : approval.kind === "desktop_approval" ? "Desktop request"
+                : approval.write ? "Google change" : "Google access" };
             void send("decide", { id: approval.id, allow });
             setApproval(undefined);
           }}
@@ -1823,6 +2114,7 @@ export function App() {
             <h2>Quit J.A.R.V.I.S.?</h2>
             <p>Active work will be cancelled and pending access withdrawn.</p>
             <footer>
+              {stopDesktop}
               <button onClick={() => setClosing(false)}>Stay</button>
               <button className="primary" onClick={() => void layout("quit")}>
                 Quit

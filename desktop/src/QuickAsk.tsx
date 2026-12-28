@@ -1,7 +1,7 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, ChevronDown, Maximize2, Square, X } from "lucide-react";
+import { ArrowUp, ChevronDown, Maximize2, Square, X, ShieldCheck, AudioLines, Ellipsis, MessageCircle } from "lucide-react";
 import { displayOptions } from "./lib/display";
 import { GlassOrb } from "./GlassOrb";
 import { ResponseMarkdown } from "./Markdown";
@@ -191,7 +191,11 @@ export function QuickAsk() {
   const reply=useRef<HTMLDivElement>(null);
   const pinned=useRef(true);
   const running=!!task && ["queued","running","cancelling","awaiting_approval"].includes(task.state);
-  const panel=!!(answer || task || error || busy || sending);
+  const waiting = task?.state === "awaiting_approval";
+  const panel = !!(answer || task || error || busy || sending);
+  const state = waiting ? "Waiting for approval" : streaming ? "Replying" :
+    running ? "Working" : busy || sending ? "Thinking" : answer ? "Reply" : "";
+  const StatusIcon = waiting ? ShieldCheck : streaming ? AudioLines : state === "Reply" ? MessageCircle : Ellipsis;
 
   function control(action:string) {
     void quickControl(action).catch(()=>{
@@ -263,7 +267,7 @@ export function QuickAsk() {
             setStreaming(false);
             break;
           case "task":
-            if(e.steps.length && ["completed","cancelled","failed"].includes(e.state)) {
+            if(e.steps.length && ["completed","cancelled","failed","partial"].includes(e.state)) {
               lastChecklist.current={kind:"task",id:e.id,state:e.state,steps:e.steps};
             }
             setTask(e);
@@ -295,8 +299,8 @@ export function QuickAsk() {
   },[panel,position,exit.closing]);
   useEffect(()=>{
     const el=reply.current;
-    if(el && pinned.current) el.scrollTop=el.scrollHeight;
-  },[answer,task,position]);
+    if(el && pinned.current) el.scrollTop=waiting ? 0 : el.scrollHeight;
+  },[answer,task,position,waiting]);
   if(!position) return null;
   const {above,theme,reduced}=position;
   const submit=()=>{
@@ -323,16 +327,19 @@ export function QuickAsk() {
         }}/>
         {busy||running ? <button key="cancel" type="button" aria-label="Cancel" title="Cancel"
           onClick={()=>void invoke("dispatch",{input:{kind:"cancel"}}).catch(()=>setError("Cancellation unavailable."))}><Square/></button> :
-          <button key="send" className="primary" aria-label="Send" disabled={dictating||sending||!draft.trim()}><ArrowUp/></button>}
+          <button key="send" className="primary" title="Send" aria-label="Send" disabled={dictating||sending||!draft.trim()}><ArrowUp/></button>}
         <button type="button" title="Open in J.A.R.V.I.S." aria-label="Open in J.A.R.V.I.S." onClick={()=>control("open")}><Maximize2/></button>
         <button type="button" title="Hide (Esc)" aria-label="Hide" onClick={dismiss}><X/></button>
     </QuickBar>
     {panel && <div className="quick-response" ref={reply} role="log" tabIndex={0}
       onScroll={e=>{const el=e.currentTarget;pinned.current=el.scrollTop+el.clientHeight>=el.scrollHeight-24;}}>
       {error && <p role="alert">{error}</p>}
-      {(busy || sending) && !streaming && <small>Working…</small>}
+      {!error && state && <div className="quick-status" data-state={state} role="status">
+        <StatusIcon aria-hidden="true"/>{state}
+        {waiting && <button onClick={()=>control("open")}>Review in app</button>}
+      </div>}
       {answer && <ResponseMarkdown text={answer} draft={streaming}/>}
-      {task && <section>
+      {task && (!waiting || task.objective || task.steps.length > 0 || task.error || task.result) && <section>
         <small>{task.objective || "Task"} · </small><Checklist task={task}/>
         {task.result && task.result!==answer && <ResponseMarkdown text={task.result}/>}
         {task.error && <p role="alert">{task.error}</p>}

@@ -1,0 +1,33 @@
+.video-loading, .frame-row {
+  display:flex; align-items:center; gap:10px; flex-wrap:wrap;
+  font-size:.87rem; margin:4px 0 8px; color:var(--muted);
+}
+.video-draft small { display:block; color:var(--muted); line-height:1.45; }
+.full-recording { display:flex; align-items:center; gap:16px; text-align:left; }
+.full-recording video { width:clamp(140px,22vw,224px); height:116px; background:black; border-radius:10px; }
+.full-recording strong { font-size:.95rem; }
+.full-recording small { margin:4px 0 8px; }
+.full-recording .frame-row { margin:0; gap:6px; }
+.full-recording .send-video { background:var(--accent); color:#101115; font-weight:600; }
+@media (max-width:820px) {
+  .full-recording { gap:10px; }
+  .full-recording video { width:148px; height:92px; }
+  .full-recording .frame-row button { font-size:.8rem; padding:6px; }
+}
+.video-frame { position:relative; }
+.video-frame button:first-child {
+  display:block; position:relative; width:clamp(76px,14vw,116px); height:68px;
+  padding:0; overflow:hidden; background:#09090c; cursor:zoom-in;
+  border:1px solid var(--line); border-radius:9px;
+}
+.video-frame img { display:block; width:100%; height:100%; object-fit:contain; }
+.video-frame span, .video-frame button:last-child {
+  position:absolute; background:#101018e8; color:white; padding:3px 5px; border-radius:6px;
+}
+.video-frame span { bottom:2px; left:2px; font:12px ui-monospace, monospace; }
+.video-frame button:last-child { right:2px; top:2px; display:grid; place-items:center; min-height:24px; }
+.video-draft dialog { width:fit-content; max-width:94vw; max-height:92vh; padding:12px; overflow:auto; }
+.video-draft dialog img { display:block; max-width:86vw; max-height:70vh; object-fit:contain; }
+.video-draft dialog .frame-row { margin:10px 0 0; }
+.video-draft dialog span { margin-right:auto; }
+.video-draft dialog button, .video-loading button, .frame-row > button { padding:6px 9px; }

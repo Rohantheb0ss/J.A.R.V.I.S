@@ -8,6 +8,7 @@ import {Focus, Layers3} from "lucide-react";
 import {geometry,pose} from "./geometry";
 import {inks,isMotion} from "./Sketch";
 import type {Diagram} from "./Diagram";
+import {ModelExport} from "./ModelExport";
 
 type Steps = Diagram["steps"];
 const partName=(step:Steps[number],i:number)=>step.marks![i].text.trim() || step.label;
@@ -158,7 +159,7 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
     document.addEventListener("visibilitychange",sync);
   } catch(error) { dispose(); throw error; }
   return {
-    dispose, fit,
+    dispose, fit, render,
     show(stage:number,name:string){
       for(const part of parts) {
         part.visible=part.userData.stage<=stage && (!name || part.name===name);
@@ -179,9 +180,10 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
   };
 }
 
-export default function ModelScene({steps,index,spin,speed=1,onPart,reduced,visible}:{
-  steps:Steps;index:number;spin:boolean;speed?:number;onPart?:(name:string)=>void;reduced:boolean;visible:boolean;
+export default function ModelScene({diagram,index,spin,speed=1,onPart,reduced,visible}:{
+  diagram:Diagram;index:number;spin:boolean;speed?:number;onPart?:(name:string)=>void;reduced:boolean;visible:boolean;
 }){
+  const {steps}=diagram;
   const canvas=useRef<HTMLCanvasElement>(null);
   const viewer=useRef<ReturnType<typeof mount>|null>(null);
   const [failed,fail]=useState(false);
@@ -227,5 +229,7 @@ export default function ModelScene({steps,index,spin,speed=1,onPart,reduced,visi
       </select></label>
       <button aria-label="Reset camera" title="Reset camera" onClick={()=>viewer.current?.reset()}><Focus/></button>
     </div>
+    <ModelExport key={index+":"+active} canvas={canvas} render={()=>viewer.current?.render()}
+      diagram={diagram} playing={spin && visible}/>
   </div>;
 }

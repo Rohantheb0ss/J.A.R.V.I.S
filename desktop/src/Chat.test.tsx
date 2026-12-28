@@ -121,12 +121,15 @@ it("keeps one assistant row through chunks and final Markdown without replaying 
       draw(<article><Chat {...base} seen={seen} stream={stream} streamId={2} /></article>);
       expect(document.querySelectorAll(".message")).toHaveLength(2);
     }
+    expect(document.querySelectorAll('.message[data-author="user"]')).toHaveLength(1);
+    expect(document.querySelector('.message[data-author="assistant"] [role="status"]')).toBeTruthy();
     const row = document.querySelectorAll(".message")[1];
     const messages = [...base.messages, { id: 2, from: "J.A.R.V.I.S.", text: "Hi **again**", usage: "test" }];
     const final = <article><Chat {...base} seen={seen} messages={messages} /></article>;
     draw(final);
     expect(document.querySelectorAll(".message")[1]).toBe(row);
     expect(row.querySelector("strong")?.textContent).toBe("again");
+    expect(row.querySelector('[role="status"]')).toBeNull();
     expect(document.querySelectorAll(".message summary")).toHaveLength(1);
     expect(animate).toHaveBeenCalledTimes(2);
     draw(null);
@@ -210,7 +213,7 @@ it("keeps surviving thumbnails mounted when an earlier duplicate filename is rem
   expect(document.activeElement).toBe(get("button[aria-label='Remove image 1']"));
 });
 
-it("highlights only supported image drags, clearing on timetable, drop, blur and disable", () => {
+it("highlights only supported image or single recording drags, clearing on timetable, drop, blur and disable", () => {
   function Composer({enabled = true, slots = 3}: {enabled?: boolean; slots?: number}) {
     const dragging = useImageDrag(enabled, slots);
     return <main><section className="body"><div className="timetable-target"/><form data-drag={dragging}/></section></main>;
@@ -226,6 +229,13 @@ it("highlights only supported image drags, clearing on timetable, drop, blur and
   const batch = new Event("dragover", {bubbles:true});
   Object.assign(batch,{dataTransfer:{items:Array(2).fill({kind:"file",type:"image/png"})}});
   act(()=>{form.dispatchEvent(batch);});
+  expect(form.dataset.drag).toBe("false");
+  over("video/webm");
+  expect(form.dataset.drag).toBe("false");
+  draw(<Composer/>);
+  over("video/mp4");
+  expect(form.dataset.drag).toBe("true");
+  over("video/webm", get(".timetable-target"));
   expect(form.dataset.drag).toBe("false");
   over("image/gif");
   expect(form.dataset.drag).toBe("false");

@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { ReleaseApproval } from "./ReleaseApproval";
 import { Check, CircleAlert, CircleDashed } from "lucide-react";
 import { TaskDetail } from "./Continuity";
 import { QuickAskPreview } from "./QuickAsk";
@@ -12,12 +13,15 @@ export function ConnectionState({state}: {state: Connection}) {
   return <Icon key={state} className="link-state" data-state={state} aria-hidden="true"/>;
 }
 
-export function DecisionActions({decide, approve, simulated=false}:{
+export function DecisionActions({decide, approve, simulated=false, desktop, scope, denyRef}:{
+  desktop?:boolean; scope?:string; denyRef?:React.Ref<HTMLButtonElement>;
   decide:(allow:boolean)=>void; approve:string; simulated?:boolean;
 }) {
   return <footer>
-    <button type="button" autoFocus={!simulated} onClick={()=>decide(false)}>{simulated?"Simulate denial":"Deny"}</button>
-    <button type="button" className="primary" onClick={()=>decide(true)}>{approve}</button>
+    {scope && <small>{scope}</small>}
+    <button type="button" ref={denyRef} autoFocus={!simulated && !denyRef} onClick={()=>decide(false)}>{simulated?"Simulate denial":"Deny"}</button>
+    {desktop ? <ReleaseApproval label={approve} approve={()=>decide(true)}/> :
+      <button type="button" className="primary" onClick={()=>decide(true)}>{approve}</button>}
   </footer>;
 }
 

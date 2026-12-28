@@ -148,3 +148,21 @@ it("runs the Quick Ask preview locally without window, provider or microphone co
   expect(bridge.handlers.size).toBe(0);
   expect(bridge.invoke).not.toHaveBeenCalled();
 });
+
+it("retains partial task evidence through an approval handoff and never decides from Quick Ask",async()=>{
+  await open();
+  emit("assistant",{kind:"task",id:"w",state:"awaiting_approval",steps:[
+    {label:"Read results",tool:"get_storage_usage",state:"verified",partial:true},
+  ]});
+  expect(document.querySelector(".quick-response .step")?.textContent).toContain("partial");
+  const review=document.querySelector<HTMLButtonElement>(".quick-status button");
+  expect(review).not.toBeNull();
+  act(()=>review!.click());
+  expect(bridge.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"open"}});
+  expect(bridge.invoke.mock.calls.some(([name])=>name==="dispatch")).toBe(false);
+  emit("assistant",{kind:"task",id:"w",state:"completed",steps:[
+    {label:"Read results",tool:"get_storage_usage",state:"verified",partial:true},
+  ]});
+  expect(document.querySelector(".quick-response .run-state")?.textContent).toContain("Partial coverage");
+  expect(document.querySelector(".quick-status button")).toBeNull();
+});

@@ -6,8 +6,8 @@
 .sidebar-rail > nav[data-open="true"] {
   width: 300px;
 }
-.sidebar-rail > nav[data-open="true"][data-quiet="true"] {
-  width: 256px;
+.sidebar-rail > nav[data-quiet="true"] {
+  width: 100%;
 }
 .sidebar-rail > nav::after {
   content: "";
@@ -39,7 +39,8 @@
   visibility: visible;
   opacity: 0;
 }
-.sidebar-rail > nav[data-open="true"] :is(.brand-name, .sidebar-link span) {
+.sidebar-rail > nav[data-open="true"] :is(.brand-name, .sidebar-link span),
+.sidebar-rail > nav[data-quiet="true"] .sidebar-link span {
   opacity: 1;
 }
 .sidebar-rail > nav[data-motion="true"] {

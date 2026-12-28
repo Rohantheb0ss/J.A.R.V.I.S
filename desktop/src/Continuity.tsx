@@ -122,7 +122,7 @@ export function Notebook({data,paired,web,busy,request,summary,cancel}:{
   const [remove,setRemove]=useState<number>();
   const session=data?.session;
   function search(page:number,q:string) {request({action:"search",query:q,page,session});}
-  return <section className="notebook">
+  return <section className="notebook" id="notebook">
     <h3>Personal notebook</h3>
     {web ? <p>Turn off public web to open your notebook.</p> : paired ? <p>Disconnect Chrome to open private notes and saved tasks.</p> : <>
       <p>Saved only on this PC, separately for each ChatGPT profile. No automatic recording. Avoid secrets and personal identifiers.</p>

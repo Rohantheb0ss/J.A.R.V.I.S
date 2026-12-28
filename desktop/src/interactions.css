@@ -142,3 +142,36 @@ main dialog.interaction-demo {
     &[data-previewing=true] :is(.command-rim, .orb-anchor)::after { animation: show-status var(--panel-time) var(--ease-out); }
   }
 }
+
+.desktop-progress {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding: 10px 14px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  margin-bottom: 12px;
+  font-size: 14px;
+}
+.desktop-progress [role="status"] {
+  flex: 1;
+  max-height: 18vh;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.desktop-progress strong {
+  color: var(--warning);
+  margin-right: 5px;
+}
+.desktop-progress[data-state="executing"] strong {
+  color: var(--accent);
+}
+.desktop-progress[data-state="verified"] strong {
+  color: var(--success);
+}
+button[aria-label="Stop desktop control"] {
+  color: var(--error);
+  border-color: color-mix(in srgb, var(--error) 45%, transparent);
+}

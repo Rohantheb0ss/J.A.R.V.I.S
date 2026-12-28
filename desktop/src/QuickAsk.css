@@ -16,22 +16,60 @@ main.quick-ask[data-above=true] { flex-direction:column-reverse; }
   height:80px;
   flex-shrink:0;
 }
-.quick-ask .command { height:56px; min-width:0; flex:1; margin:0; }
+/* Stay inside the native rounded 56px hit region. */
+.quick-ask .command { height:56px; min-width:0; flex:1; margin:0; padding:6px 8px; gap:2px; }
+.quick-ask .command:focus-within { outline:none; }
+.quick-ask .command:has(input:focus-visible) {box-shadow: inset 0 0 0 3px #c0cdff;}
+.quick-ask .command button:focus-visible { outline-offset: -2px; }
+.quick-ask .command button[aria-label="Cancel"] { background:var(--hover); color:var(--text); }
+.quick-ask .command .dictation {color:var(--success)}
+.quick-ask .command .dictation .dictate {color:var(--success)}
+.quick-ask .command .dictate:disabled {cursor:not-allowed}
+.quick-ask .command button[aria-label="Send"]:disabled {opacity:.65}
+
 .quick-ask .command input { min-width:0; font-size:16px; padding-left:10px; }
-.quick-ask .command button { width:32px; height:34px; flex-shrink:0; }
+.quick-ask .command button { width:34px; height:36px; flex-shrink:0; }
 .quick-ask .command button svg { width:17px; }
 .quick-response {
   flex:1;
   min-height:0;
   margin-left:84px;
   padding:14px 18px;
-  background:linear-gradient(145deg,#24262bf9,#121318fc);
+  background:var(--panel);
   border:1px solid var(--line);
   border-radius:16px;
   overflow:auto;
   scrollbar-width:thin;
   scrollbar-color:#ffffff32 transparent;
   overflow-wrap:anywhere;
+}
+.quick-response:focus-visible { outline-offset: -3px; }
+.quick-status {
+  display:flex;
+  align-items:center;
+  gap:8px;
+  font-size:.86rem;
+  font-weight:550;
+  color:var(--muted);
+  margin-bottom:8px;
+}
+.quick-status[data-state="Replying"] {color:var(--accent)}
+.quick-status[data-state="Waiting for approval"] {color:var(--warning);flex-wrap:wrap}
+.quick-status button {padding:5px 10px}
+.quick-status svg {width:16px;height:16px}
+.quick-response .markdown > :first-child {margin-top:0}
+.quick-response .markdown > :last-child {margin-bottom:0}
+.quick-response .markdown p {color:var(--text)}
+.quick-response .markdown a {font-size:.91rem}
+@media (max-height:210px) {
+  .quick-status { font-size: .8rem; gap: 4px; margin-bottom: 4px; }
+  .quick-status button { padding: 3px 6px; font-size: .8rem; }
+}
+@media (max-width:420px) {
+  .quick-ask .command { padding-inline:5px; gap:0; }
+  .quick-ask .command input { padding-left:6px; font-size:14px; }
+  .quick-ask .command button { width:29px; }
+  .quick-response { padding:10px 12px; }
 }
 .quick-response [role=alert], .quick-settings [role=alert] { color:var(--error); }
 .quick-settings .line { flex-wrap:wrap; }

@@ -3,6 +3,7 @@ import { it, expect, vi, beforeEach, afterEach, describe } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { App, type Update } from "./App";
+import * as video from "./video";
 import lessons from "./lessons.json";
 import type { Diagram } from "./Diagram";
 import { QuickAsk } from "./QuickAsk";
@@ -262,6 +263,7 @@ describe("cinematic orb", () => {
     update({kind:"delta",text:"Hello"});
     update({kind:"delta",text:" there"});
     expect(document.querySelector("aside .streaming")).toBe(orb);
+    expect(document.querySelectorAll(".glass-orb")).toHaveLength(1);
     expect(document.body.textContent).toContain("Hello there");
     update({kind:"answer",text:"Done",usage:"fixture"});
     update({kind:"busy",active:false});
@@ -710,6 +712,107 @@ it("shows Calendar setup and confirms a literal Google preview by its exact ID",
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
     input: { kind: "decide", id: "action", allow: true },
   });
+});
+it("shows desktop control availability only from Rust and retains a single takeover receipt", async () => {
+  await click("Settings");
+  update({ kind: "desktop_status", state: "disabled", message: "Disabled at launch" });
+  expect(document.body.textContent).toContain("Disabled at launch");
+  update({ kind: "desktop_status", state: "blocked", message: "Disconnect Chrome first" });
+  expect(document.body.textContent).toContain("Disconnect Chrome first");
+  update({ kind: "desktop_status", state: "available", message: "Request access" });
+  expect(document.body.textContent).toContain("Request access");
+  await click("Home");
+  const running = { kind: "desktop_status", state: "executing", message: "Calculator" } as const;
+  update(running);
+  update(running);
+  expect(button("Floating orb").disabled).toBe(true);
+  expect(document.body.textContent).toContain("Press any key to stop");
+  await click("Exit");
+  await click("Stop desktop control");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "cancel" } });
+  await click("Stay");
+  const paused = { kind: "desktop_status", state: "paused", message: "Verified expansion. Selection pending." } as const;
+  update(paused);
+  update(paused);
+  update({ kind: "busy", active: false });
+  await click("Tasks");
+  expect(button("Stop desktop control")).toBeUndefined();
+  expect(document.body.textContent).toContain("Paused — you took control");
+  expect(document.body.textContent?.split(paused.message)).toHaveLength(2);
+  update({ kind: "profile_changed" });
+  expect(document.body.textContent).not.toContain(paused.message);
+});
+
+it("confirms desktop control once on Enter release and ignores stale or repeated approval input", async () => {
+  const request = {
+    kind: "desktop_approval", id: "bound-ui", seconds: 30, action: true,
+    preview: "Notepad · input\nSet text to <b>literal</b>",
+  } as const;
+  update({ kind: "desktop_status", state: "awaiting", message: "Review the action" });
+  update(request);
+  const dialog = document.querySelector("dialog")!;
+  expect(dialog.querySelector("code")?.textContent).toBe(request.preview);
+  expect(dialog.querySelector("code b")).toBeNull();
+  expect(dialog.querySelector(".review-line")?.textContent).toContain("Desktop control");
+  const approve = button("Approve once");
+  const enter = (type: string, repeat = false) =>
+    act(() => { approve.dispatchEvent(new KeyboardEvent(type, { key: "Enter", repeat, bubbles: true, cancelable: true })); });
+  mock.invoke.mockClear();
+  enter("keydown", true);
+  enter("keyup");
+  enter("keydown");
+  enter("keydown", true);
+  expect(mock.invoke).not.toHaveBeenCalled();
+  enter("keyup");
+  act(() => approve.click());
+  update(request);
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: request.id, allow: true } });
+  expect(mock.invoke.mock.calls.filter(args => (args as unknown[])[0] === "dispatch")).toHaveLength(1);
+  expect(JSON.stringify(localStorage)).not.toContain("literal");
+});
+
+it("separates desktop control capture, transmission and exact clicks from paired Chrome", async () => {
+  const read = { kind: "desktop_approval", action: false, seconds: 10 } as const;
+  update({ kind: "desktop_status", state: "awaiting", message: "Local access" });
+  update({ ...read, id: "capture", preview: "Capture this Calculator window locally" });
+  const approve = button("Approve once");
+  act(() => { approve.dispatchEvent(new MouseEvent("mousedown", { bubbles: true })); });
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "capture", allow: true } });
+  await click("Approve once");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "capture", allow: true } });
+  update({ kind: "dismiss" });
+  update({ kind: "desktop_status", state: "awaiting", message: "Provider transmission" });
+  update({ ...read, id: "transmit", preview: "Send pixels to the selected provider" });
+  expect(document.querySelector("dialog")?.textContent).toContain("Send pixels");
+  await click("Deny");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "transmit", allow: false } });
+  update({ kind: "desktop_status", state: "awaiting", message: "Exact operation" });
+  update({ ...read, id: "action", action: true, preview: "Clear Calculator" });
+  const stale = button("Approve once");
+  update({ kind: "chrome", status: "connected" });
+  update({ kind: "desktop_status", state: "blocked", message: "Disconnect Chrome first" });
+  act(() => stale.click());
+  expect(document.querySelector("dialog")).toBeNull();
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "action", allow: true } });
+  await click("Settings");
+  expect(document.querySelector("#desktop-control")?.textContent).toContain("Disconnect Chrome first");
+});
+it("dismisses desktop control reads on expiry and invalidates pending keyboard confirmation", () => {
+  vi.useFakeTimers();
+  try {
+    update({ kind: "desktop_status", state: "awaiting", message: "Review" });
+    update({ kind: "desktop_approval", id: "read", seconds: 1, action: false, preview: "Inspect Calculator" });
+    const approve = button("Approve once");
+    act(() => { approve.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true })); });
+    act(() => vi.advanceTimersByTime(1100));
+    act(() => { approve.dispatchEvent(new KeyboardEvent("keyup", { key: "Enter", bubbles: true })); });
+    expect(document.querySelector("dialog")).toBeNull();
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "read", allow: false } });
+    expect(mock.invoke).not.toHaveBeenCalledWith("dispatch", { input: { kind: "decide", id: "read", allow: true } });
+  } finally {
+    vi.useRealTimers();
+  }
 });
 it("expires a dialog once and ignores its stale approval button", () => {
   vi.useFakeTimers();
@@ -1441,6 +1544,119 @@ function transfer(target: Element, kind: "drop" | "paste", files: File[]) {
   target.dispatchEvent(event);
   return event;
 }
+async function dropForFullReview(configured: boolean) {
+  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: configured});
+  vi.spyOn(video, "extractFrames").mockResolvedValue([
+    { time: "0.50s", name: "Frame", size: 2, transient: true, url: "data:image/jpeg;base64,QUE=" },
+  ]);
+  Object.assign(URL, { createObjectURL: vi.fn(()=>"blob:test"), revokeObjectURL: vi.fn() });
+  const file = new File(["test"], "private.webm", {type:"video/webm"});
+  mock.invoke.mockClear();
+  await act(async () => transfer(document.querySelector("main")!, "drop", [file]));
+  return file;
+}
+
+it("sends the full file only through explicit Gemini confirmation", async () => {
+  const file = await dropForFullReview(true);
+  const packet = new ArrayBuffer(10);
+  const encode = vi.spyOn(video, "videoPacket").mockResolvedValue(packet);
+  expect(document.querySelector("video[controls]")).toBeTruthy();
+  await act(async () => document.querySelector("form.command")!.dispatchEvent(
+    new Event("submit", {bubbles:true,cancelable:true})));
+  expect(mock.invoke).not.toHaveBeenCalled();
+  await click("Send video + audio to Gemini");
+  expect(encode).toHaveBeenCalledWith(file, "");
+  expect(mock.invoke).toHaveBeenCalledWith("analyze_video", packet);
+  expect(mock.invoke).toHaveBeenCalledOnce();
+  expect(URL.revokeObjectURL).toHaveBeenCalledWith("blob:test");
+  expect(document.querySelector("video, .message img")).toBeNull();
+  expect(document.body.textContent).not.toContain("private.webm");
+});
+
+it("offers key setup and permits an explicit switch to only stills", async () => {
+  await dropForFullReview(false);
+  expect(button("Set up Gemini")).toBeTruthy();
+  expect(button("Send video + audio to Gemini")).toBeUndefined();
+  await click("Frames only");
+  expect(mock.invoke).not.toHaveBeenCalled();
+  await click("Send selected frames to ChatGPT");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input:{kind:"ask",text:expect.stringContaining("No audio"),images:["QUE="]},
+  });
+  expect(mock.invoke).toHaveBeenCalledOnce();
+});
+
+it("cancels local video preparation on exit without sending", async () => {
+  await dropForFullReview(true);
+  let finish!: (packet:ArrayBuffer)=>void;
+  vi.spyOn(video,"videoPacket").mockImplementation(()=>new Promise(done=>{finish=done;}));
+  await click("Send video + audio to Gemini");
+  await click("Exit");
+  await act(async()=>finish(new ArrayBuffer(1)));
+  expect(mock.invoke).not.toHaveBeenCalledWith("analyze_video",expect.anything());
+});
+
+it("replaces preview cancellation with runtime cancellation at video handoff", async () => {
+  await dropForFullReview(true);
+  vi.spyOn(video,"videoPacket").mockResolvedValue(new ArrayBuffer(4));
+  let finish!: (value:number[])=>void;
+  mock.invoke.mockImplementationOnce(()=>new Promise(done=>{finish=done;}));
+  await click("Send video + audio to Gemini");
+  expect(mock.invoke).toHaveBeenCalledWith("analyze_video",expect.anything());
+  expect(button("Cancel preview")).toBeUndefined();
+  await click("Cancel");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"cancel"}});
+  await act(async()=>finish([]));
+});
+
+it("a profile change during local encoding prevents upload", async () => {
+  await dropForFullReview(true);
+  let resolve!: (packet:ArrayBuffer)=>void;
+  vi.spyOn(video,"videoPacket").mockImplementation(()=>new Promise(done=>{resolve=done;}));
+  await click("Send video + audio to Gemini");
+  update({kind:"profile_changed"});
+  await act(async()=>resolve(new ArrayBuffer(1)));
+  expect(mock.invoke).not.toHaveBeenCalledWith("analyze_video", expect.anything());
+  expect(document.querySelector("video")).toBeNull();
+});
+
+it("shares only reviewed frame samples on explicit send and leaves them out of history", async () => {
+  vi.spyOn(video, "extractFrames").mockResolvedValue(
+    ["0.50s", "2.50s", "4.50s"].map((time, i) => ({
+      time, name: "Sample " + i, size: 2, transient: true,
+      url: "data:image/jpeg;base64," + ["QUE=", "QkI=", "Q0M="][i],
+    })),
+  );
+  mock.invoke.mockClear();
+  const recording = new File(["video"], "private.webm", { type: "video/webm" });
+  await act(async () => transfer(document.querySelector("main")!, "drop", [recording]));
+  expect(document.querySelectorAll(".video-frame")).toHaveLength(3);
+  await click("Exclude frame at 2.50s");
+  expect(mock.invoke).not.toHaveBeenCalled();
+  await click("Send selected frames to ChatGPT");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch", {
+    input: { kind: "ask", text: expect.stringContaining("0.50s, 4.50s"), images: ["QUE=", "Q0M="] },
+  });
+  expect(JSON.stringify(mock.invoke.mock.calls)).not.toContain("private.webm");
+  expect(document.querySelector(".message img, .video-draft")).toBeNull();
+});
+
+it("refuses mixed recordings and cancels local preview before transmission", async () => {
+  const extract = vi.spyOn(video, "extractFrames").mockImplementation((_file, signal) =>
+    new Promise((_, reject) => signal.addEventListener("abort", () => reject(signal.reason))),
+  );
+  const drop = document.querySelector("main")!;
+  const file = new File(["video"], "recording.mp4", { type: "video/mp4" });
+  mock.invoke.mockClear();
+  await act(async () => transfer(drop, "drop", [file, imageFile("other.png")]));
+  expect(extract).not.toHaveBeenCalled();
+  await act(async () => transfer(drop, "drop", [file]));
+  await click("Cancel preview");
+  expect(extract.mock.calls[0][1].aborted).toBe(true);
+  expect(mock.invoke).not.toHaveBeenCalled();
+  expect(document.querySelector(".video-draft")).toBeNull();
+});
+
 it("previews picked, dropped and pasted files and sends only the images left in the draft", async () => {
   mockImageRead();
   const picker = document.querySelector<HTMLInputElement>(
@@ -1515,6 +1731,18 @@ it("rejects unsupported and oversized files before reading and recovers on valid
   expect(read).toHaveBeenCalledOnce();
   expect(document.querySelector("[role=alert]")).toBeNull();
 });
+it("shows an incomplete task once with its retained evidence and no completion badge", async () => {
+  await click("Tasks");
+  update({kind:"task", id:"t1", state:"running", steps:[]});
+  update({kind:"task", id:"t1", state:"partial", steps:[], result:"Verified list. **Navigation did not occur.**"});
+  const cards = document.querySelectorAll(".task");
+  expect(cards).toHaveLength(1);
+  expect(cards[0].textContent).toContain("partial");
+  expect(cards[0].textContent).not.toContain("completed");
+  expect(cards[0].textContent).toContain("Verified list.");
+  expect(cards[0].textContent).not.toContain("**");
+});
+
 it("separates task status, activity filtering and errors", async () => {
   await click("Tasks");
   update({ kind: "task", id: "task1", state: "running", steps: [] });
@@ -1674,4 +1902,73 @@ it("can review a previous Quick Ask checklist locally without restoring raw tool
   expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",expect.anything());
   update({kind:"profile_changed"});
   expect(document.body.textContent).not.toContain("Sample processor usage");
+});
+
+it("retains the exact web address as plain text and starts on the safe decision", async () => {
+  const prompt = document.querySelector<HTMLInputElement>('[aria-label="Command"]')!;
+  act(() => prompt.focus());
+  const preview = "one public HTTPS GET. Page excerpts may be sent to ChatGPT. URL: https://weather.gc.ca/" + "x".repeat(900);
+  update({kind:"web_approval",id:"weather",seconds:60,preview});
+  const dialog = document.querySelector("dialog")!;
+  expect(dialog.querySelector("code")?.textContent).toBe(preview);
+  expect(dialog.querySelector("a")).toBeNull();
+  expect(document.activeElement).toBe(button("Deny"));
+  act(() => dialog.dispatchEvent(new Event("cancel", {cancelable:true})));
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"weather",allow:false}});
+  expect(document.activeElement).toBe(prompt);
+});
+
+it("links the missing Exa key to secure setup without enabling either browsing mode", async () => {
+  update({kind:"ready",model:"test",effort:"medium",details:true,folders:true,web:true});
+  update({kind:"exa",status:{source:"missing",provider:"exa",saved:false,unreadable:false},message:null});
+  update({kind:"public_web",enabled:true});
+  update({kind:"error",message:"Search needs a key."});
+  mock.invoke.mockClear();
+  await click("Set up Exa");
+  expect(document.activeElement?.id).toBe("exa-heading");
+  expect(document.querySelector<HTMLInputElement>('[aria-label="Exa API key"]')?.type).toBe("password");
+  expect(button("Connect Chrome").disabled).toBe(true);
+  await click("Connect Chrome");
+  await click("Review Public web");
+  expect(document.activeElement?.id).toBe("public-web");
+  expect(button("Turn off public web")).toBeDefined();
+  update({kind:"public_web",enabled:false});
+  update({kind:"chrome",status:"connected"});
+  expect(button("Enable public web").disabled).toBe(true);
+  await click("Enable public web");
+  expect(mock.invoke.mock.calls.flat()).not.toContainEqual(expect.objectContaining({
+    input:expect.objectContaining({kind:expect.stringMatching(/^(connect_chrome|public_web|set_exa_key)$/)})
+  }));
+});
+
+it("leaves the reader in place across deltas and completion until Jump to latest", async () => {
+  await click("Tasks");
+  const pane = document.querySelector("article")!;
+  Object.defineProperties(pane, {scrollHeight:{value:1200},clientHeight:{value:300}});
+  pane.scrollTo = (options?: ScrollToOptions | number) => { if (options && typeof options !== "number") pane.scrollTop = options.top ?? 0; };
+  pane.scrollTop = 125;
+  act(() => pane.dispatchEvent(new Event("scroll")));
+  update({kind:"delta",text:"Forecast"});
+  expect(pane.scrollTop).toBe(125);
+  update({kind:"answer",text:"Forecast ready",usage:"example"});
+  expect(pane.scrollTop).toBe(125);
+  await click("Jump to latest");
+  expect(pane.scrollTop).toBeGreaterThanOrEqual(900);
+  expect(button("Jump to latest")).toBeUndefined();
+});
+
+it("keeps Quick Ask states separate and routes approval review to the workspace", async () => {
+  await act(async()=>root.render(null));
+  await act(async()=>root.render(<QuickAsk/>));
+  act(()=>mock.hooks.get("quick-visible")!({payload:false as unknown as Update}));
+  const status = () => document.querySelector(".quick-status")?.textContent;
+  update({kind:"busy",active:true});
+  expect(status()).toBe("Thinking");
+  update({kind:"delta",text:"Toronto"});
+  expect(status()).toBe("Replying");
+  update({kind:"task",id:"weather",state:"awaiting_approval",steps:[]});
+  expect(status()).toContain("Waiting for approval");
+  expect(button("Approve once")).toBeUndefined();
+  await click("Review in app");
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"open"}});
 });

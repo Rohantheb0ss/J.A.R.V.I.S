@@ -1,3 +1,4 @@
+import { ReleaseApproval } from "./ReleaseApproval";
 import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -279,7 +280,7 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
     </section>
     {review ? <div key={review.id} className="guide-controls guide-decision">
       <button autoFocus onClick={()=>decide(false)}>Deny</button>
-      <button className="primary" onClick={()=>decide(true)}>Approve</button>
+      <ReleaseApproval label="Approve" approve={()=>decide(true)}/>
     </div> : !ended && readyToAsk && <div className="guide-controls" data-crop={!!photo}>
       <div className="guide-actions">
         {page&&<>

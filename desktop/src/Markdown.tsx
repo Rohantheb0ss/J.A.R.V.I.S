@@ -1,5 +1,5 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { Check, Copy, AlertCircle } from "lucide-react";
+import { Check, Copy, AlertCircle, ArrowUpRight } from "lucide-react";
 import "./Chat.css";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import Markdown, { type Components } from "react-markdown";
@@ -77,7 +77,7 @@ function CodeBlock({ source, language }: { source: string; language: string }) {
           {label}
         </button>
       </div>
-      <pre>
+      <pre tabIndex={0}>
         <code>{content}</code>
       </pre>
     </div>
@@ -112,7 +112,7 @@ const shared: Components = {
   a: ({ href, children }) =>
     href ? (
       <a href={href} target="_blank" rel="noopener noreferrer">
-        {children}
+        {children}<ArrowUpRight aria-hidden="true"/>
       </a>
     ) : (
       <>{children}</>

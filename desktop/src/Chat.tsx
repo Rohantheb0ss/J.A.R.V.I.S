@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { motion } from "framer-motion";
-import { ArrowDown, X } from "lucide-react";
+import { Activity, ArrowDown, ChevronDown, X } from "lucide-react";
 import type { Diagram } from "./Diagram";
 import { ResponseMarkdown } from "./Markdown";
 import { isImageType, type Attachment } from "./attachments";
@@ -34,8 +34,8 @@ function MessageRow({ message, draft, seen, reduced, disabled, reuseImage, showD
     return () => animation?.cancel();
   }, [id, seen, user, reduced]);
 
-  return <section className="message" ref={node}>
-    <small>{from}</small>
+  return <section className="message" ref={node} data-author={user ? "user" : "assistant"}>
+    <small>{from}{draft && <span role="status">Replying…</span>}</small>
     {user ? <p>{text}</p> : <ResponseMarkdown text={text} draft={draft} />}
     {!!images?.length && <div className="attachment-strip">
       {images.map((image, index) => (
@@ -46,7 +46,7 @@ function MessageRow({ message, draft, seen, reduced, disabled, reuseImage, showD
       ))}
     </div>}
     {diagram && <button onClick={() => showDiagram(diagram)}>Reopen diagram</button>}
-    {usage && <details><summary>Usage</summary>{usage}</details>}
+    {usage && <details><summary><Activity aria-hidden="true"/>Usage<ChevronDown aria-hidden="true"/></summary>{usage}</details>}
   </section>;
 }
 
@@ -57,7 +57,7 @@ const bottom = (box: HTMLElement) => Math.max(0, box.scrollHeight - box.clientHe
 export function Chat({ messages, stream, streamId, seen, reduced, ...actions }: ChatProps) {
   const content = useRef<HTMLDivElement>(null);
   const rows = stream && streamId != null
-    ? [...messages, {id: streamId, from: "Draft · streaming", text: stream}]
+    ? [...messages, {id: streamId, from: "J.A.R.V.I.S.", text: stream}]
     : messages;
   const latest = rows.at(-1);
   const [unread, setUnread] = useState(false);
@@ -138,6 +138,7 @@ export function Chat({ messages, stream, streamId, seen, reduced, ...actions }: 
     const box = viewport();
     if (!box) return;
     setUnread(false);
+    box.focus({preventScroll: true});
     following.current = true;
     jumping.current = !reduced && !reducedMotion() && bottom(box) > box.scrollTop;
     box.scrollTo({top: bottom(box), behavior: jumping.current ? "smooth" : "auto"});
@@ -203,7 +204,8 @@ export function useImageDrag(enabled: boolean, slots = 3) {
       const files = Array.from(event.dataTransfer?.items ?? []).filter(item => item.kind === "file");
       setDragging(target instanceof Element && !!target.closest("main .body") &&
         !target.closest(".timetable-target, dialog") && files.length > 0 && files.length <= slots &&
-        files.every(item => isImageType(item.type)));
+        (files.every(item => isImageType(item.type)) ||
+          (slots === 3 && files.length === 1 && ["video/mp4", "video/webm"].includes(files[0].type))));
     };
     const leave = (event: DragEvent) => { if (!event.relatedTarget) clear(); };
     document.addEventListener("dragover", over);

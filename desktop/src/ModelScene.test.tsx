@@ -20,7 +20,7 @@ it("emphasizes the isolated mesh, returns to all parts and cancels motion on hid
   vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}});
   const host=document.createElement("div"),root=createRoot(host);
   const render=(reduced=false,visible=true)=>act(()=>{
-    root.render(<ModelScene steps={(piston as Diagram).steps} index={0} spin={false} reduced={reduced} visible={visible}/>);
+    root.render(<ModelScene diagram={piston as Diagram} index={0} spin={false} reduced={reduced} visible={visible}/>);
   });
   render();
   try {
@@ -54,4 +54,41 @@ it("emphasizes the isolated mesh, returns to all parts and cancels motion on hid
     expect(host.querySelector('[role="alert"]')).toBeTruthy();
     expect(gpu.dispose).toHaveBeenCalledOnce();
   } finally {act(()=>root.unmount());}
+});
+
+it("prepares all model stages only on request and releases the local Save link on dismissal",async()=>{
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
+  vi.stubGlobal("ResizeObserver",class {observe(){} disconnect(){}});
+  const create=vi.fn((_file: Blob | MediaSource)=>"blob:local-model"),revoke=vi.fn();
+  vi.stubGlobal("URL",class extends URL {static createObjectURL=create; static revokeObjectURL=revoke;});
+  const clicked=vi.spyOn(HTMLAnchorElement.prototype,"click").mockImplementation(()=>{});
+  const host=document.createElement("div"),root=createRoot(host);
+  const choose=async (name:string)=>act(async()=>{
+    const button=[...host.querySelectorAll("button")].find(el=>el.textContent?.includes(name));
+    expect(button).toBeDefined();
+    button!.click();
+  });
+  try {
+    act(()=>root.render(<ModelScene diagram={piston as Diagram} index={0} spin={false} reduced visible/>));
+    await choose("Export");
+    expect(create).not.toHaveBeenCalled();
+    expect(host.querySelector("a[download]")).toBeNull();
+    await choose("Model JSON");
+    const link=host.querySelector<HTMLAnchorElement>("a[download]")!;
+    expect(link.download).toBe("jarvis-model.json");
+    expect(link.getAttribute("href")).toBe("blob:local-model");
+    expect(clicked).not.toHaveBeenCalled();
+    expect(create).toHaveBeenCalledOnce();
+    const file=create.mock.calls[0][0] as Blob;
+    const content=await new Promise<string>((resolve,reject)=>{
+      const reader=new FileReader();
+      reader.onload=()=>resolve(String(reader.result));
+      reader.onerror=()=>reject(reader.error);
+      reader.readAsText(file);
+    });
+    expect(JSON.parse(content)).toEqual(piston);
+    await choose("Close");
+    expect(host.querySelector("a[download]")).toBeNull();
+    expect(revoke).toHaveBeenCalledWith("blob:local-model");
+  } finally {act(()=>root.unmount()); clicked.mockRestore();}
 });

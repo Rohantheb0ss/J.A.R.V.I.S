@@ -107,7 +107,8 @@ export function Lesson({diagram,theme,reduced,initial,remember,back}:Props) {
   const [part,setPart]=useState("");
   const [mathCaption,caption]=useState("");
   const model=layout==="model", map=layout==="mindmap";
-  const detailed = model && steps.some(s=>s.marks?.some(m=>m.text || (m.kind!=="sphere" && m.kind!=="rod")));
+  const [interactive, setInteractive] = useState(false);
+  const detailed = model && (interactive || steps.some(s=>s.marks?.some(m=>m.text || (m.kind!=="sphere" && m.kind!=="rod"))));
   const [answers,answer]=useState<number[]>([]);
   const [done,finish]=useState(false);
   const current=steps[index],marks=current.marks ?? [];
@@ -149,7 +150,7 @@ export function Lesson({diagram,theme,reduced,initial,remember,back}:Props) {
   return <DiagramFrame theme={theme} reduced={reduced} visible={narration.visible} title={title} kind={labels[layout as keyof typeof labels]}>
     <section className="lesson-scene">
       {detailed && <Suspense fallback={<p>Building 3D model…</p>}>
-        <ModelScene key={revision} steps={steps} index={index} spin={moving} speed={speed} onPart={setPart}
+        <ModelScene key={revision} diagram={diagram} index={index} spin={moving} speed={speed} onPart={setPart}
           reduced={reduced} visible={narration.visible}/>
       </Suspense>}
       {model && !detailed && <Molecule key={revision} marks={steps.slice(0,index+1).flatMap(s=>s.marks??[])} spin={moving} speed={speed}/>}
@@ -187,6 +188,7 @@ export function Lesson({diagram,theme,reduced,initial,remember,back}:Props) {
       {back && <button onClick={back}>Back to map</button>}
       {narration.button(()=>setPaused(false))}
       {model && <>
+        {!detailed && <button onClick={()=>setInteractive(true)}>Open 3D viewer</button>}
         <select aria-label="Animation speed" value={speed} onChange={e=>setSpeed(Number(e.target.value))}>
           {[.25,.5,1,1.5,2].map(s=><option key={s} value={s}>{s}×</option>)}
         </select>

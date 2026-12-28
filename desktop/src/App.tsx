@@ -41,6 +41,7 @@ import {
   Triangle,
   ChevronDown,
   MousePointer2,
+  Navigation,
   Play,
 } from "lucide-react";
 import "./Settings.css";
@@ -123,7 +124,7 @@ function focusSection(id: string) {
 }
 
 const settingsLinks = [
-  ["shortcuts", "Shortcuts", Keyboard], ["chrome-heading", "Chrome", Chrome],
+  ["shortcuts", "Shortcuts", Keyboard], ["pilot", "Pilot", Navigation], ["chrome-heading", "Chrome", Chrome],
   ["appearance", "Appearance", Palette], ["lessons", "Visual lessons", BookOpen],
   ["gemini-heading", "Gemini Live", Mic], ["exa-heading", "Web search · Exa", Search],
 ] as const;
@@ -159,7 +160,7 @@ function ChromeSettings({ chrome, disabled, web, openWeb, send }: {
         {off && "Pair the J.A.R.V.I.S. extension for chat and Quick Ask. Connecting registers the bridge for this Windows account."}
         {status === "pairing" && "Open J.A.R.V.I.S. paired Chrome in your browser. Paste this private code and select Pair within two minutes. Never send it in chat."}
         {status === "reconnecting" && "Reconnecting to the previously paired Chrome profile…"}
-        {status === "connected" && "Connected · Ask about tabs in chat or Quick Ask. Review permissions here."}
+        {status === "connected" && "Connected · Ask about tabs in chat or Quick Ask. Desktop and folder requests need separate approval. Gemini 4 Live can delegate read-only tasks with your approval."}
         {status === "disconnecting" && "Disconnecting and cancelling active work…"}
       </p>
       {status === "pairing" && code && (
@@ -171,7 +172,7 @@ function ChromeSettings({ chrome, disabled, web, openWeb, send }: {
       )}
       <p>
         Approved tab titles, origins and page content may reach ChatGPT.
-        Gmail and Calendar work in separate requests in chat and Quick Ask. Voice and folder tools pause while paired.
+        Gmail and Calendar work in separate requests in chat and Quick Ask.
       </p>
       {error && <p role="alert">{error}</p>}
       {off && <label className="chrome-remember">
@@ -211,6 +212,7 @@ type Approval = {
   | { kind: "desktop_approval"; preview: string; action: boolean }
   | { kind: "chrome_approval"; preview: string; session: boolean }
   | { kind:"web_approval";preview:string }
+  | { kind:"voice_approval";preview:string }
   | { kind: "google_approval"; preview: string; write: boolean }
 );
 type Log = { kind: "activity"; area: string; text: string };
@@ -349,7 +351,8 @@ function Confirm({
   const chrome = request.kind === "chrome_approval";
   const web=request.kind==="web_approval";
   const desktop = request.kind === "desktop_approval";
-  const title = desktop
+  const voice = request.kind === "voice_approval";
+  const title = voice ? "Run this read-only voice task?" : desktop
     ? request.action ? "Confirm exact desktop action" : "Allow this desktop access?"
     : web ? "Allow this public web request?" : chrome
     ? request.session ? "Allow Chrome access for this session?" : "Confirm exact Chrome action"
@@ -382,7 +385,7 @@ function Confirm({
   return (
     <dialog
       ref={dialog}
-      className={chrome || google || web || desktop ? "approval google-approval" : "approval"}
+      className={chrome || google || web || desktop || voice ? "approval google-approval" : "approval"}
       aria-labelledby="approval-title"
       onCancel={(e) => {
         e.preventDefault();
@@ -391,15 +394,16 @@ function Confirm({
     >
       <div className="review-line">
         <ShieldCheck aria-hidden="true" />
-        {desktop ? "Desktop control" : web ? "Public web" : chrome ? "Paired Chrome" : google ? "Google Workspace" : "Folder metadata"}
+        {voice ? "Gemini Live" : desktop ? "Desktop control" : web ? "Public web" : chrome ? "Paired Chrome" : google ? "Google Workspace" : "Folder metadata"}
         <small><Clock3 aria-hidden="true" />Up to {left}s</small>
       </div>
       <h2 id="approval-title">{title}</h2>
-      {chrome || google || web || desktop ? (
+      {voice && <p>Send this instruction to ChatGPT. It can calculate and check time, CPU, memory, uptime and battery. Gemini Live receives the result. No browser, file or desktop control.</p>}
+      {chrome || google || web || desktop || voice ? (
         <code
           dir="ltr"
           tabIndex={0}
-          aria-label={desktop ? "Desktop request preview" : web ? "Public web request preview" : chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
+          aria-label={voice ? "Voice task preview" : desktop ? "Desktop request preview" : web ? "Public web request preview" : chrome ? "Chrome request preview" : "Exact Google Workspace preview"}
         >
           <RequestText request={request}/>
         </code>
@@ -430,7 +434,9 @@ export function App() {
   const initialPrefs = useRef(prefs);
   const [tour,setTour] = useState(false);
   const shortcut = useShortcut();
-  const inkShortcut=useShortcut(true);
+  const inkShortcut=useShortcut("ink");
+  const pilotShortcut=useShortcut("pilot");
+  const emergency=useShortcut("emergency",!!pilotShortcut.binding);
   const [chrome, setChrome] = useState<ChromeState>({ kind: "chrome", status: "disconnected" });
   const chromeMode = chrome.status !== "disconnected";
   const pairing = chromeMode && chrome.status !== "connected";
@@ -555,11 +561,14 @@ export function App() {
   const running = tasks.some(active);
   const talking = voice !== "off";
   const home = page === "Home";
-  const voicePaused = chromeMode || !setup || busy || !!preparingVideo;
+  const voicePaused = pairing || !setup || busy || !!preparingVideo;
   const dragging = useImageDrag(
     !tour && !demo && !circling && !minimized && !busy && !blocked && !mini &&
       !loadingImages && !pairing && page !== "Timetable", 3 - attachments.length,
   );
+  const pilotDisabled = !pilotShortcut.binding || pilotShortcut.pending || blocked || busy || running || talking;
+  const openPilot = () => void invoke("open_pilot").catch(reason =>
+    fail(typeof reason === "string" ? reason : "Could not open Pilot. Check Settings and close desktop ink."));
   const interactive = home && !mini && !blocked && !circling && !pairing && !minimized;
   const terminal = tasks[0]?.state;
   const holdEnabled = prefs.holdToTalk && ["off", "connecting", "ready"].includes(voice);
@@ -621,7 +630,7 @@ export function App() {
   );
   function connectVoice() {
     if (voicePaused) {
-      fail(chromeMode ? "Voice is paused while Chrome is paired. Disconnect Chrome in Settings to speak."
+      fail(pairing ? "Finish or cancel Chrome pairing in Settings."
         : !setup ? "Still connecting to the desktop assistant." : "Finish the current task before starting voice.");
       return;
     }
@@ -868,6 +877,7 @@ export function App() {
             break;
           case "permission":
           case "chrome_approval":
+          case "voice_approval":
           case "web_approval":
           case "google_approval":
           case "desktop_approval":
@@ -1300,6 +1310,8 @@ export function App() {
                   web ? "Public web on" : chromeMode ? status : "Local session"}
               </small>
               {tools}
+              <button aria-label="Open Pilot" title={pilotShortcut.binding ? "Open Pilot · "+pilotShortcut.binding : "Enable Pilot in Settings"}
+                disabled={pilotDisabled} onClick={openPilot}><Navigation/></button>
               <button aria-label="Draw over desktop" title="Draw over desktop" disabled={!!approval || busy || running}
                 onClick={() => void invoke("open_ink").catch(() => fail("Could not open desktop ink."))}>
                 <PencilLine/>
@@ -1380,7 +1392,7 @@ export function App() {
                           : setup && <>
                               <span className="orb-model">{setup.model} · {setup.effort}</span>
                               {holdEnabled && !prefs.particles && !busy && !problem &&
-                                <span className="orb-hint">{chromeMode ? "Click to type · Voice paused while paired" :
+                                <span className="orb-hint">{pairing ? "Finish or cancel Chrome pairing" :
                                   setup.gemini_configured === false ? "Click to type · Set up Gemini Live in Settings" :
                                   "Click to type · Hold to talk to Gemini Live"}</span>}
                             </>}
@@ -1498,8 +1510,7 @@ export function App() {
                           Inspect sizes and categories using local metadata.
                           You’ll review access before scanning.
                         </p>
-                        {chromeMode && <p>Disconnect Chrome in Settings to review a folder.</p>}
-                        {inUse && <p>{availability}</p>}
+                        {availability && <p>{availability}</p>}
                         <form
                           onSubmit={(e) => {
                             e.preventDefault();
@@ -1515,9 +1526,10 @@ export function App() {
                             onChange={(e) => setFolder(e.target.value)}
                           />
                           <button
+                            aria-label="Review folder"
                             disabled={
                               !folder.trim() ||
-                              chromeMode ||
+                              pairing ||
                               !setup?.folders ||
                               running ||
                               busy
@@ -1567,12 +1579,12 @@ export function App() {
                               ["Public web",web?"Ask every time":setup?.web?"Enable in Tools":"Needs web access at launch"],
                               ["Web search",!setup?.web?"Needs web access at launch":webSetup?"Set up Exa in Settings":exa?.provider==="brave"?"Brave selected":exa?"Exa configured · untested":"Checking configuration"],
                               ["Chrome",web?"Turn off public web first":chrome.status==="disconnected"?"Connect in Settings":chrome.status],
-                              ["Folder inventory",chromeMode?"Disconnect Chrome first":setup?.folders?"Approval required per folder":"Needs system details and folder access at launch"],
+                              ["Folder inventory",pairing?"Finish Chrome pairing first":setup?.folders?"Approval required per folder":"Needs system details and folder access at launch"],
                               ["Screen guides",web?"Turn off public web first":setup?.inspection?"Inspection approval required":"Needs UI inspection at launch"],
                               ["Screen capture",setup?.vision?"Review each crop before sending":"Needs window vision at launch"],
-                              ["Desktop control",setup?.control?"Exact confirmation per action":"Needs UI control at launch"],
+                              ["Desktop control",pairing?"Finish Chrome pairing first":web?"Turn off Public web first":setup?.control?"Exact confirmation per action":"Needs UI control at launch"],
                               ["Calendar",pairing?"Finish Chrome pairing first":setup?.calendar?.message||"Check Settings"],
-                              ["Voice",chromeMode?"Disconnect Chrome first":setup?.gemini_configured?"Key configured · audio untested":"Configure Gemini in Settings"],
+                              ["Voice",pairing?"Finish Chrome pairing first":!setup?.gemini_configured?"Configure Gemini in Settings":chromeMode?"Read-only tasks · approval required":"Key configured · audio untested"],
                             ].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
                             <button onClick={()=>go("Settings")}>Open settings</button>
                           </details>
@@ -1606,6 +1618,19 @@ export function App() {
                           <ShortcutSettings shortcut={shortcut}/>
                           <ShortcutSettings shortcut={inkShortcut}/>
                           <p className="shortcut-note">Circle &amp; explain works while Chrome stays connected. Review crops before sharing. Use Desktop ink over an app for Guide this app or Ask about control.</p>
+                        </section>
+                        <section className="settings-block" id="pilot" ref={mirrorShortcutKeys}>
+                          <h3>Pilot</h3>
+                          <p>{!pilotShortcut.binding ? "Pilot is disabled." : web ? "Turn off Public web in Tools to inspect an app."
+                            : pairing ? "Finish Chrome pairing before inspecting an app."
+                            : !setup ? "Checking availability…"
+                            : !setup.details || !setup.inspection ? "Guide needs --allow-system-details and --allow-ui-inspection at launch."
+                            : setup.control ? "Guide and Act are available on request." : "Guide is available. Act needs --allow-ui-control at launch."}</p>
+                          <p>Use the shortcut over an app to select its window. Guide can read approved controls and point them out. Act needs your confirmation for each action. Opening Pilot leaves the microphone off.</p>
+                          <ShortcutSettings shortcut={pilotShortcut}/>
+                          {pilotShortcut.binding&&<ShortcutSettings shortcut={emergency}/>}
+                          <p className="shortcut-note">Stop pauses further actions. An action in progress may finish. Disabling Pilot ends its session.</p>
+                          <button disabled={pilotDisabled} onClick={openPilot}><Navigation/>Open Pilot</button>
                         </section>
                         <section className="settings-block" id="desktop-control">
                           <h3>Desktop control</h3>
@@ -1888,8 +1913,8 @@ export function App() {
                   </article>
               )}
             </div>
-            {(shortcut.error || inkShortcut.error) && page !== "Settings" && <div className="error" role="alert">
-              {shortcut.error || inkShortcut.error} <button onClick={()=>go("Settings")}>Shortcut settings</button>
+            {(shortcut.error || inkShortcut.error || pilotShortcut.error || emergency.error) && page !== "Settings" && <div className="error" role="alert">
+              {shortcut.error || inkShortcut.error || pilotShortcut.error || emergency.error} <button onClick={()=>go("Settings")}>Shortcut settings</button>
             </div>}
             {problem && (
               <div className="error" role="alert">
@@ -1950,7 +1975,6 @@ export function App() {
             )}
             <div className="composer" hidden={page === "Timetable"}>
               {pairing && <small id="pairing-notice">{availability}</small>}
-              {chrome.status==="connected" && page === "Home" && <small>Disconnect Chrome in Settings to use voice or folder tools.</small>}
               {preparingVideo === "submitting" && <div className="video-loading" role="status">Submitting recording to Gemini…</div>}
               {loadingImages && sampling.current && <div className="video-loading" role="status">
                 {preparingVideo ? "Preparing video locally…" : "Preparing frames locally…"} <button type="button" onClick={()=>sampling.current?.abort()}>Cancel preview</button>
@@ -2042,7 +2066,7 @@ export function App() {
                 />
                 {!talking && (
                   <button
-                    title={chromeMode ? "Disconnect Chrome to resume voice" : "Start Gemini Live"}
+                    title={pairing ? "Finish Chrome pairing" : chromeMode ? "Start Gemini Live · approve each delegated task" : "Start Gemini Live"}
                     aria-label="Start voice"
                     type="button"
                     disabled={voicePaused}
@@ -2100,7 +2124,7 @@ export function App() {
           request={approval}
           decide={(allow) => {
             decision.current = { id: approval.id, area: approval.kind === "permission" ? "Folder access"
-              : approval.kind === "chrome_approval" ? "Chrome request" : approval.kind === "web_approval"
+              : approval.kind === "voice_approval" ? "Voice task" : approval.kind === "chrome_approval" ? "Chrome request" : approval.kind === "web_approval"
                 ? "Public web request" : approval.kind === "desktop_approval" ? "Desktop request"
                 : approval.write ? "Google change" : "Google access" };
             void send("decide", { id: approval.id, allow });

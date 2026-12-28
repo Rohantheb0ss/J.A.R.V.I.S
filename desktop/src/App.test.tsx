@@ -234,14 +234,37 @@ describe("cinematic orb", () => {
     expect(calls()).toEqual([]);
   });
 
-  it("keeps text usable while Chrome pauses voice, without disconnecting", () => {
-    update({kind:"chrome", status:"connected"});
-    hold();
-    gesture("pointerup");
-    expect(document.body.textContent).toContain("Disconnect Chrome in Settings");
+  it("keeps text and hold-to-talk available after pairing without disconnecting Chrome", () => {
+    update({kind:"chrome",status:"reconnecting"});
+    expect(button("Start voice").disabled).toBe(true);
+    update({kind:"chrome",status:"connected"});
+    expect(button("Start voice").disabled).toBe(false);
+    expect(document.body.textContent).not.toContain("Disconnect Chrome in Settings");
     act(() => control().click());
     expect(document.activeElement?.ariaLabel).toBe("Command");
     expect(calls()).toEqual([]);
+    hold();
+    gesture("pointerup");
+    expect(calls()).toEqual([{kind:"voice"}]);
+  });
+
+  it("requests a folder review separately from Chrome only after pairing settles", async () => {
+    await click("Files");
+    update({kind:"chrome",status:"pairing"});
+    const field=document.querySelector<HTMLInputElement>('[aria-label="Folder path"]')!;
+    const path="C:\\fixture";
+    act(()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,path);
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    expect(button("Review folder").disabled).toBe(true);
+    update({kind:"chrome",status:"connected"});
+    expect(button("Review folder").disabled).toBe(false);
+    await click("Review folder");
+    expect(calls()).toEqual([{kind:"folder",path}]);
+    update({kind:"permission",id:"scope",path,seconds:30});
+    expect(button("Approve once")).toBeTruthy();
+    expect(document.querySelector("dialog")?.textContent).not.toContain("Approve for session");
   });
 
   it("offers Gemini setup without starting voice", () => {
@@ -316,6 +339,23 @@ it("opts into Chrome reconnection without saving a code or a grant in the UI", a
   await click("Cancel pairing");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", {input:{kind:"disconnect_chrome"}});
 });
+it("isolates voice review from Chrome and requires an explicit one-time decision", async () => {
+  update({kind:"chrome",status:"connected"});
+  const preview = "Calculate 172 × 48 <approve>";
+  update({kind:"voice_approval",id:"voice-1",seconds:30,preview});
+  const dialog = document.querySelector("dialog")!;
+  expect(dialog.textContent).toContain("Run this read-only voice task?");
+  expect(dialog.textContent).toContain("Gemini Live receives the result");
+  expect(dialog.querySelector('[aria-label="Voice task preview"]')?.textContent).toBe(preview);
+  expect(dialog.textContent).not.toContain("Approve for session");
+  expect(document.activeElement?.textContent).toContain("Deny");
+  await click("Deny");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"voice-1",allow:false}});
+  update({kind:"voice_approval",id:"voice-2",seconds:30,preview});
+  await click("Approve once");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"voice-2",allow:true}});
+});
+
 it("keeps pairing private and distinguishes session access from an exact Chrome action",async()=>{
   await click("Settings");
   await click("Connect Chrome");
@@ -325,6 +365,8 @@ it("keeps pairing private and distinguishes session access from an exact Chrome 
   expect(document.querySelector<HTMLInputElement>('[aria-label="Private pairing code"]')?.value).toBe(code);
   expect(JSON.stringify(localStorage)).not.toContain(code);
   update({kind:"chrome",status:"connected"});
+  expect(document.body.textContent).not.toContain("Voice and folder tools pause");
+  expect(document.body.textContent).toContain("Gemini 4 Live can delegate read-only tasks with your approval");
   expect(document.body.textContent).toContain("Circle & explain works while Chrome stays connected");
   expect(document.body.textContent).not.toContain("Disconnect Chrome first for live guidance");
   expect(document.body.textContent).toContain("Guide this app");
@@ -372,6 +414,30 @@ it("lights shortcut caps only in Settings without invoking shortcuts or reflecti
   await click("Home");
   press("Control");
   expect(cap.hasAttribute("data-down")).toBe(false);
+});
+
+it("opens Pilot without sending a request and preserves other bindings on conflict or disable",async()=>{
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"pilot",binding:"Ctrl+Alt+P"}});
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"emergency",binding:"Ctrl+Alt+Shift+P"}});
+  mock.invoke.mockClear();
+  await click("Open Pilot");
+  expect(mock.invoke).toHaveBeenCalledExactlyOnceWith("open_pilot");
+  await click("Settings");
+  const key=document.querySelector<HTMLSelectElement>('[aria-label="Pilot key"]')!;
+  act(()=>{
+    key.value="D";
+    key.dispatchEvent(new Event("change",{bubbles:true}));
+  });
+  mock.invoke.mockRejectedValueOnce("Already registered");
+  await click("Apply Pilot shortcut");
+  expect(document.body.textContent).toContain("Already registered");
+  expect(localStorage.getItem("pilot.binding")).toBe("Ctrl+Alt+P");
+  await click("Disable Pilot");
+  expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"pilot",binding:""}});
+  expect(localStorage.getItem("pilot.binding")).toBe("");
+  expect(localStorage.getItem("ink.binding")).toBe("Ctrl+Alt+D");
+  expect(localStorage.getItem("quick-ask.binding")).toBe("Ctrl+Alt+Space");
+  expect(button("Open Pilot").disabled).toBe(true);
 });
 
 it("remaps or disables Quick Ask and preserves the saved combination on conflict",async()=>{
@@ -798,6 +864,17 @@ it("separates desktop control capture, transmission and exact clicks from paired
   await click("Settings");
   expect(document.querySelector("#desktop-control")?.textContent).toContain("Disconnect Chrome first");
 });
+it("keeps window action approval exact while Chrome is connected",async()=>{
+  update({kind:"chrome",status:"connected"});
+  update({kind:"desktop_status",state:"awaiting",message:"Check action"});
+  update({kind:"desktop_approval",id:"win",seconds:30,action:true,preview:"Clear Calculator"});
+  expect(document.querySelector("dialog")?.textContent).toContain("Clear Calculator");
+  expect(document.querySelector("dialog")?.textContent).not.toContain("Approve for session");
+  await click("Approve once");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"win",allow:true}});
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
 it("dismisses desktop control reads on expiry and invalidates pending keyboard confirmation", () => {
   vi.useFakeTimers();
   try {

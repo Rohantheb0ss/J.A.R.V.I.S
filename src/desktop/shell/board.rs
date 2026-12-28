@@ -23,6 +23,8 @@ pub(super) struct Board(Mutex<Option<Binding>>);
 struct Binding {
     ink: usize,
     external: bool,
+    pilot: bool,
+    expanded: bool,
     anchor: Option<Anchor>,
     intro: Option<screen::Intro>,
     marks: Vec<diagram::Mark>,
@@ -32,6 +34,237 @@ struct Binding {
 
 pub(super) async fn toggle(main: WebviewWindow, external: bool) -> Result<(), &'static str> {
     open(main, external, None).await
+}
+
+const PILOT_ERR: &str = "Could not open Pilot. Check the selected display and try again.";
+
+pub(super) fn is_pilot(window: &WebviewWindow) -> bool {
+    if window.label() != "ink" {
+        return false;
+    }
+    let Ok(handle) = window.hwnd() else {
+        return false;
+    };
+    window.state::<Board>().0.lock().is_ok_and(|board| {
+        board
+            .as_ref()
+            .is_some_and(|b| b.ink == handle.0 as usize && b.pilot)
+    })
+}
+
+pub(super) fn pilot_label(window: &WebviewWindow) -> Option<String> {
+    if !is_pilot(window) {
+        return None;
+    }
+    anchor(window).ok()?.label()
+}
+
+pub(super) fn rebind(
+    window: &WebviewWindow,
+    panel: usize,
+    target: Anchor,
+) -> Result<(), &'static str> {
+    let state = window.state::<Board>();
+    let mut lock = state.0.lock().map_err(|_| STALE)?;
+    let b = lock
+        .as_mut()
+        .filter(|b| b.ink == panel && b.pilot)
+        .ok_or(STALE)?;
+    if b.anchor.as_ref() == Some(&target) {
+        return Err("That window is already selected. Choose another one.");
+    }
+    b.anchor = Some(target);
+    b.marks.clear();
+    b.selection = None;
+    Ok(())
+}
+
+pub(super) fn close_pilot(window: &WebviewWindow) -> Result<(), &'static str> {
+    if !matches!(window.label(), "ink" | "main") {
+        return Err(PILOT_ERR);
+    }
+    let ink = window.get_webview_window("ink").ok_or(PILOT_ERR)?;
+    if !is_pilot(&ink) {
+        return Err(PILOT_ERR);
+    }
+    if let Ok(anchor) = anchor(&ink) {
+        anchor.restore_from(ink.hwnd().map_err(|_| PILOT_ERR)?.0 as usize, || true);
+    }
+    ink.close().map_err(|_| PILOT_ERR)
+}
+
+// All rectangles are physical. Use the nearest available strip and shrink
+// only when leaving the complete target exposed requires it.
+fn pilot_bounds(
+    [left, top, w, h]: [i32; 4],
+    scale: f64,
+    [x, y]: [i32; 2],
+    expanded: bool,
+    avoid: Option<[i32; 4]>,
+) -> Option<[i32; 4]> {
+    let px = |n: f64| (n * scale).round() as i32;
+    let right = left.checked_add(w)?;
+    let bottom = top.checked_add(h)?;
+    let [l, t, r, b] = if let Some([ax, ay, aw, ah]) = avoid {
+        if aw <= 0 || ah <= 0 {
+            return None;
+        }
+        let gap = px(12.);
+        [
+            ax.saturating_sub(gap).clamp(left, right),
+            ay.saturating_sub(gap).clamp(top, bottom),
+            ax.checked_add(aw)?.saturating_add(gap).clamp(left, right),
+            ay.checked_add(ah)?.saturating_add(gap).clamp(top, bottom),
+        ]
+    } else {
+        [right, bottom, left, top]
+    };
+    [
+        [left, top, l, bottom],
+        [left, top, right, t],
+        [r, top, right, bottom],
+        [left, b, right, bottom],
+    ]
+    .into_iter()
+    .filter_map(|[left, top, right, bottom]| {
+        let width = (right - left).min(px(410.));
+        let height = (bottom - top).min(px(if expanded { 500. } else { 366. }));
+        if width < px(320.) || height < px(240.) {
+            return None;
+        }
+        let nx = x.clamp(left, right - width);
+        let ny = y.clamp(top, bottom - height);
+        let distance = u64::from(x.abs_diff(nx)) + u64::from(y.abs_diff(ny));
+        Some((
+            (
+                i64::from(width) * i64::from(height),
+                std::cmp::Reverse(distance),
+            ),
+            [nx, ny, width, height],
+        ))
+    })
+    .max_by_key(|(score, _)| *score)
+    .map(|(_, bounds)| bounds)
+}
+
+fn size_pilot(
+    window: &WebviewWindow,
+    monitor: &tauri::Monitor,
+    origin: [i32; 2],
+    expanded: bool,
+    avoid: Option<[i32; 4]>,
+) -> Result<(), &'static str> {
+    let area = monitor.work_area();
+    let [x, y, w, h] = pilot_bounds(
+        [
+            area.position.x,
+            area.position.y,
+            area.size.width as i32,
+            area.size.height as i32,
+        ],
+        monitor.scale_factor(),
+        origin,
+        expanded,
+        avoid,
+    )
+    .ok_or("Pilot needs more space. Move it to a larger screen or uncover the target.")?;
+    window
+        .set_position(PhysicalPosition::new(x, y))
+        .map_err(|_| PILOT_ERR)?;
+    window
+        .set_size(PhysicalSize::new(w as u32, h as u32))
+        .map_err(|_| PILOT_ERR)
+}
+
+fn pin_foreground(hwnd: usize) -> Option<Anchor> {
+    if unsafe { GetForegroundWindow() } as usize != hwnd {
+        return None;
+    }
+    let anchor = Anchor::pin(hwnd)?;
+    let label = anchor.label()?;
+    let app = label.split(" · PID ").next()?.to_ascii_lowercase();
+    if matches!(
+        app.trim_end_matches(".exe"),
+        "windowsterminal" | "windowsterminalpreview" | "openconsole" | "conhost" | "jarvis"
+    ) {
+        return None;
+    }
+    anchor.foreground().then_some(anchor)
+}
+
+pub(super) async fn open_pilot(
+    main: WebviewWindow,
+    foreground: Option<usize>,
+) -> Result<(), &'static str> {
+    if main.label() != "main" {
+        return Err(PILOT_ERR);
+    }
+    if let Some(ink) = main.get_webview_window("ink") {
+        if !is_pilot(&ink) {
+            return Err("Close the drawing or Guide before opening Pilot.");
+        }
+        // A repeat opener only stages a candidate when the owner armed the picker.
+        // The old target stays pinned until a separate local confirmation.
+        if let Some(hwnd) = foreground
+            && ink.state::<pilot::Pilot>().choosing()
+        {
+            let target = pin_foreground(hwnd);
+            ink.state::<pilot::Pilot>().offer(&ink, target);
+        }
+        return ink.set_focus().map_err(|_| PILOT_ERR);
+    }
+    let access = main.state::<Access>();
+    let anchor = foreground
+        .filter(|_| access.details && access.inspection)
+        .and_then(pin_foreground);
+    let cursor = main.cursor_position().map_err(|_| PILOT_ERR)?;
+    let monitor = main
+        .monitor_from_point(cursor.x, cursor.y)
+        .ok()
+        .flatten()
+        .ok_or(PILOT_ERR)?;
+    let scale = monitor.scale_factor();
+    let origin = [
+        (cursor.x - 40. * scale).round() as i32,
+        (cursor.y + 12. * scale).round() as i32,
+    ];
+    let ink = tauri::WebviewWindowBuilder::new(
+        main.app_handle(),
+        "ink",
+        tauri::WebviewUrl::App("index.html#pilot".into()),
+    )
+    .title("J.A.R.V.I.S. · Pilot")
+    .decorations(false)
+    .transparent(true)
+    .shadow(false)
+    .resizable(false)
+    .always_on_top(true)
+    .skip_taskbar(true)
+    .content_protected(true)
+    .visible(false)
+    .focused(false)
+    .build()
+    .map_err(|_| PILOT_ERR)?;
+    let show = || -> Result<(), &'static str> {
+        let handle = ink.hwnd().map_err(|_| PILOT_ERR)?.0 as usize;
+        *main.state::<Board>().0.lock().map_err(|_| PILOT_ERR)? = Some(Binding {
+            ink: handle,
+            external: true,
+            pilot: true,
+            expanded: false,
+            anchor,
+            intro: None,
+            marks: vec![],
+            selection: None,
+            cursor: None,
+        });
+        size_pilot(&ink, &monitor, origin, false, None)?;
+        ink.show().map_err(|_| PILOT_ERR)?;
+        ink.set_focus().map_err(|_| PILOT_ERR)
+    };
+    show().inspect_err(|_| {
+        let _ = ink.destroy();
+    })
 }
 
 #[tauri::command]
@@ -60,6 +293,9 @@ pub(super) async fn open(
         return Err(ERR);
     }
     if let Some(ink) = main.get_webview_window("ink") {
+        if is_pilot(&ink) {
+            return Err("Dismiss Pilot before opening desktop ink or Guide.");
+        }
         if request.is_some() {
             return Err("Close the existing drawing or guide before opening another one.");
         }
@@ -118,6 +354,8 @@ pub(super) async fn open(
         *board.0.lock().unwrap() = Some(Binding {
             ink: handle,
             external,
+            pilot: false,
+            expanded: false,
             anchor,
             intro: request.map(|r| r.intro),
             marks: vec![],
@@ -276,15 +514,18 @@ fn place_guide(
 // it now covers the selected pixels. Never move the target or another app.
 pub(super) fn clear_for_approval(window: &WebviewWindow) -> Result<(), &'static str> {
     let handle = window.hwnd().map_err(|_| ERR)?.0 as usize;
-    let selection = window
+    let (selection, pilot, expanded) = window
         .state::<Board>()
         .0
         .lock()
         .map_err(|_| ERR)?
         .as_ref()
         .filter(|b| b.ink == handle)
-        .ok_or(STALE)?
-        .selection;
+        .map(|b| (b.selection, b.pilot, b.expanded))
+        .ok_or(STALE)?;
+    if pilot && !anchor(window).map_err(|_| STALE)?.active_for_pilot(handle) {
+        return Err("Return to the selected app and reopen Pilot.");
+    }
     let Some([x, y, w, h]) = selection else {
         return Ok(());
     };
@@ -292,8 +533,19 @@ pub(super) fn clear_for_approval(window: &WebviewWindow) -> Result<(), &'static 
     if unsafe { GetWindowRect(handle as HWND, &mut r) } == 0 {
         return Err(STALE);
     }
-    if r.left < x.saturating_add(w) && r.right > x && r.top < y.saturating_add(h) && r.bottom > y {
-        place_guide(window, selection, false)?;
+    if overlaps([x, y, w, h], r) {
+        if pilot {
+            let monitor = window.current_monitor().ok().flatten().ok_or(PILOT_ERR)?;
+            size_pilot(window, &monitor, [r.left, r.top], expanded, selection)?;
+            // Query through the window dispatcher before testing Win32 hits,
+            // so its queued move has been applied.
+            window.inner_position().map_err(|_| PILOT_ERR)?;
+        } else {
+            place_guide(window, selection, false)?;
+        }
+    }
+    if pilot {
+        marker_visible(target(window).map_err(|_| STALE)?, [x, y, w, h], None)?;
     }
     Ok(())
 }
@@ -313,6 +565,28 @@ pub(super) async fn ink_board(
         return Ok([0, 0]);
     }
     let origin = window.inner_position().map_err(|_| ERR)?;
+    if is_pilot(&window) {
+        let expanded = match mode.as_str() {
+            "expand" => true,
+            "compact" => false,
+            "origin" => return Ok([origin.x, origin.y]),
+            _ => return Err(PILOT_ERR.into()),
+        };
+        let handle = window.hwnd().map_err(|_| PILOT_ERR)?.0 as usize;
+        let avoid = {
+            let board = window.state::<Board>();
+            let mut lock = board.0.lock().map_err(|_| PILOT_ERR)?;
+            let b = lock
+                .as_mut()
+                .filter(|b| b.ink == handle && b.pilot)
+                .ok_or(PILOT_ERR)?;
+            b.expanded = expanded;
+            b.selection
+        };
+        let monitor = window.current_monitor().ok().flatten().ok_or(PILOT_ERR)?;
+        size_pilot(&window, &monitor, [origin.x, origin.y], expanded, avoid)?;
+        return Ok([origin.x, origin.y]);
+    }
     match mode.as_str() {
         "origin" => (),
         "summon" => {
@@ -396,6 +670,72 @@ pub(in crate::desktop) fn marker_visible(
     })
 }
 
+fn overlaps([x, y, w, h]: [i32; 4], r: RECT) -> bool {
+    r.left < x.saturating_add(w) && r.right > x && r.top < y.saturating_add(h) && r.bottom > y
+}
+
+// Move only our own panel, before any approval. The actual capture derives a
+// fresh client rectangle and independently checks the panel and target again.
+pub(super) fn prepare_pilot_view(window: &WebviewWindow, hwnd: usize) -> Result<(), &'static str> {
+    let pinned = anchor(window).map_err(|_| STALE)?;
+    if pinned.current() != Some(hwnd) {
+        return Err(STALE);
+    }
+    let client = pinned.pilot_client().ok_or(STALE)?;
+    let handle = window.hwnd().map_err(|_| STALE)?.0 as usize;
+    let state = window.state::<Board>();
+    state
+        .0
+        .lock()
+        .map_err(|_| STALE)?
+        .as_mut()
+        .filter(|b| b.pilot && b.ink == handle)
+        .ok_or(STALE)?
+        .selection = Some(client);
+    clear_for_approval(window)
+}
+
+pub(in crate::desktop) fn pilot_visible(hwnd: usize, panel: usize, area: [i32; 4]) -> bool {
+    use windows_sys::Win32::{
+        Graphics::Dwm::{DWMWA_CLOAKED, DwmGetWindowAttribute},
+        UI::WindowsAndMessaging::{GW_HWNDPREV, GetWindow},
+    };
+    if panel == 0 || !visible(hwnd, area) {
+        return false;
+    }
+    // Include small overlapping windows between the hit-test samples. Never
+    // inspect their titles or contents. A single client is the pixel source.
+    let mut above = hwnd as HWND;
+    for _ in 0..256 {
+        above = unsafe { GetWindow(above, GW_HWNDPREV) };
+        if above.is_null() {
+            return true;
+        }
+        if unsafe { IsWindowVisible(above) == 0 || IsIconic(above) != 0 } {
+            continue;
+        }
+        let mut r = RECT::default();
+        if unsafe { GetWindowRect(above, &mut r) } == 0 {
+            return false;
+        }
+        if overlaps(area, r) {
+            let mut hidden = 0u32;
+            unsafe {
+                DwmGetWindowAttribute(
+                    above,
+                    DWMWA_CLOAKED as u32,
+                    std::ptr::from_mut(&mut hidden).cast(),
+                    size_of::<u32>() as u32,
+                )
+            };
+            if hidden == 0 {
+                return false;
+            }
+        }
+    }
+    false
+}
+
 pub(in crate::desktop) fn visible(hwnd: usize, rect: [i32; 4]) -> bool {
     marker_visible(hwnd, rect, None) == Ok(true)
 }
@@ -423,9 +763,13 @@ pub(super) fn mark(
         return Err(ERR.into());
     }
     let existing = window.get_webview_window("pointer");
+    let pilot = is_pilot(window);
     let changed = {
         let board = window.state::<Board>();
         let mut binding = board.0.lock().unwrap();
+        if pilot && let Some(b) = binding.as_mut() {
+            b.selection = rect;
+        }
         if let Some(b) = binding.as_mut()
             && b.marks != marks
         {
@@ -446,6 +790,9 @@ pub(super) fn mark(
     };
     let place = || -> Result<bool, String> {
         let hwnd = target(window)?;
+        if pilot {
+            clear_for_approval(window)?;
+        }
         let guide = if marks.is_empty() {
             None
         } else {
@@ -476,6 +823,7 @@ pub(super) fn mark(
                 .resizable(false)
                 .always_on_top(true)
                 .skip_taskbar(true)
+                .content_protected(pilot)
                 .focusable(false)
                 .focused(false)
                 .visible(false)
@@ -508,6 +856,22 @@ pub(super) fn mark(
             return Ok(false);
         }
         marker.show().map_err(|_| ERR)?;
+        if pilot {
+            let origin = window.inner_position().map_err(|_| PILOT_ERR)?;
+            let size = window.inner_size().map_err(|_| PILOT_ERR)?;
+            let dx =
+                f64::from(x) + f64::from(w) / 2. - f64::from(origin.x) - f64::from(size.width) / 2.;
+            let dy = f64::from(y) + f64::from(h) / 2.
+                - f64::from(origin.y)
+                - f64::from(size.height) / 2.;
+            let _ = window.emit_to(
+                "ink",
+                "guide-status",
+                serde_json::json!({
+                    "kind":"pilot_direction", "degrees":dy.atan2(dx).to_degrees()
+                }),
+            );
+        }
         Ok(true)
     };
     match place() {
@@ -539,6 +903,47 @@ pub(super) fn destroyed(window: &tauri::Window) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn pilot_panel_exclusion_detects_a_small_overlap_between_samples() {
+        let r = RECT {
+            left: -142,
+            top: 57,
+            right: -4,
+            bottom: 287,
+        };
+        assert!(overlaps([-1920, 0, 1800, 1000], r));
+        assert!(!overlaps([-1920, 0, 1778, 1000], r));
+    }
+
+    #[test]
+    fn pilot_clamps_to_mixed_dpi_work_area_and_leaves_the_target_visible() {
+        let area = [-1920, -450, 1870, 1010];
+        for scale in [1., 1.25, 1.5, 2.] {
+            for expanded in [false, true] {
+                for pointer in [[-1919, -440], [-55, 550], [-1100, 150]] {
+                    let [x, y, w, h] = pilot_bounds(area, scale, pointer, expanded, None).unwrap();
+                    assert!(x >= -1920 && y >= -450 && x + w <= -50 && y + h <= 560);
+                    let avoid = [x + 150, y + 80, 100, 70];
+                    let [a, b, c, d] =
+                        pilot_bounds(area, scale, [x, y], expanded, Some(avoid)).unwrap();
+                    assert!(a + c <= x + 150 || a >= x + 250 || b + d <= y + 80 || b >= y + 150);
+                }
+            }
+        }
+        assert_eq!(pilot_bounds(area, 1.5, [0, 0], false, Some(area)), None);
+        assert_eq!(
+            pilot_bounds(area, 1., [0, 0], true, Some([i32::MAX, 0, 1, 1])),
+            None
+        );
+    }
+
+    #[test]
+    fn pilot_rejects_an_obscuring_popup_or_stale_marker() {
+        assert!(marker_hits([20, 20, 8, 8], 77, None, |_, _| 78).is_err());
+        assert!(marker_hits([20, 20, 8, 8], 77, None, |_, _| 77).unwrap());
+        assert!(marker_hits([20, 20, 8, 8], 77, None, |_, _| 0).is_err());
+    }
     #[test]
     fn guidance_dock_respects_negative_areas_taskbar_offsets_and_scaling() {
         for (area, scale) in [

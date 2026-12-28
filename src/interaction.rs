@@ -18,6 +18,7 @@ pub(crate) const INSTRUCTIONS: &str = "Answer ordinary conversation and question
 
 #[derive(Clone, Copy, Default)]
 pub(crate) struct Capabilities {
+    pub paired_voice: bool,
     pub manifest: bool,
     pub local_files: bool,
     pub windows_access: WindowsAccess,
@@ -116,6 +117,9 @@ pub(crate) fn declarations(scope: Capabilities) -> Vec<Value> {
         "instruction":{"type":"string","description":objective},
         "provider":{"type":"string","enum":["chatgpt","codex"],"description":"Native ChatGPT is the default. Choose Codex only when explicitly requested."}
     });
+    if scope.paired_voice {
+        submit["provider"] = json!({"type":"string","enum":["chatgpt"]});
+    }
     if scope.manifest {
         submit["project_file"] = json!({"type":"string","enum":["Cargo.toml"],"description":"Use the explicitly shared project manifest when requested."});
     }
@@ -143,6 +147,25 @@ pub(crate) fn declarations(scope: Capabilities) -> Vec<Value> {
         "name":name,"description":description,
         "parametersJsonSchema":{"type":"object","properties":properties,"required":required,"additionalProperties":false}
     })).collect();
+    if scope.paired_voice {
+        tools.retain(|tool| paired_voice_function(tool["name"].as_str().unwrap_or_default()));
+        for tool in &mut tools {
+            match tool["name"].as_str() {
+                Some("submit_task") => {
+                    tool["description"] = json!(
+                        "Queue one read-only ChatGPT task for local review. Wait for approval before claiming execution."
+                    )
+                }
+                Some("replace_task") => {
+                    tool["description"] = json!(
+                        "On explicit request revise this session's task. The revision needs fresh local approval."
+                    )
+                }
+                _ => {}
+            }
+        }
+        return tools;
+    }
     if scope.runtime_files || scope.browser || scope.visual {
         tools.extend([
             json!({"name":"get_permissions","description":"Inspect active runtime grants and the local approval state.",
@@ -158,8 +181,16 @@ pub(crate) fn declarations(scope: Capabilities) -> Vec<Value> {
     tools
 }
 
+fn paired_voice_function(name: &str) -> bool {
+    matches!(
+        name,
+        "submit_task" | "get_task_status" | "get_task_result" | "cancel_task" | "replace_task"
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Turn {
+    voice_session: Option<u64>,
     pub accepting: bool,
     changed: bool,
     current: Option<TaskId>,
@@ -200,6 +231,7 @@ pub(crate) struct Actions<'a> {
 impl Actions<'_> {
     pub(crate) fn capabilities(&self) -> Capabilities {
         Capabilities {
+            paired_voice: false,
             manifest: self.files.is_some_and(|files| files.manifest.is_some()),
             local_files: self.files.is_some_and(|files| files.local_files.is_some()),
             windows_access: self.windows_access,
@@ -221,10 +253,17 @@ impl Actions<'_> {
     }
 
     pub(crate) fn begin_turn(&self) -> Turn {
-        let (current, visible) = self
-            .manager
-            .task_references(16, |status, _| status.id.clone());
+        self.scoped_turn(None)
+    }
+
+    pub(crate) fn scoped_turn(&self, voice_session: Option<u64>) -> Turn {
+        let (current, tasks) = self.manager.task_references(16, |status, _| {
+            (status.voice_session == voice_session).then(|| status.id.clone())
+        });
+        let visible: Vec<_> = tasks.into_iter().flatten().collect();
+        let current = current.filter(|id| visible.contains(id));
         Turn {
+            voice_session,
             accepting: true,
             changed: false,
             current,
@@ -234,6 +273,9 @@ impl Actions<'_> {
 
     pub(crate) fn recent(&self, limit: usize) -> Value {
         let (current, recent) = self.manager.task_references(limit, |status, excerpt| {
+            if status.voice_session.is_some() {
+                return json!({"state":state_name(status.state), "provider":"private voice task"});
+            }
             let mut entry = json!({
                 "task_id":status.id.as_str(), "state":state_name(status.state),
                 "provider":status.provider.key(),"instruction_excerpt":excerpt
@@ -273,7 +315,7 @@ impl Actions<'_> {
             entry
         });
         json!({
-            "current":current.as_ref().map(TaskId::as_str),
+            "current":current.as_ref().filter(|id|recent.iter().any(|r| r["task_id"] == id.as_str())).map(TaskId::as_str),
             "recent":recent
         })
     }
@@ -299,6 +341,12 @@ impl Actions<'_> {
     }
 
     pub(crate) fn execute(&self, turn: &mut Turn, name: &str, raw: &str) -> Result<Reply, Fault> {
+        if turn.voice_session.is_some() && (!turn.accepting || !paired_voice_function(name)) {
+            return Err(Fault(
+                "unsupported_function",
+                "Only this voice session's tasks are available.",
+            ));
+        }
         match name {
             "get_permissions" if self.manager.permissions().enabled() => {
                 let _: Empty = arguments(raw)?;
@@ -340,7 +388,21 @@ impl Actions<'_> {
                         return Err(Fault("unsupported_provider", "Choose chatgpt or codex."));
                     }
                 };
-                let context = self.file_context(&args, provider)?;
+                let context = if let Some(session) = turn.voice_session {
+                    if provider != TaskProvider::ChatGpt
+                        || args.project_file.is_some()
+                        || args.use_local_files.is_some()
+                        || args.local_ack.is_some()
+                    {
+                        return Err(Fault(
+                            "invalid_arguments",
+                            "Paired voice accepts only read-only ChatGPT objectives.",
+                        ));
+                    }
+                    TaskContext::PairedVoice(session)
+                } else {
+                    self.file_context(&args, provider)?
+                };
                 let id = self.manager.submit_task(SubmitTask {
                     instruction: args.instruction,
                     provider,
@@ -364,14 +426,14 @@ impl Actions<'_> {
                 })
             }
             "get_task_status" | "get_task_result" => {
-                let status = self.resolve(arguments(raw)?)?;
+                let status = self.resolve(turn, arguments(raw)?)?;
                 if name == "get_task_result" && status.state.terminal() {
                     Ok(Reply {
                         data: self.result_data(&status)?,
                         effect: Effect::Retrieved(status.id),
                     })
                 } else {
-                    Ok(Reply::read(status_data(&status)))
+                    Ok(Reply::read(self.status_data(&status)))
                 }
             }
             "cancel_task" => {
@@ -421,7 +483,7 @@ impl Actions<'_> {
                 let _: Empty = arguments(raw)?;
                 Ok(Reply::read(json!({
                     "default_provider":TaskProvider::default().key(),
-                    "active_task":self.manager.find_task(TaskTarget::Current).as_ref().map(status_data),
+                    "active_task":self.manager.find_task(TaskTarget::Current).filter(|s|s.voice_session.is_none()).as_ref().map(|s| self.status_data(s)),
                     "chatgpt":crate::chatgpt::diagnostic(),
                     "codex":self.config.map(crate::codex::executable_hint).unwrap_or("Optional. Checked on use.")
                 })))
@@ -438,12 +500,26 @@ impl Actions<'_> {
     }
 
     fn status(&self, id: &TaskId) -> Result<Value, Fault> {
-        Ok(status_data(
-            &self.manager.get_task_status(Some(id.as_str()))?,
-        ))
+        Ok(self.status_data(&self.manager.get_task_status(Some(id.as_str()))?))
+    }
+
+    fn paired_worker_status(&self, status: &TaskStatus) -> Option<Value> {
+        // Plan reports can contain an absolute path and per-file evidence.
+        (status.worker.is_some() && self.manager.permissions().chrome().is_some()).then(|| {
+            json!({"task_id":status.id.as_str(), "state":state_name(status.state),
+                "provider":"local", "detail":"Review the local workflow in Tasks."})
+        })
+    }
+
+    fn status_data(&self, status: &TaskStatus) -> Value {
+        self.paired_worker_status(status)
+            .unwrap_or_else(|| status_data(status))
     }
 
     pub(crate) fn result_data(&self, status: &TaskStatus) -> Result<Value, Fault> {
+        if let Some(local) = self.paired_worker_status(status) {
+            return Ok(local);
+        }
         let id = Some(status.id.as_str());
         let mut data = status_data(status);
         let instruction = self.manager.get_task_instruction(id)?;
@@ -457,23 +533,39 @@ impl Actions<'_> {
         Ok(data)
     }
 
-    fn resolve(&self, args: TaskArgs) -> Result<TaskStatus, Fault> {
-        if let Some(id) = args.key()? {
-            return Ok(self.manager.get_task_status(Some(id))?);
-        }
+    fn resolve(&self, turn: &Turn, args: TaskArgs) -> Result<TaskStatus, Fault> {
+        let key = args.key()?;
         let target = args.target.unwrap_or(TaskTarget::Latest);
-        self.manager.find_task(target).ok_or(match target {
-            TaskTarget::Current => Fault("no_active_task", "There is no active task."),
-            TaskTarget::Previous => Fault(
-                "no_previous_task",
-                "There is no previous task in this process.",
-            ),
-            TaskTarget::LatestCompleted => Fault(
-                "no_completed_task",
-                "There is no completed task result in this process.",
-            ),
-            TaskTarget::Latest => RequestError::UnknownTask.into(),
-        })
+        let status = if let Some(id) = key {
+            self.manager.get_task_status(Some(id)).ok()
+        } else if turn.voice_session.is_some() {
+            let mut tasks = turn
+                .visible
+                .iter()
+                .filter_map(|id| self.manager.get_task_status(Some(id.as_str())).ok());
+            match target {
+                TaskTarget::Current => tasks.find(|s| !s.state.terminal()),
+                TaskTarget::Latest => tasks.next(),
+                TaskTarget::Previous => tasks.nth(1),
+                TaskTarget::LatestCompleted => tasks.find(|s| s.state == TaskState::Completed),
+            }
+        } else {
+            self.manager.find_task(target)
+        };
+        status
+            .filter(|s| s.voice_session == turn.voice_session)
+            .ok_or(match target {
+                TaskTarget::Current => Fault("no_active_task", "There is no active task."),
+                TaskTarget::Previous => Fault(
+                    "no_previous_task",
+                    "There is no previous task in this process.",
+                ),
+                TaskTarget::LatestCompleted => Fault(
+                    "no_completed_task",
+                    "There is no completed task result in this process.",
+                ),
+                TaskTarget::Latest => RequestError::UnknownTask.into(),
+            })
     }
 
     fn file_context(

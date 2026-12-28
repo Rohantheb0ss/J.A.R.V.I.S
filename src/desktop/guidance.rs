@@ -9,10 +9,16 @@ use serde_json::{Value, json};
 use std::time::{Duration, Instant};
 use tokio::sync::oneshot;
 
+mod pilot;
+mod visual;
+pub(super) use pilot::PilotTurn;
+
 #[cfg(test)]
 mod selection_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod visual_tests;
 
 type Rect = [i32; 4];
 const LOST: &str = "Target unavailable or ambiguous. Reopen the guide on the intended window.";
@@ -159,7 +165,9 @@ struct Walk {
 }
 #[derive(Default, Serialize)]
 pub(super) struct Update {
-    message: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(super) pilot: Option<Value>,
+    pub(super) message: String,
     control: bool,
     pub(super) rect: Option<Rect>,
     #[serde(skip)]
@@ -171,10 +179,10 @@ pub(super) struct Update {
     equation: String,
     #[serde(skip)]
     pub(super) marks: Vec<diagram::Mark>,
-    finished: bool,
+    pub(super) finished: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pending: Vec<&'static str>,
-    watching: bool,
+    pub(super) watching: bool,
     preview: Option<String>,
 }
 fn plain(s: &str, max: usize) -> bool {
@@ -346,6 +354,8 @@ pub(super) enum Command {
     Crop {
         area: Rect,
     },
+    #[serde(skip)]
+    PilotCapture,
     Ask {
         text: String,
         image: bool,
@@ -384,9 +394,10 @@ impl Mode {
             | Command::Locate { .. }
             | Command::Changes
             | Command::Skip => self == Self::Controls,
-            Command::Crop { .. } | Command::Ask { image: true, .. } | Command::Slide { .. } => {
-                self == Self::Crop
-            }
+            Command::Crop { .. }
+            | Command::PilotCapture
+            | Command::Ask { image: true, .. }
+            | Command::Slide { .. } => self == Self::Crop,
             Command::Tick | Command::Discard => true,
         }
     }
@@ -397,7 +408,7 @@ impl Mode {
                 "Allow read-only inspection of {target} for this guide? Named controls and IDs, types, enabled, selected and focused states may go to ChatGPT with your question. No clicks, typing or images."
             ),
             Self::Crop => format!(
-                "Allow local, read-only inspection of {target} for Circle & explain? Capture and sending to ChatGPT each need separate approval."
+                "Allow local, read-only inspection of {target} for visual guidance? Capture and sending to ChatGPT each need separate approval."
             ),
         }
     }
@@ -405,6 +416,7 @@ impl Mode {
 
 pub(super) struct Request(pub Command, pub oneshot::Sender<Result<Update, String>>);
 pub(super) struct Start {
+    pub pilot: Option<PilotTurn>,
     pub anchor: crate::agent::application_ui::guidance::Anchor,
     pub mode: Mode,
     pub hwnd: usize,
@@ -458,7 +470,7 @@ impl Site {
             || self.partial != o.truncated
             || self.view != Self::view(o)
         {
-            return Err("The window or page changed. Circle the area again.".into());
+            return Err("The window or page changed. Review a fresh preview.".into());
         }
         crop(o, self.area)?;
         Ok(())
@@ -688,6 +700,7 @@ fn locate(o: &Observation, query: &str) -> Result<Walk, String> {
 }
 
 struct Interaction {
+    pilot: Option<pilot::Run>,
     baseline: ControlView,
     mode: Mode,
     hwnd: usize,
@@ -750,6 +763,9 @@ fn parse(reply: crate::chatgpt::Completion) -> Result<Plan, String> {
 }
 impl Interaction {
     fn check(&self, broker: &Permissions) -> Result<(), String> {
+        if let Some(run) = &self.pilot {
+            run.check(self.hwnd)?;
+        }
         if broker
             .application_ui_lease(&self.window)
             .is_some_and(|(id, _)| id == self.grant)
@@ -770,7 +786,7 @@ impl Interaction {
         if !ctx.control || self.mode != Mode::Controls || self.image.is_some() {
             return Err("Control unavailable. Use a control guide with --allow-ui-control.".into());
         }
-        if !text.trim().is_empty() {
+        if self.pilot.is_none() && !text.trim().is_empty() {
             self.continuation = Continuation::default();
         }
         let request = if text.trim().is_empty() {
@@ -791,9 +807,12 @@ impl Interaction {
             o.truncated = true;
         }
         // Do not send a crop, generated explanation or model-provided instructions.
-        let data = json!({"request":request,"previous_user_question":self.objective,"guide_progress":progress,
+        let mut data = json!({"request":request,"previous_user_question":self.objective,"guide_progress":progress,
             "verified_operations":self.continuation.verified, "proposed_remaining": self.continuation.pending,"selected":selected,"window_id":o.window,
             "partial":o.truncated,"controls":summary(&o)});
+        if let Some(run) = &self.pilot {
+            data["pilot"] = run.turn.context();
+        }
         let broker = ctx.broker;
         let response = ctx
             .chat
@@ -810,11 +829,25 @@ impl Interaction {
         if signal.has_changed().unwrap_or(true) {
             return Err(EXPIRED.into());
         }
-        let [call] = response.calls.as_slice() else {
+        if let Some(run) = &self.pilot
+            && response.calls.is_empty()
+            && plain(&response.answer, 1200)
+        {
+            run.turn.answer(&response.answer);
+            return Ok(Update {
+                message: format!("No action attempted. {}", response.answer),
+                ..Default::default()
+            });
+        }
+        let mut calls = response.calls;
+        let [call] = calls.as_mut_slice() else {
             return Err("No single safe action proposed. Specify the operation and target.".into());
         };
         if call.id.is_empty() || !crate::agent::application_ui::is_action(call) {
             return Err("Unsupported control proposal. No action attempted.".into());
+        }
+        if let Some(run) = &self.pilot {
+            crate::agent::application_ui::bind_pilot_number(call, run.turn.transfer().as_deref())?;
         }
         let (op, tail) = crate::agent::application_ui::Turn::action_steps(call)
             .map_err(|_| "Invalid action proposal. Nothing was dispatched.")?;
@@ -825,6 +858,17 @@ impl Interaction {
             .review_control(&self.window, &self.grant)
             .ok_or(EXPIRED)?;
         let protection = broker.gui_control().ok_or(EXPIRED)?;
+        let _marker = if let Some(run) = &self.pilot {
+            // Recheck after installing the review, so a Stop racing setup
+            // either invalidates this generation or latches this exact control.
+            run.check(self.hwnd)?;
+            if !protection.bind_pilot(run.anchor.clone(), run.panel) {
+                return Err(CHANGED.into());
+            }
+            Some(run.mark(&o, call)?)
+        } else {
+            None
+        };
         // The guide yields to this review only. A stop drops the ticket,
         // then waits for any synchronous operation already in progress.
         let result = tokio::select! {
@@ -836,6 +880,22 @@ impl Interaction {
             result = ctx.ui.control_observed(broker, &self.grant, &o, call) => result,
         };
         ctx.ui.wait_for_idle().await;
+        if let Some(run) = &self.pilot {
+            if op == "invoke" && protection.counts().0 > 0 {
+                run.turn.calculation(if protection.completed() {
+                    protection.pilot_number()
+                } else {
+                    None
+                });
+            }
+            run.turn.receipt(
+                op,
+                &tail,
+                protection.counts(),
+                protection.completed(),
+                result.as_deref().ok(),
+            );
+        }
         if result
             .as_ref()
             .is_ok_and(|receipt| receipt.starts_with("Partial workflow. Verified "))
@@ -880,15 +940,35 @@ impl Interaction {
             ..Default::default()
         })
     }
+    fn show_slide(&mut self, o: &Observation, index: Option<usize>) -> Result<Update, String> {
+        let book = self.drawing.as_mut().ok_or(EXPIRED)?;
+        let mut update = book.show(o, index.unwrap_or(book.index))?;
+        if self.pilot.is_some() {
+            // On Tick our click-through marker is already above the window.
+            // The shell checks hits again before keeping that marker visible.
+            if index.is_some() && !visual::visible(self.pilot.as_ref(), self.hwnd, o.frame)() {
+                return Err(visual::COVERED.into());
+            }
+            visual::describe(&mut update, o);
+        }
+        Ok(update)
+    }
+
     async fn execute(
         &mut self,
         ctx: &mut Context<'_>,
-        cmd: Command,
+        mut cmd: Command,
         signal: &mut watch::Receiver<u64>,
     ) -> Result<Update, String> {
         let Context {
             ui, broker, config, ..
         } = *ctx;
+        if let Some(run) = &self.pilot {
+            run.check(self.hwnd)?;
+            run.turn.authorize(&cmd)?;
+        } else if matches!(cmd, Command::PilotCapture) {
+            return Err(EXPIRED.into());
+        }
         if matches!(
             cmd,
             Command::Ask { .. } | Command::Inspect { .. } | Command::Discard
@@ -907,13 +987,15 @@ impl Interaction {
                     .into(),
             );
         }
-        if matches!(cmd, Command::Propose { .. }) && (!ctx.control || self.window.is_empty()) {
+        if matches!(cmd, Command::Propose { .. })
+            && (!ctx.control || (self.window.is_empty() && self.pilot.is_none()))
+        {
             return Err(
                 "Control needs --allow-ui-control and an approved inspection first.".into(),
             );
         }
-        if matches!(cmd, Command::Crop { .. }) && !broker.window_vision_enabled() {
-            return Err("Circle & explain needs --allow-window-vision at launch.".into());
+        if self.mode == Mode::Crop && !broker.window_vision_enabled() {
+            return Err("Visual guidance needs --allow-window-vision at launch.".into());
         }
         let progress = match cmd {
             Command::Propose { .. } | Command::Ask { image: false, .. } => {
@@ -945,6 +1027,7 @@ impl Interaction {
             | Command::Locate { .. }
             | Command::Changes
             | Command::Crop { .. }
+            | Command::PilotCapture
             | Command::Ask { .. } => {
                 self.drawing = None;
                 self.walk = None;
@@ -968,6 +1051,12 @@ impl Interaction {
         self.check(broker)?;
         if signal.has_changed().unwrap_or(true) {
             return Err(EXPIRED.into());
+        }
+        // Never send a declined inspection's objective in a subsequent request.
+        if let Some(run) = &self.pilot
+            && let Command::Propose { text } | Command::Ask { text, image: false } = &mut cmd
+        {
+            *text = run.turn.request(text, &mut self.continuation)?;
         }
         if self.mode == Mode::Controls
             && matches!(
@@ -1015,15 +1104,27 @@ impl Interaction {
                     )
                 }
             }
-            Command::Crop { area } => {
+            Command::PilotCapture | Command::Crop { .. } => {
                 self.image = None;
+                // Only Circle accepts an explicit region. Pilot always uses the approved client.
+                let area = match cmd {
+                    Command::Crop { area } => area,
+                    _ => o.frame,
+                };
                 let region = crop(&o, area)?;
-                if !shell::board::visible(self.hwnd, area) {
-                    return Err("Part of the selection is covered. Uncover the original window and circle the area again.".into());
+                let visible = visual::visible(self.pilot.as_ref(), self.hwnd, area);
+                if !visible() {
+                    return Err(if self.pilot.is_some() {
+                        visual::COVERED
+                    } else {
+                        "Part of the selection is covered. Uncover the original window and circle the area again."
+                    }.into());
                 }
-                let data = ui.guide_crop(broker, &self.window, o.frame, region).await?;
+                let data = ui
+                    .guide_crop(broker, &self.window, o.frame, region, visible)
+                    .await?;
                 self.check(broker)?;
-                if !shell::board::visible(self.hwnd, area) {
+                if !visible() {
                     return Err("The marked area is now obscured. Discarded.".into());
                 }
                 let raw = data
@@ -1038,13 +1139,18 @@ impl Interaction {
                     .as_str()
                     .ok_or(CHANGED)?
                     .to_owned();
+                self.check(broker)?;
                 self.image = Some(Preview {
                     url: url.clone(),
                     taken: Instant::now(),
                     site: Site::new(&o, area),
                 });
                 return Ok(Update {
-                    message: "Review this crop before sending. Keep the page still while J.A.R.V.I.S. draws.".into(),
+                    message: if self.pilot.is_some() {
+                        "Local preview only. Check the whole image for private content. Sending it with your question to ChatGPT needs a separate approval."
+                    } else {
+                        "Review this crop before sending. Keep the page still while J.A.R.V.I.S. draws."
+                    }.into(),
                     preview: Some(url),
                     ..Default::default()
                 });
@@ -1055,15 +1161,16 @@ impl Interaction {
                 }
                 let mut approval = None;
                 let mut site = None;
+                let mut captured_at = None;
                 let pixels = if image {
-                    let Preview {
-                        url,
-                        taken,
-                        site: captured,
-                    } = self.image.take().ok_or(EXPIRED)?;
-                    captured.check(&o)?;
-                    if taken.elapsed() > Duration::from_secs(90) {
-                        return Err(EXPIRED.into());
+                    let preview = self.image.take().ok_or(EXPIRED)?;
+                    preview.check(&o)?;
+                    if let Some(run) = &self.pilot {
+                        if !visual::visible(Some(run), self.hwnd, o.frame)() {
+                            return Err(visual::COVERED.into());
+                        }
+                        // Charge the shared budget without retaining this private question.
+                        run.turn.visual_request(&text)?;
                     }
                     let prompt = format!(
                         "Send the previewed crop from {} to OpenAI via ChatGPT ({}) once, with your question? Deny to discard.",
@@ -1074,18 +1181,30 @@ impl Interaction {
                             .as_deref()
                             .unwrap_or("configured model")
                     );
+                    let decision = broker.approve_window(
+                        &self.window,
+                        &self.grant,
+                        UiPurpose::Transmit,
+                        prompt,
+                    );
+                    let expires = (preview.taken + visual::PREVIEW_LIFETIME).into();
                     approval = Some(
-                        broker
-                            .approve_window(&self.window, &self.grant, UiPurpose::Transmit, prompt)
+                        tokio::time::timeout_at(expires, decision)
                             .await
+                            .map_err(|_| "Preview expired. Image discarded.")?
                             .map_err(|_| "Transmission denied or cancelled. Crop discarded.")?,
                     );
                     self.check(broker)?;
-                    if taken.elapsed() > Duration::from_secs(90) {
-                        return Err(EXPIRED.into());
+                    if self.pilot.is_some() {
+                        let fresh = ui
+                            .guide_inspect(broker, self.hwnd, Some(&self.window))
+                            .await?;
+                        preview.check(&fresh)?;
+                        self.check(broker)?;
                     }
-                    site = Some(captured);
-                    Some(url)
+                    captured_at = Some(preview.taken);
+                    site = Some(preview.site);
+                    Some(preview.url)
                 } else {
                     if self.image.is_some() {
                         return Err(EXPIRED.into());
@@ -1093,15 +1212,27 @@ impl Interaction {
                     None
                 };
                 let selected = selected_id(self.selected.as_ref(), &o)?;
-                let data = if pixels.is_some() {
+                let mut data = if pixels.is_some() {
                     json!({"question":text})
                 } else {
                     json!({"question":text,"prior":self.prior,"original_question":self.objective,"guide_progress":progress,"selected":selected,"controls":summary(&o),"partial":o.truncated})
                 };
+                if !image && let Some(run) = &self.pilot {
+                    data["pilot"] = run.turn.context();
+                }
                 let check = || {
                     self.check(broker)?;
-                    if approval.as_ref().is_some_and(|a| a.lease.loss().is_some()) {
+                    if approval.as_ref().is_some_and(|a| a.lease.loss().is_some())
+                        || captured_at.is_some_and(|t| t.elapsed() >= visual::PREVIEW_LIFETIME)
+                    {
                         return Err(EXPIRED.into());
+                    }
+                    if image
+                        && let Some(run) = &self.pilot
+                        && (run.anchor.pilot_client() != Some(o.frame)
+                            || !visual::visible(Some(run), self.hwnd, o.frame)())
+                    {
+                        return Err(visual::COVERED.into());
                     }
                     Ok(())
                 };
@@ -1124,19 +1255,28 @@ impl Interaction {
                 if let Some(site) = site {
                     if response.calls.is_empty() {
                         let answer = parse(response)?.answer;
+                        let message = if self.pilot.is_some() {
+                            let fresh = ui
+                                .guide_inspect(broker, self.hwnd, Some(&self.window))
+                                .await?;
+                            site.check(&fresh)?;
+                            check()?;
+                            format!("Uncertain visual interpretation · {answer}")
+                        } else {
+                            answer
+                        };
                         return Ok(Update {
-                            message: answer,
+                            message,
                             ..Default::default()
                         });
                     }
-                    let mut book = Illustration::parse(&response, site)?;
+                    let book = Illustration::parse(&response, site)?;
                     let fresh = ui
                         .guide_inspect(broker, self.hwnd, Some(&self.window))
                         .await?;
                     check()?;
-                    let update = book.show(&fresh, 0)?;
                     self.drawing = Some(book);
-                    return Ok(update);
+                    return self.show_slide(&fresh, Some(0));
                 }
                 let plan = parse(response)?;
                 if self.objective.is_empty() || (progress.is_none() && !plan.steps.is_empty()) {
@@ -1151,6 +1291,9 @@ impl Interaction {
                         .await?;
                     walk.tick(&fresh)?
                 };
+                if let Some(run) = &self.pilot {
+                    run.turn.answer(&walk.plan.answer);
+                }
                 self.prior = format!("{} — {}", text, walk.plan.answer);
                 if update.watching {
                     update.message = format!("{}\n{}", walk.plan.answer, update.message);
@@ -1158,13 +1301,8 @@ impl Interaction {
                 }
                 return Ok(update);
             }
-            Command::Slide { index } => {
-                return self.drawing.as_mut().ok_or(EXPIRED)?.show(&o, index);
-            }
-            Command::Tick if self.drawing.is_some() => {
-                let book = self.drawing.as_mut().ok_or(EXPIRED)?;
-                return book.show(&o, book.index);
-            }
+            Command::Slide { index } => return self.show_slide(&o, Some(index)),
+            Command::Tick if self.drawing.is_some() => return self.show_slide(&o, None),
             Command::Tick | Command::Skip => {
                 let walk = self.walk.as_mut().ok_or(EXPIRED)?;
                 let update = if matches!(cmd, Command::Skip) {
@@ -1186,7 +1324,17 @@ impl Interaction {
     }
 }
 pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut watch::Receiver<u64>) {
+    if let Some(turn) = &start.pilot
+        && (!turn.compatible(start.mode) || turn.attach(ctx.broker).is_err())
+    {
+        return;
+    }
     let mut state = Interaction {
+        pilot: start.pilot.clone().map(|turn| pilot::Run {
+            turn,
+            anchor: start.anchor.clone(),
+            panel: start.ink,
+        }),
         mode: start.mode,
         baseline: ControlView::default(),
         hwnd: start.hwnd,
@@ -1207,8 +1355,20 @@ pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut wat
     let (cancel, mut interrupt) = watch::channel(0);
     let session = async {
         loop {
+            let expiry = state
+                .image
+                .as_ref()
+                .map(|p| p.taken + visual::PREVIEW_LIFETIME);
             let request = tokio::select! {biased;
                 _=interrupt.changed()=>break,
+                _=async {
+                    if let Some(at) = expiry {
+                        tokio::time::sleep_until(at.into()).await
+                    }
+                }, if expiry.is_some() => {
+                    state.image = None;
+                    continue;
+                },
                 request=start.input.recv()=>request,
             };
             let Some(Request(cmd, tx)) = request else {
@@ -1222,11 +1382,21 @@ pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut wat
             if *interrupt.borrow() != 0 {
                 break;
             }
-            if result.as_ref().is_ok_and(|u| {
-                let guide = u.page.is_some().then_some(start.ink);
-                u.rect
-                    .is_some_and(|r| shell::board::marker_visible(start.hwnd, r, guide).is_err())
-            }) {
+            if let Some(turn) = &start.pilot
+                && let Ok(update) = &mut result
+            {
+                turn.decorate(update);
+            }
+            // Pilot can reposition around the target. Its shell checks visibility
+            // after placement, before showing a marker or accepting approval.
+            if start.pilot.is_none()
+                && result.as_ref().is_ok_and(|u| {
+                    let guide = u.page.is_some().then_some(start.ink);
+                    u.rect.is_some_and(|r| {
+                        shell::board::marker_visible(start.hwnd, r, guide).is_err()
+                    })
+                })
+            {
                 result = Err("Marked control is obscured. Move the guide and ask again.".into());
             }
             if result.is_err() {
@@ -1248,6 +1418,9 @@ pub(super) async fn run(mut start: Start, mut ctx: Context<'_>, signal: &mut wat
         _=&mut deadline=>true,
         _=&mut session=>false,
     };
+    if let Some(turn) = &start.pilot {
+        turn.cancel();
+    }
     broker.cancel_ui_turn();
     if stopping {
         // Let an already issued credential refresh finish atomic rotation.

@@ -18,9 +18,9 @@ let nextGesture = 0;
 type Props = {
   disabled: boolean;
   canHold: boolean;
-  voice: string;
+  voice?: string;
   problem: string;
-  connect: () => void;
+  connect?: () => void;
   dispatch: (action: "hold_start" | "hold_finish" | "hold_cancel", id: number) => void;
   focus: () => void;
   press: (pressed: boolean) => void;
@@ -48,7 +48,8 @@ export function OrbControl(props: Props) {
   function begin() {
     const g = gesture.current;
     const p = current.current;
-    if (!g?.held || g.started || p.disabled || document.hidden || p.voice !== "ready") return;
+    // A draft hold delegates readiness and early-release cancellation to Dictation.
+    if (!g?.held || g.started || p.disabled || document.hidden || (p.voice !== undefined && p.voice !== "ready")) return;
     g.started = true;
     p.dispatch("hold_start", g.id);
   }
@@ -57,7 +58,7 @@ export function OrbControl(props: Props) {
     const prev = current.current;
     current.current = props;
     if (props.disabled || (props.problem && props.problem !== prev.problem) ||
-        (props.voice !== prev.voice && !["connecting", "ready", "listening"].includes(props.voice))) end();
+        (props.voice !== prev.voice && !["connecting", "ready", "listening"].includes(props.voice ?? ""))) end();
     else if (props.voice === "ready") begin();
   });
   useLayoutEffect(() => {
@@ -90,7 +91,7 @@ export function OrbControl(props: Props) {
         const p = current.current;
         if (gesture.current !== g || p.disabled || !p.canHold || document.hidden) return;
         g.held = true;
-        if (p.voice === "off") p.connect();
+        if (p.voice === "off") p.connect?.();
         else begin();
       }, 450);
     }}

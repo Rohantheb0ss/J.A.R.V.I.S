@@ -37,9 +37,10 @@ enum Input {
     #[serde(skip_deserializing)]
     Dictate(Box<shell::speech::Request>),
     #[serde(skip_deserializing)]
-    Guide(guidance::Start),
+    Guide((guidance::Start, Option<watch::Sender<()>>)),
     #[serde(skip_deserializing)]
     GuideDecision {
+        input: Option<u32>,
         id: String,
         allow: bool,
     },
@@ -144,6 +145,11 @@ enum Event {
     PublicWeb {
         enabled: bool,
     },
+    VoiceApproval {
+        id: String,
+        preview: String,
+        seconds: u64,
+    },
     WebApproval {
         id: String,
         preview: String,
@@ -168,9 +174,17 @@ enum Event {
         seconds: u64,
         action: bool,
     },
+    #[serde(skip)]
+    GuideOwner(usize),
+    #[serde(skip)]
+    PilotMark {
+        ink: usize,
+        rect: Option<[i32; 4]>,
+    },
     GuideApproval {
         id: String,
         preview: String,
+        action: bool,
     },
     GuideEnded,
     #[serde(skip)]
@@ -297,16 +311,16 @@ pub(crate) struct Access {
     pub productivity: bool,
 }
 impl Access {
-    fn desktop_status(self, view: &View, chrome: bool) {
+    fn desktop_status(self, view: &View, blocked: bool) {
         let (state, message) = if !self.control || !self.inspection || !self.details {
             (
                 "disabled",
                 "Launch with system details, UI inspection and UI control to request actions.",
             )
-        } else if chrome {
+        } else if blocked {
             (
                 "blocked",
-                "Disconnect Chrome in Settings or turn off Public web in Tools before requesting desktop control in main chat.",
+                "Finish pairing or turn off Public web in Tools before requesting desktop control.",
             )
         } else {
             (
@@ -332,6 +346,9 @@ impl Access {
     }
 
     fn enable(self, broker: &crate::permissions::Permissions) {
+        if self.folders && self.details {
+            broker.enable_gui_folders();
+        }
         if self.folders || self.google {
             broker.enable();
         }
@@ -564,7 +581,11 @@ impl Dialog {
                     crate::terminal::safe_text(&n.summary).into_owned()
                 };
                 self.0 = Some((id.clone(), n.code));
-                view(Event::GuideApproval { id, preview });
+                view(Event::GuideApproval {
+                    id,
+                    preview,
+                    action: broker.gui_control().is_some(),
+                });
             } else {
                 broker.decide(n.code, false);
             }
@@ -574,12 +595,22 @@ impl Dialog {
             && broker.google_pending(n.code)
             && (!n.multiline || broker.google_writes());
         let web = n.permission.is_none() && broker.web_enabled() && broker.web_pending(n.code);
+        let voice = n.permission.is_none() && broker.voice_pending(n.code);
         let chrome = chrome::preview(&n, broker);
-        if (google || web || chrome.is_some() || (folders && metadata_only(&n)))
+        if (google || web || voice || chrome.is_some() || (folders && metadata_only(&n)))
             && let Some(random) = crate::permissions::random::<16>()
         {
             let id = format!("{:032x}", u128::from_le_bytes(random));
             self.0 = Some((id.clone(), n.code));
+            if voice {
+                activity(view, "permission", "Voice task approval requested");
+                view(Event::VoiceApproval {
+                    id,
+                    preview: n.summary,
+                    seconds: n.valid_seconds,
+                });
+                return;
+            }
             if web {
                 activity(view, "permission", "Public web approval requested");
                 view(Event::WebApproval {
@@ -768,10 +799,7 @@ async fn serve(
                         session = google.chat(&config, exa.clone());
                         chrome_context = None;
                         view(Event::ProfileChanged);
-                        google.desktop_status(
-                            &view,
-                            broker.browser_enabled() || broker.web_enabled(),
-                        );
+                        google.desktop_status(&view, broker.web_enabled());
                     } else {
                         view(Event::Error {
                             message: "Could not change profiles.",
@@ -792,10 +820,7 @@ async fn serve(
                         session = google.chat(&config, exa.clone());
                         chrome_context = None;
                         view(Event::ProfileChanged);
-                        google.desktop_status(
-                            &view,
-                            broker.browser_enabled() || broker.web_enabled(),
-                        );
+                        google.desktop_status(&view, broker.web_enabled());
                     } else {
                         view(Event::Error {
                             message: "ChatGPT sign-in cancelled or unsuccessful. Check your connection and try again.",
@@ -834,7 +859,6 @@ async fn serve(
                     )
                     .await;
                     broker.end_guidance(folders || google.google);
-                    view(Event::GuideEnded);
                 } else if let Foreground::Prompt(text, images, previous, checkpoint, main_chat) =
                     message
                 {
@@ -852,8 +876,11 @@ async fn serve(
                             .as_ref()
                             .is_none_or(|(last, _)| !last.ptr_eq(&current))
                         {
-                            chrome_context =
-                                Some((current, conversation::Session::paired(&config, broker)));
+                            let mut paired = conversation::Session::paired(&config, broker);
+                            if google.inspection && details {
+                                paired.allow_gui_ui();
+                            }
+                            chrome_context = Some((current, paired));
                         }
                         &mut chrome_context.as_mut().unwrap().1
                     } else {
@@ -975,9 +1002,11 @@ async fn serve(
         });
         let controls = async {
             let mut dictation: Option<std::pin::Pin<Box<dyn Future<Output = ()>>>> = None;
-            let mut last_chrome = None;
+            let mut last_blocked = None;
             let mut speaking = false;
             let mut guiding = None;
+            let mut pilot: Option<guidance::PilotTurn> = None;
+            let mut retirement = None;
             let mut quick_prior: Option<Option<crate::task::TaskId>> = None;
             let mut scheduled: Option<tokio::task::JoinHandle<crate::error::Result<bool>>> = None;
             let latest = || {
@@ -993,9 +1022,13 @@ async fn serve(
                         && pairing.is_none()
                         && broker.chrome().is_none_or(|pipe| pipe.active())
                 });
-                let chrome = pairing.is_some() || broker.browser_enabled() || broker.web_enabled();
-                if last_chrome.replace(chrome).is_some_and(|old| old != chrome) {
-                    google.desktop_status(&view, chrome);
+                let blocked = pairing.is_some() || broker.web_enabled();
+                if last_blocked
+                    .replace(blocked)
+                    .is_some_and(|old| old != blocked)
+                    && google.control
+                {
+                    google.desktop_status(&view, blocked);
                 }
                 tokio::select! {
                     biased;
@@ -1038,7 +1071,12 @@ async fn serve(
                             && let Some(task)=snapshot(&manager,id.as_str(),true) {
                             view(task);
                         }
-                        if guiding.is_some(){dictation=None;}
+                        if guiding.is_some(){
+                            dictation=None;
+                            pilot=None;
+                            view(Event::GuideEnded);
+                            drop(retirement.take());
+                        }
                         busy=false;speaking=false;connecting=false;guiding=None;view(Event::Busy{active:false});
                         if let Some(Some(launch))=completed && !manager.has_active(){view(Event::OpenGuide(launch));}
                     }
@@ -1047,6 +1085,7 @@ async fn serve(
                             chrome::Pairing::check(&mut pairing,broker,&view);
                         } else if let Some(pipe)=broker.chrome() && !pipe.connected(){
                             if pipe.active() {
+                                if let Some(turn)=&pilot {turn.cancel();}
                                 pipe.revoke();
                                 manager.cancel_all();
                                 if busy && scheduled.is_none(){stop.send_modify(|v|*v+=1);}
@@ -1124,7 +1163,7 @@ async fn serve(
                             if let Some(control) = broker.gui_control() && control.armed() {
                                 takeover::status(&view,"executing","Move the mouse to take control.");
                             } else {
-                                google.desktop_status(&view,chrome);
+                                google.desktop_status(&view,blocked);
                             }
                             let saved = crate::voice::GeminiKey::saved();
                             let gemini_saved = matches!(saved, Ok(Some(_)));
@@ -1145,9 +1184,10 @@ async fn serve(
                                 dictation=Some(Box::pin(request.run(gemini_key.clone())));
                             }
                         }
-                        Some(Input::Guide(mut start))=>{
-                            dictation=None;
-                            let blocked=if !google.inspection || !details {
+                        Some(Input::Guide((mut start, done)))=>{
+                            let blocked=if start.pilot.as_ref().is_some_and(|turn| !turn.compatible(start.mode) || dictation.is_some() || *start.stop.borrow()) {
+                                Some("Finish dictation or reopen Pilot before inspecting.")
+                            }else if !google.inspection || !details {
                                 Some("Live guidance needs --allow-system-details and --allow-ui-inspection at launch.")
                             }else if broker.web_enabled(){
                                 Some("Turn off public web in Tools before starting desktop guidance.")
@@ -1167,17 +1207,23 @@ async fn serve(
                                 }
                                 continue;
                             }
+                            dictation=None;
                             let mode=start.mode;
+                            let owner=start.ink;
+                            let turn=start.pilot.clone();
                             if messages.try_send(Foreground::Guide(start)).is_err() {
                                 broker.end_guidance(folders || google.google);
                                 continue;
                             }
+                            pilot=turn;
+                            retirement=done;
+                            view(Event::GuideOwner(owner));
                             guiding=Some(mode);
                             busy=true;view(Event::Busy{active:true});
                         }
-                        Some(Input::GuideDecision{id,allow})=>{
+                        Some(Input::GuideDecision{id,allow,input})=>{
                             if guiding.is_some() && dialog.0.as_ref().is_some_and(|(_,code)|broker.guide_pending(*code))
-                                && let Some(code)=dialog.take(&id){broker.decide_guide(code,allow);}
+                                && let Some(code)=dialog.take(&id){broker.decide_guide_at(code,allow,input);}
                         }
                         Some(Input::Decide{..}) if guiding.is_some()=>{}
                         Some(Input::Decide{id,allow})=>{
@@ -1206,6 +1252,7 @@ async fn serve(
                             let forgotten=chrome::forget();
                             pairing=None;
                             if let Some(pipe)=broker.chrome(){
+                                if let Some(turn)=&pilot {turn.cancel();}
                                 pipe.revoke();
                                 manager.cancel_all();
                                 if busy && scheduled.is_none(){stop.send_modify(|v|*v+=1);}
@@ -1220,6 +1267,7 @@ async fn serve(
                             view(toolbox.handle(&config,&actions,controls::Command::StopAutomation{}));
                         }
                         Some(Input::Cancel|Input::Revoke)=>{
+                            if let Some(turn)=&pilot {turn.cancel();}
                             if toolbox.schedules.active(){
                                 toolbox.schedules.clear();
                                 view(toolbox.schedule_status(&config));
@@ -1266,7 +1314,8 @@ async fn serve(
                         Some(Input::Voice|Input::Video(_)|Input::Ask{..}|Input::Workflow{..}|Input::System|Input::Folder{..}) if dictation.is_some()=>view(Event::Error{message:"Finish or cancel dictation first."}),
                         Some(Input::QuickAsk{..}) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::QuickRejected),
                         Some(_) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::Error{message:"Finish or cancel Chrome pairing in Settings."}),
-                        Some(Input::Voice|Input::Folder{..}) if broker.browser_enabled()=>view(Event::Error{message:"Disconnect Chrome in Settings to resume voice and folders."}),
+                        Some(Input::Folder{..}) if !folders || !details=>view(Event::Error{message:"Folder review needs system details and folder metadata access at launch."}),
+                        Some(Input::Voice|Input::Folder{..}) if broker.browser_enabled() && !broker.chrome().is_some_and(|c|c.connected())=>view(Event::Error{message:"Wait for Chrome to finish reconnecting."}),
                         Some(Input::QuickAsk{ref text,..}) if busy || text.trim().is_empty() || text.len()>16384 || manager.has_active()=>view(Event::QuickRejected),
                         Some(_) if busy=>view(Event::Error{message:"Finish or cancel the current turn first."}),
                         Some(Input::Toolbox{request:controls::Command::Schedules{..}}) if !google.productivity=>
@@ -1374,7 +1423,7 @@ async fn serve(
                         Some(Input::Ask{..}|Input::QuickAsk{..}|Input::Voice)=>{
                             let mut quick=None;
                             let message=match command{
-                                Some(Input::Ask{text,images})=>{google.desktop_status(&view,chrome);Foreground::Prompt(text,images,None,None,true)}
+                                Some(Input::Ask{text,images})=>{google.desktop_status(&view,blocked);Foreground::Prompt(text,images,None,None,true)}
                                 Some(Input::QuickAsk{text,previous})=>{
                                     quick=Some((text.clone(),latest()));
                                     Foreground::Prompt(text,Vec::new(),previous,None,false)
@@ -1394,7 +1443,7 @@ async fn serve(
                         Some(Input::System|Input::Folder{..}) if details=>{
                             let plan=match command{
                                 Some(Input::System)=>Ok(worker::system_demo()),
-                                Some(Input::Folder{path}) if folders && path.len()<=1024=>worker::folder_plan(&path,true),
+                                Some(Input::Folder{path}) if path.len()<=1024=>worker::folder_plan(&path,true),
                                 _=>Err("Folder access unavailable")
                             };
                             if plan.ok().and_then(|plan|actions.submit_workflow(&mut actions.begin_turn(),plan).ok()).is_none(){
@@ -1404,6 +1453,9 @@ async fn serve(
                         _=>view(Event::Error{message:"This capability is not enabled."}),
                     }
                 }
+            }
+            if let Some(turn) = pilot {
+                turn.cancel();
             }
             drop(dictation);
             if let Some(control) = broker.gui_control() {

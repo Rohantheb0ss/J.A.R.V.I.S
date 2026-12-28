@@ -12,7 +12,9 @@ async function windowComponent() {
   switch (label) {
     case "quick": return QuickAsk;
     case "pointer": return (await import("./Guide")).Pointer;
-    case "ink": return (await import("./Ink")).InkWindow;
+    case "ink": return location.hash === "#pilot"
+      ? (await import("./Pilot")).Pilot
+      : (await import("./Ink")).InkWindow;
     case "diagram": return (await import("./Diagram")).DiagramWindow;
     default: return (await import("./App")).App;
   }

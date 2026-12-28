@@ -1,6 +1,10 @@
 # Development roadmap
 
-The local [combined desktop experiment](combined-desktop.md) brings these changes together on the optimization baseline for Windows acceptance. Keep all four source branches until explicit retirement approval. No main integration or release is implied.
+## Local Pilot experiment
+
+Pilot now supports interrupting work to dictate a reviewed correction, switching one approved window at a time, a verified Calculator-to-empty-editor handoff and single-image visual guidance. See the [walkthrough](guidance.md#pilot-on-windows) and [verification](verification.md#pilot-mode). Live microphone, real app patterns, physical takeover, mixed monitors and authenticated visual answers still need owner checks. Continuous streaming, unreviewed voice actions, pixel-driven control and unattended switching remain outside scope.
+
+The local [combined desktop experiment](combined-desktop.md) brings these changes together on the optimization baseline for Windows acceptance. Paired Gemini 4 Live delegation supports locally reviewed read-only reasoning and basic readings. Live voice acceptance with Chrome connected is pending. Keep all four source branches until explicit retirement approval. No main integration or release is implied.
 
 The isolated [GUI desktop control experiment](guidance.md#desktop-control-and-takeover) extends 11B's existing UI Automation actions to main chat with exact confirmation and physical takeover. Owner acceptance of the GUI and real-device interruption is pending. No global input injection or automatic resume is planned in this milestone.
 

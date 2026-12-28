@@ -11,13 +11,35 @@ use crate::{
 use windows_sys::Win32::{
     Foundation::{POINT, RECT},
     Graphics::Gdi::ClientToScreen,
-    UI::WindowsAndMessaging::GetClientRect,
+    UI::WindowsAndMessaging::{
+        GetClientRect, GetForegroundWindow, GetWindowThreadProcessId, IsWindowVisible,
+        SetForegroundWindow,
+    },
 };
 
 /// Kept in the native overlay state only. Includes process creation time,
 /// frame class, thread and hosted child identity, never a webview-supplied ID.
-#[derive(Clone)]
+#[derive(Clone, PartialEq, Eq)]
 pub(crate) struct Anchor(InspectionTarget);
+
+// The normal shell cannot pin our own windows. In a test the only exception is
+// this exact disposable fixture, retained across the worker's blocking calls.
+#[cfg(test)]
+static PILOT_FIXTURE: Mutex<Option<crate::agent::visual::TestFixture>> = Mutex::new(None);
+
+#[cfg(test)]
+pub(crate) fn pilot_fixture() -> (Anchor, impl Drop) {
+    struct Owned;
+    impl Drop for Owned {
+        fn drop(&mut self) {
+            PILOT_FIXTURE.lock().unwrap().take();
+        }
+    }
+    let fixture = crate::agent::visual::TestFixture::start(&ToolCancellation::default()).unwrap();
+    let anchor = Anchor(InspectionTarget::fixture(&fixture));
+    assert!(PILOT_FIXTURE.lock().unwrap().replace(fixture).is_none());
+    (anchor, Owned)
+}
 
 impl Anchor {
     pub(crate) fn named(exe: &str) -> Option<Self> {
@@ -35,6 +57,98 @@ impl Anchor {
     pub(crate) fn current(&self) -> Option<usize> {
         let hwnd = self.0.capture_frame(&ToolCancellation::default()).ok()?;
         (unsafe { IsIconic(hwnd) } == 0).then_some(hwnd as usize)
+    }
+
+    pub(crate) fn pilot_client(&self) -> Option<[i32; 4]> {
+        let _dpi = PhysicalCoordinates::enter().ok()?;
+        self.current()?;
+        vision::check_apps(&self.0).ok()?;
+        client_frame(&self.0).ok()
+    }
+
+    pub(crate) fn label(&self) -> Option<String> {
+        self.current()?;
+        vision::check_apps(&self.0).ok()?;
+        let content = self.0.content().ok()?;
+        let app = content.app_name()?;
+        Some(format!(
+            "{} · PID {}",
+            safe_text(&app),
+            content.process_id()
+        ))
+    }
+
+    pub(crate) fn foreground(&self) -> bool {
+        #[cfg(test)]
+        if self.is_fixture() {
+            return true;
+        }
+        self.current()
+            .is_some_and(|hwnd| unsafe { GetForegroundWindow() } as usize == hwnd)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn is_fixture(&self) -> bool {
+        PILOT_FIXTURE.lock().unwrap().as_ref().is_some_and(|f| {
+            f.identity
+                .window()
+                .is_ok_and(|h| self.current() == Some(h as usize))
+        })
+    }
+
+    pub(crate) fn active_for_pilot(&self, panel: usize) -> bool {
+        #[cfg(test)]
+        if self.is_fixture() {
+            return panel == 0;
+        }
+        if !self.owns_panel(panel) {
+            return false;
+        }
+        self.current().is_some_and(|target| {
+            let foreground = unsafe { GetForegroundWindow() } as usize;
+            foreground == target || foreground == panel
+        })
+    }
+
+    pub(crate) fn owns_panel(&self, panel: usize) -> bool {
+        #[cfg(test)]
+        if self.is_fixture() {
+            return panel == 0;
+        }
+        let mut pid = 0;
+        panel != 0
+            && unsafe {
+                GetWindowThreadProcessId(panel as HWND, &mut pid) != 0
+                    && pid == std::process::id()
+                    && IsWindowVisible(panel as HWND) != 0
+            }
+    }
+
+    /// Only return focus from this exact, still-visible local panel. A different
+    /// foreground window is an interruption, never permission to follow it.
+    pub(crate) fn restore_from(&self, panel: usize, allowed: impl FnOnce() -> bool) -> bool {
+        #[cfg(test)]
+        if self.is_fixture() {
+            return panel == 0 && allowed();
+        }
+        let Some(hwnd) = self.current() else {
+            return false;
+        };
+        if !self.owns_panel(panel) || vision::check_apps(&self.0).is_err() {
+            return false;
+        }
+        if !allowed() {
+            return false;
+        }
+        let foreground = unsafe { GetForegroundWindow() } as usize;
+        if foreground == panel {
+            unsafe { SetForegroundWindow(hwnd as HWND) };
+        }
+        foreground == panel || foreground == hwnd
+    }
+
+    pub(super) fn matches(&self, target: &InspectionTarget) -> bool {
+        self.0 == *target && self.current().is_some()
     }
 }
 
@@ -99,6 +213,13 @@ impl Session {
             tokio::time::timeout(
                 turn.timeout,
                 self.registry.blocking(None, move |cancel| {
+                    #[cfg(test)]
+                    if let Some(fixture) = PILOT_FIXTURE.lock().unwrap().as_ref()
+                        && fixture.identity.window()? as usize == hwnd
+                    {
+                        cancel.check()?;
+                        return Ok(windows.fixture_alias(fixture));
+                    }
                     windows.guide_alias(hwnd as HWND, &cancel)
                 }),
             )
@@ -183,8 +304,9 @@ impl Session {
         window: &str,
         frame: [i32; 4],
         crop: [u32; 4],
+        visible: impl FnOnce() -> bool + Send + 'static,
     ) -> Result<String, String> {
-        self.capture_selection(broker, window, frame, crop)
+        self.capture_selection(broker, window, frame, crop, visible)
             .await
             .map_err(|e| e.to_string())
     }
@@ -195,6 +317,7 @@ impl Session {
         window: &str,
         frame: [i32; 4],
         crop: [u32; 4],
+        visible: impl FnOnce() -> bool + Send + 'static,
     ) -> ToolResult<String> {
         let mut turn = self.guidance_turn(broker)?;
         if !broker.window_vision_enabled() {
@@ -251,6 +374,11 @@ impl Session {
                     helper::screen(&target, &runtime, &cancel, deadline)?;
                     if client_frame(&target)? != frame {
                         return Err(ToolError::StaleTarget);
+                    }
+                    if !visible() {
+                        return Err(ToolError::Unsupported(
+                            "Uncover the selection and move the panel away before capture.",
+                        ));
                     }
                     let mut png = pixels::capture_region(&target, size, &cancel, Some(crop))?;
                     helper::screen(&target, &runtime, &cancel, deadline)?;
@@ -380,14 +508,15 @@ mod tests {
                         .iter()
                         .any(|n| n["automation_id"] == "104" && n["name"].is_string())
                 );
-                let crop = || session.guide_crop(&broker, &window, first.frame, [0, 0, 64, 64]);
+                let crop =
+                    || session.guide_crop(&broker, &window, first.frame, [0, 0, 64, 64], || true);
                 assert!(crop().await.is_err());
                 broker.enable_window_vision();
                 let mut moved = first.frame;
                 moved[0] += 1;
                 assert!(
                     session
-                        .guide_crop(&broker, &window, moved, [0, 0, 64, 64])
+                        .guide_crop(&broker, &window, moved, [0, 0, 64, 64], || true)
                         .await
                         .is_err()
                 );
@@ -402,6 +531,11 @@ mod tests {
                     broker.cancel_ui_turn();
                 });
                 assert!(cancelled.is_err());
+                let (covered, ()) = tokio::join!(
+                    session.guide_crop(&broker, &window, first.frame, [0, 0, 64, 64], || false),
+                    decide(true)
+                );
+                assert!(covered.unwrap_err().contains("Uncover"));
                 let (approved, ()) = tokio::join!(crop(), decide(true));
                 assert!(approved.unwrap().starts_with("data:image/png;base64,iVBOR"));
                 // Local capture approval never carries over to transmission.

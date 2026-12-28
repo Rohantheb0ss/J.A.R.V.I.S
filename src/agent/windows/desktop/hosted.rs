@@ -43,7 +43,7 @@ pub(super) struct Summary {
 
 impl InspectionTarget {
     #[cfg(test)]
-    pub(super) fn fixture(owned: &crate::agent::visual::TestFixture) -> Self {
+    pub(in crate::agent) fn fixture(owned: &crate::agent::visual::TestFixture) -> Self {
         let hwnd = owned.identity.window().unwrap();
         let frame = PinnedWindow::fixture(owned.identity, hwnd).unwrap();
         Self {

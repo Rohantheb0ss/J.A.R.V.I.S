@@ -1,5 +1,100 @@
 # Verification status
 
+## Windows build switching and Chrome reconnect
+
+- PowerShell 7 `./tests/desktop-stage.ps1` passed with a disposable linked worktree, A → B → A switching, shortcut validation, a stale digest and a competing installation lock. Windows also invoked a generated shortcut in a disposable repository with the GUI launch argument removed and staged the expected fixture. Real Pilot → Combined → Pilot staging at the shared path also passed SHA-256 checks and `gui --help` on each switch (nine preview flags).
+- The Windows reconnect regression exercised three successive application processes using images staged from two directories, one retained relay, real local pipes and DPAPI with a synthetic peer. Focused desktop Chrome tests passed 21, failed 0, ignored 1. The locked single-thread desktop suite passed 635, failed 0, ignored 35 in the disposable verification checkout. Formatting and desktop all-target Clippy with warnings denied passed. Both Chrome extension suites passed 17 tests in total with no failures or skips.
+- Live acceptance remains separate. Quit the GUI, open a named shortcut, opt into reconnect and pair once at the shared path. Keep that profile open, quit and use the other shortcut, then switch back. Expect **Connected** without another code and fresh approvals for tab access and actions. Disconnect or revoke and confirm that restarting does not restore access. These checks use the owner’s extension and were not automated.
+
+## Pilot mode
+
+### Voice steering, window handoff and visual guidance · local experiment
+
+Windows MSVC, Rust 1.100.1, Node 24.14.1, PowerShell 7.7.0. Continued the existing dirty Pilot worktree on `ca6f5dc`. Locked offline builds shared one target with dev symbols and incremental compilation disabled. Rust tests used one thread and the disposable location outside the protected worktree (311 files and current frontend assets byte checked for the desktop run). The independent review led to checks for stale drafts, microphone ownership during selection, provisional event routing, expired transmission review, numeric substitution and stale continuation across windows.
+
+| Check | Passed | Failed | Ignored |
+|---|---:|---:|---:|
+| Default Rust | 491 | 0 | 35 |
+| Desktop Rust, including integration tests | 646 | 0 | 35 |
+| Pilot, guidance, takeover, voice and paired subset of desktop | 121 | 0 | 3 |
+| Frontend, 18 files | 228 | 0 | 0 |
+| Chrome | 17 | 0 | 0 |
+
+Both builds, both all-target Clippy runs with warnings denied, formatting, TypeScript, Vite and the disposable Windows staging regression passed. Vite still warns about large chunks. Checked the Pilot dependency path, bundled assets and nine flags from the compiled GUI help. Desktop EXE 35,240,960 bytes, shared target 2,161,347,699 bytes. The earlier Pilot measurements below predate these changes.
+
+* Owned Win32 test windows and simulated provider responses exercised the approval path, a stopped sequence and late results. The transfer fixture simulated a verified Calculator number, retired one window, checked stale references, denied a revoked write and verified real UIA insertion into a second same-title blank edit. The visual fixture used an owned client, fixture visibility override and mock vision response. Denial of capture or transmission made zero image requests. The accepted case used a single 21,503-byte serialized request and reported uncertainty. No live account, user-app capture, user audio or external action was used in these tests.
+* In a local Edge preview with synthetic bridge data, inspected idle, approval, partial dictation, picker and image review at 410 × 366 (1×) and 320 × 240 (1.5× with reduced motion). No off-panel controls in these ten states. Long content scrolls. This does not verify real-device mic timing, window placement or foreground behavior.
+* Three standalone Windows test invocations each, milliseconds including process startup and teardown. Before → after (after compilation): mock serve 2484/1203/1126 → 1708/1588/1635, empty edit 607/602/551 → 803/827/728, interrupted sequence 646/646/647 → 809/806/803. New two-window fixture 1286/1313/1313, capture/deny/share fixture 2459/2511/2480. These include UIA, mock decisions and assertions, not an isolated switch time. During a separate pass overlapping compilation, two local preview preparations took 513 and 514 ms. Four mock requests and one dispatch in the serve test, serialized bytes 5329/6271/6305/6341 → 5805/6747/6781/6822. Extra handoff instructions and evidence cost bytes. No token or speed benefit inferred.
+* Stop signal 0.4–40.8 µs (16 Rust session samples). Simulated blocked worker, 12 trials from trip start to next dispatch rejection 0.5–3.7 µs, released thread joined by 47.4–135.5 µs. Excludes the hold threshold, IPC, network, approvals and real application retirement. The actual native call can take longer and may finish. No automatic rerun.
+* One standalone three-test process during compilation, 53 process samples about 80 ms apart including startup. Observed peak working set 38,563,840 bytes, 18 threads, 357 handles and 4.80 CPU seconds over 5.18 seconds. Previous idle GUI host, three one-second intervals, 40,574,976 working-set bytes, 23 threads, 401 handles and no measured CPU increase. These exclude WebView child processes. No long-run leak, GPU, live audio or comparative speed claim.
+
+The new GUI opened from the shared Pilot shortcut with all nine supported owner flags and SHA-256 `CBED82B9B0F359D896F30F349826C4898BDF41A0E5EA7D6C646C320D1F4AC867`, matching the built executable. Combined's shortcut digest was unchanged. After startup three one-second samples of the new GUI host showed 40,595,456 working-set bytes, 23 threads, 369 handles and no measured CPU increase. The old app showed a local session and disconnected Chrome. Window occlusion made visual verification unreliable. Automatic review blocked a hotkey test. New-session Chrome status, Quick Ask, Pilot activation and pairing remain unverified.
+
+Pending [owner checks](guidance.md#owner-check) include live partial speech timing, physical interruption, real Calculator and Notepad pattern support, authenticated answers, overlay exclusion and mixed-DPI changes.
+
+### Earlier single-window baseline
+
+Local Windows MSVC experiment on `experiment/pilot-mode`, based on combined `ca6f5dc443a0c53853f0a8547f42d8cd6634b8f0` plus all 23 unstaged combined edits. The original checkout's branch, status, 301 file hashes and local instructions matched its pre-work snapshot. No source commit, merge or publication. See [owner checks](guidance.md#owner-check).
+
+Rust 1.100.1, Node 24.14.1. Used locked offline Cargo, one test thread, no debug symbols or incremental compilation and one reusable target. The protected worktree is under .codex. Rust tests ran from a disposable copy outside that path with the same 307 source files and built assets, byte checked. Formatting, lint, frontend, extension and builds ran from Pilot. No ignored checks were enabled.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Pilot, Guide, takeover, voice and paired subset (included below) | 110 | 0 | 3 |
+| Rust desktop (630 unit + 5 integration) | 635 | 0 | 35 |
+| Rust default (486 unit + 5 integration) | 491 | 0 | 35 |
+| Vitest, 17 files | 216 | 0 | 0 |
+| Node Chrome session and ratings | 17 | 0 | 0 |
+
+Formatting, both all-target Clippy runs with warnings denied, TypeScript, Vite and both Windows builds passed. Verified `gui --help`, the Pilot Rust dependency path and the bundled Pilot and App assets. The desktop development binary is 35,130,880 bytes. The shared Cargo directory was 2,158,334,052 bytes after both builds.
+
+The first owned UIA run found mismatched physical and virtual rectangles at 125% scaling. Dispatch now enters the same per-monitor DPI context as the observation. The final run includes exact empty-edit readback, interrupted calls, stale ticket rejection and all 15 Pilot-specific Rust cases. The mock native provider drives the real desktop serve loop and approval events against an owned window. It covers denied inspection, a new approved objective, rejected stale decisions, one verified button press and a cancelled late proposal. It uses simulated local decisions and input. The controlled pause between calls is test-only. Calculator operand checks for 172 × 48 and final display validation are deterministic fixtures, separate from the live app.
+
+The independent review led to tests and fixes for the Resume sentinel, excluding declined goals from later model requests, distinguishing an Equals result from an unchanged operand, stale UI notifications and Stop shortcut display. The native review now samples the Windows input time before panel placement and checks it after arming. Neither the real hardware response time nor the interval between physical release and receipt of the native command is established by simulated input.
+
+### Pilot measurements
+
+Three sequential launches per owned Windows test binary filter, elapsed milliseconds including process and fixture startup, outside compilation. These are local workflow samples, not per-action latencies.
+
+| Filter | Combined | Pilot |
+| --- | --- | --- |
+| Exact desktop approval and takeover | 2062, 2032, 2030 | 1966, 1969, 2014 |
+| Prevent the next dispatch with a held call | 58, 49, 46 | 52, 49, 50 |
+| Shortcut conflict and release | 45, 43, 41 | 44, 40, 46 |
+| Pilot desktop serve workflow | — | 1641, 1658, 1701 |
+| Pilot empty editor | — | 880, 836, 832 |
+| Pilot inter-call takeover | — | 897, 916, 881 |
+
+A separate pass during compilation took 3429–3524 ms for the exact desktop fixture. Do not interpret the differences as a demonstrated speedup. The Pilot serve test made four mocked requests of 5329, 6271, 6305 and 6342 serialized bytes with one native dispatch. No live token counts or model latency were measured.
+
+Headless Edge, built bundle, mock IPC and synthetic content at 410 × 326 CSS pixels (1×) and 320 × 240 (1.5×, reduced motion). Prompt focus and approval controls fit both. At 410 × 326 the median / p95 requestAnimationFrame interval was 16.69 / 16.80 ms at idle (51 intervals) and 16.70 / 16.80 ms with simulated level events (101 intervals). This measures browser scheduling only. No microphone or GPU benchmark.
+
+Windows launch with all nine owner flags returned a window handle after 991 ms in one sample. Ctrl+Alt+P from the main J.A.R.V.I.S. window produced a Pilot title after 298 and 377 ms including automation and enumeration, without measuring editable readiness. Escape closed the first panel. Ctrl+Alt+Space opened Quick Ask in the new build. The previous combined app showed Chrome connected. Pilot last showed Local session. Reconnect checks the executable path, so a different checkout may need fresh pairing. No account or approval was granted.
+
+Four native process samples about two seconds apart excluded WebView2 children. Combined recorded 37.9 MiB working set, 26–27 threads, 398 handles and 0 ms additional CPU time over 6122 ms. Pilot recorded 49.3–49.4 MiB, 31 threads, 602–626 handles and 94 ms additional CPU time over 6115 ms. These were different process ages and panel states on an occupied laptop. This is not an isolated measure of overlay cost.
+
+Pending owner acceptance includes foreground restoration, native visual placement across monitors, live emergency stop, hardware takeover, Calculator, Notepad editor compatibility, Gemini dictation, provider-driven steering and extension pairing. No real provider, credentials, private application operations, or user recordings were used in automated tests.
+
+## Combined desktop with Chrome connected and voice delegation
+
+Local changes on `experiment/combined-desktop` after `ca6f5dc`. Windows x64 MSVC, Rust 1.100.1 and Node 24.14.1. Locked offline Rust tests used a byte-verified disposable copy outside the protected .codex tree, one test thread and the shared Cargo target. Builds and lint ran from the combined worktree.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Voice, paired routing, scopes and takeover subset | 64 | 0 | 3 |
+| Desktop Rust | 620 (615 unit + 5 integration) | 0 | 35 |
+| Default Rust | 491 (486 unit + 5 integration) | 0 | 35 |
+| Vitest | 202 in 16 files | 0 | 0 |
+| Chrome session and Ratings | 17 | 0 | 0 |
+
+Formatting, both all-target Clippy runs with warnings denied, both Windows builds, TypeScript and Vite passed. Existing Vite chunk warnings remain. Tests used a simulated extension peer and model, an owned Windows UI Automation window and temporary folders. They cover paired Gemini delegation gating, orb and microphone controls, scoped folder approval, denial, cancellation, revocation, local-only task details, isolated desktop routing and takeover.
+
+The paired voice fixture queued a calculation, awaited review and returned 8,256 through a mock native model. Injected browser and file permission calls failed. Tests covered fresh approval for a revision, denial, cancellation, revocation, replay, unsupported providers and other sessions' task IDs. Only the approved objective reached the executor. The first focused run caught obsolete revision wording. The final setup test checks the exact five Gemini functions and the fresh approval requirement.
+
+Local smoke check: verified the combined GUI assets, `gui --help` and all nine capability flags on the launched process. Chrome reconnected automatically. Ctrl+Alt+Space opened Quick Ask and Escape dismissed it. No live inference, microphone or external action was requested for this check.
+
+Owner check: leave Chrome connected. Start Gemini 4 Live with the mic button. Say “Delegate a task to check CPU and memory and summarize the readings.” Review the exact objective, approve once and listen for the result. Request a revision and deny it. Check Tasks for the declined task, then stop voice. Live microphone, Gemini delegation and speech playback remain owner checks. Use **Files → Review folder** on a disposable folder and review the exact scope. In main chat request a Calculator action and verify that it still needs a separate exact confirmation. Public web stays off while Chrome is connected.
+
 ## Combined desktop • 28 December 2026
 
 [Source accounting and walkthrough](combined-desktop.md) for the local integration. Earlier entries below are source-specific records. Windows x64 MSVC, Rust 1.100.1, Node 24.14.1, locked offline dependencies, three Cargo jobs, debug symbols and incremental builds off. One shared target. Frontend built first.

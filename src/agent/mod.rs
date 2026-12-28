@@ -24,7 +24,7 @@ pub(crate) use files::validate_name as validate_skill_name;
 pub(crate) use files::with_import_source;
 pub(crate) use files::{Opened as SkillPath, open_skill_path};
 #[cfg(test)]
-pub(crate) use tests::{ChangesGoalFixture, ManagedFixture};
+pub(crate) use tests::{ChangesGoalFixture, ManagedFixture, PairedVoiceFixture};
 pub(crate) use windows::Access as WindowsAccess;
 pub(crate) use windows::control::{ApprovalNotice, DesktopGrant};
 

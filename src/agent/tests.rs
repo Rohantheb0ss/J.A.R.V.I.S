@@ -118,6 +118,82 @@ fn outputs(request: &Value) -> Vec<(&str, Value)> {
 }
 
 /// Supplies only provider completions. The production task adapter runs the tools and collects usage.
+pub(crate) struct PairedVoiceFixture(pub usize);
+
+impl TaskExecutor for PairedVoiceFixture {
+    async fn execute(
+        &mut self,
+        provider: TaskProvider,
+        permissions: TaskPermissions,
+        work: &SubmitTask,
+        reporter: &Reporter,
+        signal: watch::Receiver<bool>,
+    ) -> Outcome {
+        self.0 += 1;
+        assert_eq!(provider, TaskProvider::ChatGpt);
+        assert_eq!(permissions, TaskPermissions::ReadOnly);
+        assert!(matches!(
+            work.context,
+            crate::task::TaskContext::PairedVoice(_)
+        ));
+        assert_eq!(work.windows_access, WindowsAccess::Basic);
+        let registry = executor::task_registry(work);
+        let active = registry.for_task(signal.clone()).with_reporter(reporter);
+        assert!(!active.paired_mode() && active.runtime_context().is_none());
+        assert!(!active.browser_enabled());
+        let mut model = mock([
+            turn(
+                vec![
+                    function("files", "request_permission", "{}"),
+                    function(
+                        "browser",
+                        Tool::Browser(browser::BrowserTool::Chrome).name(),
+                        "{}",
+                    ),
+                    calculate_call("ok"),
+                ],
+                "",
+            ),
+            turn(vec![], "8256"),
+        ]);
+        let outcome = executor::run_task(
+            &mut model,
+            Job {
+                objective: &work.instruction,
+                ..job(&registry, AgentLimits::default())
+            },
+            reporter,
+            signal,
+        )
+        .await;
+        let names: Vec<_> = model.requests[0]["tools"][0]["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|tool| tool["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(names.len(), 6);
+        for expected in [
+            "calculate",
+            "get_current_datetime",
+            "get_cpu_usage",
+            "get_memory_usage",
+            "get_battery_status",
+            "get_system_uptime",
+        ] {
+            assert!(names.contains(&expected));
+        }
+        let results = outputs(&model.requests[1]);
+        assert_eq!(results[0].1["error"]["code"], "permission_denied");
+        assert_eq!(results[1].1["error"]["code"], "permission_denied");
+        assert_eq!(results[2].1["result"]["result"], 8256.0);
+        outcome
+    }
+    async fn close(self) {
+        assert_eq!(self.0, 1);
+    }
+}
+
 pub(crate) struct ManagedFixture;
 
 impl TaskExecutor for ManagedFixture {

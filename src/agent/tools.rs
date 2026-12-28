@@ -847,6 +847,7 @@ impl Tool {
 }
 
 pub(super) struct Registry {
+    pub(super) paired_voice: bool,
     pub(super) chrome_flow: Mutex<browser::live::Workflow>,
     pub(super) grants: Grants,
     pub(super) windows: desktop::Inspection,
@@ -880,6 +881,7 @@ impl Registry {
 
     pub fn new(grants: Grants, access: WindowsAccess) -> Self {
         Self {
+            paired_voice: false,
             grants,
             windows: desktop::Inspection::new(access),
             worker: Arc::default(),
@@ -898,6 +900,7 @@ impl Registry {
 
     pub fn for_task(&self, task_cancel: watch::Receiver<bool>) -> Self {
         Self {
+            paired_voice: self.paired_voice,
             grants: self.grants.clone(),
             windows: self.windows.clone(),
             worker: self.worker.clone(),
@@ -915,7 +918,11 @@ impl Registry {
     }
 
     pub fn with_reporter(mut self, reporter: &Reporter) -> Self {
-        self.reporter = Some(reporter.clone());
+        // A reporter also exposes the session broker. Paired voice needs only
+        // the cancellation channel and progress events delivered by run_task.
+        if !self.paired_voice {
+            self.reporter = Some(reporter.clone());
+        }
         self
     }
 
@@ -1063,6 +1070,17 @@ impl Registry {
     }
 
     fn permitted(&self, tool: Tool) -> bool {
+        if self.paired_voice {
+            return matches!(
+                tool,
+                Tool::Calculate
+                    | Tool::DateTime
+                    | Tool::CpuUsage
+                    | Tool::MemoryUsage
+                    | Tool::SystemUptime
+                    | Tool::BatteryStatus
+            );
+        }
         if matches!(tool, Tool::InspectRecycleBin) {
             return !self.is_goal()
                 && self
@@ -1085,7 +1103,19 @@ impl Registry {
             return false;
         }
         let scope = self.reporter.as_ref().map(Reporter::permission_scope);
-        if scope.is_some_and(|(p, _)| p.chrome().is_some()) {
+        if let Some((broker, task)) = scope
+            && let Some(chrome) = broker.chrome()
+        {
+            if broker.paired_worker(task) {
+                return chrome.active()
+                    && !self.is_goal()
+                    && match tool {
+                        Tool::RequestPermission | Tool::AnalyzeStorage => broker.paired_folders(),
+                        Tool::MemoryUsage | Tool::CpuUsage | Tool::Calculate => true,
+                        Tool::StorageUsage => self.windows.access.detailed(),
+                        _ => false,
+                    };
+            }
             return !self.is_goal()
                 && self.browser_enabled()
                 && matches!(tool, Tool::Browser(BrowserTool::Chrome));

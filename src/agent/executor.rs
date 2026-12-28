@@ -106,7 +106,7 @@ impl Tasks {
             limits.model_turns = limits.model_turns.min(6);
             limits.tool_calls = limits.tool_calls.min(12);
             limits.duration_secs = limits.duration_secs.min(120);
-        } else {
+        } else if !registry.paired_voice {
             let skills = crate::skills::SkillTurn::open(&self.config.skills).await;
             registry = registry.with_skills(skills, limits.tool_output_bytes);
         }
@@ -137,6 +137,7 @@ pub(super) fn task_registry(work: &SubmitTask) -> Registry {
     };
     let mut registry =
         Registry::new(grants, work.windows_access).with_desktop(work.desktop.clone());
+    registry.paired_voice = matches!(work.context, TaskContext::PairedVoice(_));
     registry.permanent_deletion = work.permanent_deletion;
     match &work.context {
         TaskContext::AutomationStage(mode, root) => registry.for_goal(*mode, root.clone()),
@@ -156,9 +157,9 @@ pub(super) async fn run_task(
         .with_reporter(reporter);
     let permissions = reporter.permission_scope().0;
     let paired = registry.paired_mode();
-    let memory = reporter
-        .memory()
-        .filter(|_| !permissions.browser_enabled() && !permissions.visual_enabled());
+    let memory = reporter.memory().filter(|_| {
+        !registry.paired_voice && !permissions.browser_enabled() && !permissions.visual_enabled()
+    });
     let mut recall = match memory {
         Some(memory) => memory.recall(job.objective.to_owned()).await,
         None => Default::default(),

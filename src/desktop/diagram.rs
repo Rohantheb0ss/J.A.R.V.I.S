@@ -123,6 +123,15 @@ impl Mark {
         }
         self.valid()
     }
+    // Presentation only. A mapped arrow tip or ellipse center can suggest a UIA lookup.
+    pub(super) fn hint_point(&self) -> Option<[f64; 2]> {
+        let (x, y) = match (self.kind, self.xy.as_slice()) {
+            (Kind::Arrow, [.., x, y]) | (Kind::Ellipse, [x, y, _, _]) => (x, y),
+            _ => return None,
+        };
+        Some([x / 660., y / 300.])
+    }
+
     fn motion(&self) -> bool {
         use Kind::*;
         matches!(self.kind, Spin | Orbit | Slide | Pulse | Piston | Link)

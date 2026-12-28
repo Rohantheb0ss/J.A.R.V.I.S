@@ -393,6 +393,16 @@ fn desktop_credentials<'a>(
 }
 
 #[cfg(feature = "desktop")]
+fn desktop_delegation(manager: &TaskManager, model: &str) -> bool {
+    gemini::supports_delegation(model)
+        && (!manager.permissions().browser_enabled()
+            || manager
+                .permissions()
+                .chrome()
+                .is_some_and(|pipe| pipe.active()))
+}
+
+#[cfg(feature = "desktop")]
 pub(crate) async fn desktop(
     manager: &TaskManager,
     config: &Config,
@@ -402,6 +412,8 @@ pub(crate) async fn desktop(
 ) -> Result<()> {
     let mut stored = None;
     let (key, model) = desktop_credentials(session_key, &mut stored)?;
+    // Paired voice receives its own correlated replies, never the shared task feed.
+    let delegate = desktop_delegation(manager, &model);
     let graphical = Graphical::new();
     let controls = graphical.command.clone();
     let mut terminal = Terminal {
@@ -412,12 +424,13 @@ pub(crate) async fn desktop(
         output: Speakers::open()?,
         conversation: Conversation::new(Phase::Connecting),
         recovery: Recovery::default(),
-        bridge: gemini::supports_delegation(&model).then(|| {
+        bridge: delegate.then(|| {
             Bridge::new(manager, None)
                 .with_config(config)
                 .with_windows_access(access)
         }),
-        task_events: Some(manager.subscribe()),
+        task_events: (delegate && !manager.permissions().browser_enabled())
+            .then(|| manager.subscribe()),
         permission_notices: None,
         permission_line: None,
     };
@@ -1326,6 +1339,24 @@ impl Keys {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn paired_voice_delegation_requires_a_supported_model_and_live_pairing() {
+        use crate::agent::browser::live::Connection;
+        let (manager, _) = TaskManager::new();
+        let enabled = || desktop_delegation(&manager, "gemini-4-live");
+        assert!(enabled());
+        let (pipe, key) = Connection::new().unwrap();
+        let _peer = Connection::fixture_pipe(&key);
+        assert!(manager.permissions().attach_chrome(pipe));
+        assert!(enabled());
+        assert!(!desktop_delegation(&manager, "conversation-only"));
+        manager.permissions().revoke(None);
+        assert!(!enabled());
+        assert!(manager.permissions().detach_chrome(false));
+        assert!(enabled());
+    }
 
     #[cfg(feature = "desktop")]
     #[test]

@@ -119,10 +119,11 @@ it("keeps Escape usable after starting dictation and only shows listening on nat
   });
   expect(document.querySelector(".glass-orb.connecting")).toBeTruthy();
   const id = bridge.invoke.mock.calls.find(([command]) => command === "dictate")![1].id;
-  emit("dictation-state", {id, state:"connecting"});
-  emit("dictation-state", {id, state:"listening"});
+  expect(bridge.handlers.has("dictation-state")).toBe(false);
+  emit("quick-dictation-state", {id, state:"connecting"});
+  emit("quick-dictation-state", {id, state:"listening"});
   expect(document.querySelector(".glass-orb.listening")).toBeTruthy();
-  emit("dictation-state", {id, state:"processing"});
+  emit("quick-dictation-state", {id, state:"processing"});
   expect(document.querySelector(".glass-orb.thinking")).toBeTruthy();
   escape();
   expect(hides()).toHaveLength(1);

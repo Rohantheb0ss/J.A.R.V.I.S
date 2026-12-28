@@ -5,6 +5,8 @@ pub(crate) use helper::inspection_helper;
 #[cfg(feature = "desktop")]
 pub(crate) mod guidance;
 pub(crate) use control::STALE_ACTION;
+#[cfg(feature = "desktop")]
+pub(crate) use control::bind_pilot_number;
 mod vision;
 use super::{
     WindowsAccess,

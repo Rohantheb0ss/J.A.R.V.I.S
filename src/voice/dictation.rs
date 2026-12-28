@@ -18,13 +18,15 @@ enum Capture {
 pub(crate) async fn dictate(
     commands: &mut mpsc::Receiver<Control>,
     session_key: Option<&GeminiKey>,
-    state: impl Fn(&'static str),
+    state: impl Fn(&'static str, Option<f32>),
+    partial: impl FnMut(&str),
 ) -> Result<String> {
     let mut stored = None;
     let (key, model) = desktop_credentials(session_key, &mut stored)?;
     let (input, frames) = mpsc::channel(32);
     let (events, mut updates) = mpsc::channel(16);
     let mut mic: Option<Microphone> = None;
+    let mut next_level = Instant::now();
     let capture = |operation| {
         let send = |chunk| queue(&input, Input::Audio(chunk));
         match operation {
@@ -40,6 +42,11 @@ pub(crate) async fn dictate(
                         break;
                     };
                     if !chunk.is_empty() {
+                        let now = Instant::now();
+                        if now >= next_level {
+                            state("listening", Some(super::audio::level(&chunk)));
+                            next_level = now + Duration::from_millis(80);
+                        }
                         send(chunk)?;
                     }
                 }
@@ -52,10 +59,10 @@ pub(crate) async fn dictate(
         }
         Ok(())
     };
-    state("connecting");
+    state("connecting", None);
     tokio::select! {
         biased;
-        result=record(commands,&mut updates,&input,state,capture)=>result,
+        result=record(commands,&mut updates,&input,|s|state(s,None),partial,capture)=>result,
         result=gemini::exchange(key,gemini::dictation_setup(&model),frames,&events)=>{
             result.map_err(|e| e.error)?;
             Err(Error::Turn("Gemini Live disconnected during dictation."))
@@ -74,6 +81,7 @@ async fn record(
     events: &mut mpsc::Receiver<Event>,
     input: &mpsc::Sender<Input>,
     mut state: impl FnMut(&'static str),
+    mut partial: impl FnMut(&str),
     mut capture: impl FnMut(Capture) -> Result<()>,
 ) -> Result<String> {
     tokio::select! {
@@ -81,7 +89,13 @@ async fn record(
         _=commands.recv()=>return Err(Error::Cancelled),
         event=events.recv()=>if !matches!(event,Some(Event::Ready)){return Err(Error::Turn("Gemini Live did not connect."));},
     }
+    if commands.is_closed() {
+        return Err(Error::Cancelled);
+    }
     capture(Capture::Start)?;
+    if commands.is_closed() {
+        return Err(Error::Cancelled);
+    }
     queue(input, Input::Start)?;
     state("listening");
     let mut polling = interval(Duration::from_millis(20));
@@ -94,7 +108,7 @@ async fn record(
         tokio::select! {
             biased;
             command=commands.recv()=>{
-                if !recording || !matches!(command,Some(Control::Talk)) {return Err(Error::Cancelled);}
+                if commands.is_closed() || !recording || !matches!(command,Some(Control::Talk)) {return Err(Error::Cancelled);}
                 capture(Capture::Finish)?;
                 recording=false;
                 queue(input,Input::End)?;
@@ -114,6 +128,7 @@ async fn record(
                 if let Some(text)=update.input_text {
                     if draft.len()+text.len()>4096 {return Err(Error::Turn("Dictated request is too long."));}
                     draft.push_str(&text);
+                    partial(&draft);
                 }
                 // Input transcripts are unordered relative to model turn completion.
                 // Give trailing text a bounded grace period. Only the user can send the draft.
@@ -161,6 +176,7 @@ mod tests {
                 &mut events,
                 &input,
                 |_| {},
+                |_| panic!("unexpected text"),
                 |_| panic!("unexpected mic")
             )
             .await,
@@ -171,12 +187,48 @@ mod tests {
         event
             .try_send(update(json!({"inputTranscription":{"text":"do it"}})))
             .unwrap();
-        let run = record(&mut commands, &mut events, &input, |_| {}, |_| Ok(()));
+        let (provisional, mut preview) = mpsc::unbounded_channel();
+        let run = record(
+            &mut commands,
+            &mut events,
+            &input,
+            |_| {},
+            |text| provisional.send(text.to_owned()).unwrap(),
+            |_| Ok(()),
+        );
         let cancel = async {
             assert!(matches!(frames.recv().await, Some(Input::Start)));
+            assert_eq!(preview.recv().await.as_deref(), Some("do it"));
             command.send(Control::Interrupt).await.unwrap();
         };
-        let (result, ()) = tokio::join!(run, cancel);
+        let (result, ()) =
+            tokio::time::timeout(Duration::from_secs(2), async { tokio::join!(run, cancel) })
+                .await
+                .unwrap();
+        assert!(matches!(result, Err(Error::Cancelled)));
+        assert!(frames.try_recv().is_err());
+    }
+
+    #[tokio::test]
+    async fn revocation_while_opening_the_microphone_cannot_send_audio() {
+        let (command, mut commands) = mpsc::channel(1);
+        let mut owner = Some(command);
+        let (event, mut events) = mpsc::channel(1);
+        let (input, mut frames) = mpsc::channel(1);
+        event.try_send(Event::Ready).unwrap();
+        let result = record(
+            &mut commands,
+            &mut events,
+            &input,
+            |_| panic!("unexpected listening state"),
+            |_| panic!("unexpected text"),
+            |operation| {
+                assert!(matches!(operation, Capture::Start));
+                drop(owner.take());
+                Ok(())
+            },
+        )
+        .await;
         assert!(matches!(result, Err(Error::Cancelled)));
         assert!(frames.try_recv().is_err());
     }
@@ -187,11 +239,13 @@ mod tests {
         let (event, mut events) = mpsc::channel(6);
         let (input, mut frames) = mpsc::channel(4);
         let mut states = Vec::new();
+        let mut previews = Vec::new();
         let run = record(
             &mut commands,
             &mut events,
             &input,
             |s| states.push(s),
+            |text| previews.push(text.to_owned()),
             |_| Ok(()),
         );
         let reply = async {
@@ -219,6 +273,7 @@ mod tests {
                 .unwrap();
         assert_eq!(result.unwrap(), "show me");
         assert_eq!(states, ["listening", "processing"]);
+        assert_eq!(previews, ["show ", "show me"]);
         assert!(frames.try_recv().is_err());
     }
 
@@ -236,7 +291,14 @@ mod tests {
             event.try_send(update(content)).unwrap();
             let result = tokio::time::timeout(
                 Duration::from_secs(2),
-                record(&mut commands, &mut events, &input, |_| {}, |_| Ok(())),
+                record(
+                    &mut commands,
+                    &mut events,
+                    &input,
+                    |_| {},
+                    |_| panic!("invalid preview"),
+                    |_| Ok(()),
+                ),
             )
             .await;
             assert!(result.unwrap().is_err());

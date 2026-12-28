@@ -10,10 +10,21 @@ struct Owner {
     id: String,
     send: mpsc::Sender<Control>,
     ready: Option<oneshot::Sender<()>>,
+    finished: bool,
 }
 #[derive(Default)]
 pub(super) struct Mic(std::sync::Mutex<Option<Owner>>);
 impl Mic {
+    pub(super) fn busy(&self) -> bool {
+        self.0.lock().unwrap().is_some()
+    }
+    fn ready(&self, label: &str, id: &str) -> bool {
+        self.0
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|o| o.label == label && o.id == id && o.ready.is_none())
+    }
     pub(super) fn cancel(&self, label: &str) {
         let mut current = self.0.lock().unwrap();
         if current.as_ref().is_some_and(|o| o.label == label) {
@@ -23,11 +34,15 @@ impl Mic {
     fn signal(&self, label: &str, id: &str, finish: bool) -> Result<(), &'static str> {
         let mut current = self.0.lock().unwrap();
         let owner = current
-            .as_ref()
+            .as_mut()
             .filter(|o| o.label == label && o.id == id)
             .ok_or(STOPPED)?;
         if finish {
+            if owner.ready.is_some() || owner.finished {
+                return Err(STOPPED);
+            }
             owner.send.try_send(Control::Talk).map_err(|_| STOPPED)?;
+            owner.finished = true;
         } else {
             current.take();
         }
@@ -44,6 +59,10 @@ pub(in crate::desktop) struct Request {
 
 impl Request {
     pub(in crate::desktop) fn allowed(&self, guiding: bool) -> bool {
+        if board::is_pilot(&self.window) {
+            return self.window.is_focused().unwrap_or(false)
+                && self.window.state::<pilot::Pilot>().can_dictate();
+        }
         self.window.label() == if guiding { "ink" } else { "quick" }
     }
     pub(in crate::desktop) fn reject(self) {
@@ -52,6 +71,12 @@ impl Request {
     pub(in crate::desktop) async fn run(mut self, key: Option<Arc<GeminiKey>>) {
         use crate::error::Error;
         let label = self.window.label();
+        // Different event names keep provisional speech out of the Quick Ask webview.
+        let event = if label == "quick" {
+            "quick-dictation-state"
+        } else {
+            "dictation-state"
+        };
         if self.commands.is_closed() || !self.window.is_visible().unwrap_or(false) {
             return;
         }
@@ -59,7 +84,7 @@ impl Request {
             .window
             .emit_to(
                 label,
-                "dictation-state",
+                event,
                 serde_json::json!({"id":self.id,"state":"connecting"}),
             )
             .is_err()
@@ -74,13 +99,39 @@ impl Request {
         {
             return;
         }
-        let result = crate::voice::dictate(&mut self.commands, key.as_deref(), |state| {
-            let _ = self.window.emit_to(
-                label,
-                "dictation-state",
-                serde_json::json!({"id":self.id,"state":state}),
-            );
-        })
+        let pilot = board::is_pilot(&self.window);
+        if pilot && !self.window.is_focused().unwrap_or(false) {
+            return;
+        }
+        let result = crate::voice::dictate(
+            &mut self.commands,
+            key.as_deref(),
+            |state, level| {
+                if level.is_some() && !pilot {
+                    return;
+                }
+                let _ = self.window.emit_to(
+                    label,
+                    event,
+                    serde_json::json!({"id":self.id,"state":state,"level":level}),
+                );
+            },
+            |text| {
+                // The ink label is reused. Only the current Pilot host may see partial speech.
+                if pilot
+                    && board::is_pilot(&self.window)
+                    && self.window.is_visible().unwrap_or(false)
+                    && self.window.is_focused().unwrap_or(false)
+                    && self.window.state::<Mic>().ready(label, &self.id)
+                {
+                    let _ = self.window.emit_to(
+                        label,
+                        event,
+                        serde_json::json!({"id":self.id,"state":"partial","text":text}),
+                    );
+                }
+            },
+        )
         .await
         .map_err(|error| match error {
             Error::Setup(message) => message,
@@ -129,6 +180,7 @@ pub(super) async fn dictate(window: WebviewWindow, id: String) -> Result<String,
             id: id.clone(),
             send,
             ready: Some(confirm),
+            finished: false,
         });
     }
     let result = rx.await.map_err(|_| STOPPED);
@@ -168,14 +220,20 @@ fn dictation_requires_matching_window_and_session_and_retires_on_hide() {
         id: "one".into(),
         send,
         ready: None,
+        finished: false,
     })));
+    assert!(!mic.ready("ink", "one"));
+    assert!(!mic.ready("quick", "two"));
+    assert!(mic.ready("quick", "one"));
     assert!(mic.signal("ink", "one", true).is_err());
     assert!(mic.signal("quick", "two", false).is_err());
     mic.cancel("ink");
     assert!(rx.try_recv().is_err());
     mic.signal("quick", "one", true).unwrap();
     assert!(matches!(rx.try_recv(), Ok(Control::Talk)));
+    assert!(mic.signal("quick", "one", true).is_err());
     mic.cancel("quick");
+    assert!(!mic.ready("quick", "one"));
     assert!(rx.is_closed());
     assert!(mic.signal("quick", "one", true).is_err());
 }

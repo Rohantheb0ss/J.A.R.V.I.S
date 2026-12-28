@@ -307,6 +307,8 @@ pub(crate) enum TaskContext {
     AutomationStage(crate::automation::Mode, Option<crate::automation::Root>),
     #[cfg(windows)]
     Worker(crate::agent::worker::Plan),
+    #[cfg(windows)]
+    PairedVoice(u64),
 }
 
 impl TaskContext {
@@ -320,6 +322,8 @@ impl TaskContext {
             Self::Automation(_) | Self::AutomationStage(..) => "Reviewed local goal".into(),
             #[cfg(windows)]
             Self::Worker(_) => "Explicit local worker plan".into(),
+            #[cfg(windows)]
+            Self::PairedVoice(_) => "Isolated read-only voice task".into(),
         }
     }
 }
@@ -347,6 +351,8 @@ impl fmt::Display for TaskUsage {
 
 #[derive(Clone, Debug)]
 pub(crate) struct TaskStatus {
+    #[cfg(windows)]
+    pub(crate) voice_session: Option<u64>,
     pub(crate) id: TaskId,
     pub(crate) provider: TaskProvider,
     pub(crate) permissions: TaskPermissions,
@@ -597,6 +603,15 @@ impl TaskManager {
             #[cfg(windows)]
             (TaskContext::Automation(_), TaskProvider::ChatGpt) => {}
             #[cfg(windows)]
+            (TaskContext::PairedVoice(_), TaskProvider::ChatGpt)
+                if work.windows_access == crate::agent::WindowsAccess::Basic
+                    && !work.desktop.enabled()
+                    && !work.permanent_deletion
+                    && !work.instruction.trim().is_empty()
+                    && work.instruction.len() <= crate::interaction::MAX_INSTRUCTION_BYTES
+                    && crate::terminal::safe_text(&work.instruction) == work.instruction
+                    && self.shared.permissions.chrome().is_some_and(|c| c.active()) => {}
+            #[cfg(windows)]
             (TaskContext::Worker(plan), TaskProvider::ChatGpt)
                 if work.instruction == plan.objective()
                     && !work.desktop.enabled()
@@ -644,6 +659,11 @@ impl TaskManager {
         }
         let record = Record {
             status: TaskStatus {
+                #[cfg(windows)]
+                voice_session: match work.context {
+                    TaskContext::PairedVoice(session) => Some(session),
+                    _ => None,
+                },
                 id: id.clone(),
                 provider: work.provider,
                 permissions: {
@@ -940,7 +960,18 @@ impl TaskWorker {
                         self.shared.transition(record, TaskState::Running).then(|| {
                             #[cfg(windows)]
                             if record.status.provider == TaskProvider::ChatGpt {
-                                self.shared.permissions.start_task(&record.status.id);
+                                self.shared.permissions.start_work(
+                                    &record.status.id,
+                                    match record.work.context {
+                                        TaskContext::Worker(_) => {
+                                            crate::permissions::WorkScope::PairedWorker
+                                        }
+                                        TaskContext::PairedVoice(_) => {
+                                            crate::permissions::WorkScope::PairedVoice
+                                        }
+                                        _ => crate::permissions::WorkScope::Standard,
+                                    },
+                                );
                             }
                             (
                                 record.status.id.clone(),
@@ -961,6 +992,26 @@ impl TaskWorker {
             };
             #[cfg(windows)]
             let goal = match &work.context {
+                TaskContext::PairedVoice(_) => {
+                    use crate::permissions::Decision;
+                    let _waiting = reporter.awaiting_permission();
+                    let mut stop = cancel.clone();
+                    let decision = tokio::select! {
+                        biased;
+                        _ = cancelled(&mut stop) => Decision::Cancelled,
+                        result = self.shared.permissions.confirm_voice(&reporter.id, &work.instruction) => result,
+                    };
+                    match decision {
+                        Decision::Approved if !*cancel.borrow() => None,
+                        Decision::Denied | Decision::Expired => {
+                            Some(Outcome::Failed(TaskError::new(
+                                TaskErrorKind::ApprovalDenied,
+                                "Voice task declined or expired. Nothing ran.",
+                            )))
+                        }
+                        _ => Some(Outcome::Cancelled),
+                    }
+                }
                 TaskContext::Automation(run) => Some(
                     crate::automation::drive(run, &mut executor, &reporter, cancel.clone()).await,
                 ),

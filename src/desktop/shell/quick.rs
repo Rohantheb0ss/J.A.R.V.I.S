@@ -192,6 +192,8 @@ struct Overlay {
     quick: WebviewWindow,
     hotkey: Registration,
     ink: Registration,
+    pilot: Registration,
+    emergency: Registration,
     placement: Option<Placement>,
     previous: HWND,
     previous_thread: u32,
@@ -317,6 +319,25 @@ unsafe extern "system" fn hotkey_proc(
             let Some(overlay) = state.as_mut() else {
                 return false;
             };
+            // Stop bypasses both the foreground command queue and approval UI.
+            if !overlay.emergency.active.is_empty() && overlay.emergency.id as usize == w {
+                if let Some(panel) = overlay.main.get_webview_window("ink") {
+                    super::pilot::emergency(&panel);
+                }
+                return true;
+            }
+            if !overlay.pilot.active.is_empty() && overlay.pilot.id as usize == w {
+                let main = overlay.main.clone();
+                let foreground = unsafe { GetForegroundWindow() } as usize;
+                let access = main.state::<Access>();
+                let target = (access.details && access.inspection).then_some(foreground);
+                tauri::async_runtime::spawn(async move {
+                    if let Err(message) = super::board::open_pilot(main.clone(), target).await {
+                        let _ = main.emit_to("main", "quick-error", message);
+                    }
+                });
+                return true;
+            }
             if !overlay.ink.active.is_empty() && overlay.ink.id as usize == w {
                 let main = overlay.main.clone();
                 if overlay.blocked && main.get_webview_window("ink").is_none() {
@@ -351,6 +372,8 @@ unsafe extern "system" fn hotkey_proc(
             if let Some(mut overlay) = state.borrow_mut().take() {
                 let _ = overlay.hotkey.change(window, "");
                 let _ = overlay.ink.change(window, "");
+                let _ = overlay.pilot.change(window, "");
+                let _ = overlay.emergency.change(window, "");
             }
         });
         unsafe {
@@ -381,6 +404,14 @@ pub(super) fn init(app: &tauri::App) -> tauri::Result<()> {
                     id: 0x4a52,
                     ..Default::default()
                 },
+                pilot: Registration {
+                    id: 0x4a54,
+                    ..Default::default()
+                },
+                emergency: Registration {
+                    id: 0x4a56,
+                    ..Default::default()
+                },
                 placement: None,
                 previous: std::ptr::null_mut(),
                 previous_thread: 0,
@@ -398,6 +429,8 @@ pub(super) fn init(app: &tauri::App) -> tauri::Result<()> {
 pub(super) enum Command {
     Register { binding: String },
     Ink { binding: String },
+    Pilot { binding: String },
+    Emergency { binding: String },
     Ready,
     Hide,
     Open,
@@ -412,7 +445,11 @@ pub(super) async fn quick_control(window: WebviewWindow, command: Command) -> Re
         || main
             != matches!(
                 command,
-                Command::Register { .. } | Command::Ink { .. } | Command::Block { .. }
+                Command::Register { .. }
+                    | Command::Ink { .. }
+                    | Command::Pilot { .. }
+                    | Command::Emergency { .. }
+                    | Command::Block { .. }
             )
     {
         return Err(UNAVAILABLE);
@@ -428,6 +465,41 @@ pub(super) async fn quick_control(window: WebviewWindow, command: Command) -> Re
                         overlay.hotkey.change(hwnd(&overlay.main)?, &binding)
                     }
                     Command::Ink { binding } => overlay.ink.change(hwnd(&overlay.main)?, &binding),
+                    Command::Pilot { binding } => {
+                        overlay.pilot.change(hwnd(&overlay.main)?, &binding)?;
+                        *overlay
+                            .main
+                            .state::<super::pilot::Pilot>()
+                            .shortcut
+                            .lock()
+                            .unwrap() = binding.clone();
+                        if binding.is_empty() {
+                            overlay.emergency.change(hwnd(&overlay.main)?, "")?;
+                        }
+                        if binding.is_empty()
+                            && let Some(panel) = overlay.main.get_webview_window("ink")
+                            && super::board::is_pilot(&panel)
+                        {
+                            super::pilot::emergency(&panel);
+                            super::board::close_pilot(&panel)?;
+                        }
+                        Ok(())
+                    }
+                    Command::Emergency { binding } => {
+                        overlay.emergency.change(hwnd(&overlay.main)?, &binding)?;
+                        let _ = overlay.main.emit_to(
+                            "ink",
+                            "guide-status",
+                            serde_json::json!({"kind":"pilot_shortcut","binding":binding}),
+                        );
+                        *overlay
+                            .main
+                            .state::<super::pilot::Pilot>()
+                            .emergency
+                            .lock()
+                            .unwrap() = binding;
+                        Ok(())
+                    }
                     Command::Ready => {
                         overlay.ready = true;
                         Ok(())
@@ -478,6 +550,10 @@ mod tests {
 
     #[test]
     fn shortcut_remapping_handles_real_windows_conflict_and_cleanup() {
+        assert_ne!(
+            binding_parts("Ctrl+Alt+P").unwrap(),
+            binding_parts("Ctrl+Alt+Shift+P").unwrap()
+        );
         let mut registration = Registration::default();
         let mut competing = Registration {
             id: 200,

@@ -134,6 +134,7 @@ impl Notice {
 pub(super) struct Bridge<'a> {
     actions: Actions<'a>,
     seen: HashSet<String>,
+    paired_session: Option<u64>,
 }
 
 #[derive(Default)]
@@ -225,6 +226,10 @@ impl<'a> Bridge<'a> {
                 desktop: Default::default(),
             },
             seen: HashSet::new(),
+            paired_session: manager
+                .permissions()
+                .browser_enabled()
+                .then(crate::permissions::next_id),
         }
     }
 
@@ -234,6 +239,12 @@ impl<'a> Bridge<'a> {
     }
 
     pub(super) fn delegation_options(&self) -> DelegationOptions {
+        if self.paired_session.is_some() {
+            return DelegationOptions {
+                paired_voice: true,
+                ..Default::default()
+            };
+        }
         self.actions.capabilities()
     }
 
@@ -242,13 +253,17 @@ impl<'a> Bridge<'a> {
     }
 
     pub(super) fn with_windows_access(mut self, access: WindowsAccess) -> Self {
-        self.actions.windows_access = access;
+        if self.paired_session.is_none() {
+            self.actions.windows_access = access;
+        }
         self
     }
 
     pub(super) fn begin_turn(&self, calls: &mut Calls) {
-        calls.turn = self.actions.begin_turn();
-        if let Some(memory) = self.actions.manager.memory() {
+        calls.turn = self.actions.scoped_turn(self.paired_session);
+        if self.paired_session.is_none()
+            && let Some(memory) = self.actions.manager.memory()
+        {
             calls.memory_turn = Some(crate::memory::Turn::new(None, String::new(), true));
             calls.memory_epoch = Some(memory.start_epoch());
         }
@@ -275,7 +290,8 @@ impl<'a> Bridge<'a> {
                 ))
             } else {
                 self.seen.insert(call.id.clone());
-                if crate::memory::is_tool(&call.name)
+                if self.paired_session.is_none()
+                    && crate::memory::is_tool(&call.name)
                     && let Some(memory) = self.actions.manager.memory()
                     && let Some(turn) = calls.memory_turn.as_mut()
                     && calls.turn.accepting
@@ -336,6 +352,14 @@ impl<'a> Bridge<'a> {
     }
 
     fn execute(&self, calls: &mut Calls, call: &ToolCall) -> Result<(Value, bool), Fault> {
+        if self.paired_session.is_some()
+            && (!calls.turn.accepting || !self.permissions().chrome().is_some_and(|c| c.active()))
+        {
+            return Err(Fault(
+                "utterance_required",
+                "A current voice request and active pairing are required.",
+            ));
+        }
         if matches!(call.name.as_str(), "submit_task" | "replace_task")
             && calls.deliveries.len() >= MAX_PENDING_RESULTS
         {
@@ -390,6 +414,10 @@ impl<'a> Bridge<'a> {
     }
 
     fn take_finished(&self, calls: &mut Calls) -> Option<ToolResponse> {
+        if self.paired_session.is_some() && !self.permissions().chrome().is_some_and(|c| c.active())
+        {
+            return None;
+        }
         let delivery = calls.deliveries.front()?;
         let status = self
             .actions
@@ -401,10 +429,15 @@ impl<'a> Bridge<'a> {
         let response = if delivery.already_requested {
             json!({})
         } else {
-            match status
-                .map_err(Fault::from)
-                .and_then(|status| self.actions.result_data(&status))
-            {
+            match status.map_err(Fault::from).and_then(|status| {
+                if status.voice_session != self.paired_session {
+                    return Err(Fault(
+                        "unknown_task",
+                        "This task belongs to another session.",
+                    ));
+                }
+                self.actions.result_data(&status)
+            }) {
                 Ok(output) => json!({"output":output,"speech":"narrate_terminal_task_result"}),
                 Err(error) => json!({"error":{"code":error.0,"message":error.1}}),
             }
@@ -788,6 +821,159 @@ mod tests {
         async fn close(self) {
             assert!(self.jobs.is_empty());
         }
+    }
+
+    #[test]
+    fn paired_voice_cannot_observe_or_change_other_tasks_or_grants() {
+        let (manager, _worker) = TaskManager::new();
+        let (pipe, key) = crate::agent::browser::live::Connection::new().unwrap();
+        let _peer = crate::agent::browser::live::Connection::fixture_pipe(&key);
+        assert!(manager.permissions().attach_chrome(pipe));
+        let other = manager
+            .submit_task(SubmitTask {
+                instruction: "PRIVATE TAB".into(),
+                ..Default::default()
+            })
+            .unwrap();
+        let mut bridge = Bridge::new(&manager, None);
+        let mut calls = Calls::default();
+        bridge.begin_turn(&mut calls);
+        for (i, (name, args)) in [
+            ("list_tasks", json!({})),
+            ("get_permissions", json!({})),
+            ("revoke_permissions", json!({"all":true})),
+            ("get_task_result", json!({"task_id":other.as_str()})),
+            ("get_task_status", json!({})),
+            ("cancel_task", json!({"target":"current"})),
+            (
+                "replace_task",
+                json!({"task_id":other.as_str(),"instruction":"redirect"}),
+            ),
+            (
+                "submit_task",
+                json!({"provider":"codex","instruction":"read"}),
+            ),
+            (
+                "submit_task",
+                json!({"use_local_files":true,"instruction":"read"}),
+            ),
+            ("submit_task", json!({"instruction":"approve","allow":true})),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let reply = handle(&mut bridge, &mut calls, &format!("call-{i}"), name, args);
+            assert!(reply["response"]["error"]["code"].is_string(), "{name}");
+            assert!(!reply.to_string().contains("PRIVATE TAB"));
+        }
+        assert_eq!(
+            manager.get_task_status(None).unwrap().state,
+            TaskState::Queued
+        );
+        assert!(manager.permissions().chrome().unwrap().active());
+    }
+
+    #[tokio::test]
+    async fn paired_voice_requires_local_approval_and_reports_only_its_own_verified_result() {
+        let (manager, worker) = TaskManager::new();
+        let client = async move {
+            let (pipe, key) = crate::agent::browser::live::Connection::new().unwrap();
+            let _peer = crate::agent::browser::live::Connection::fixture_pipe(&key);
+            let broker = manager.permissions();
+            assert!(broker.attach_chrome(pipe));
+            let mut bridge =
+                Bridge::new(&manager, None).with_windows_access(WindowsAccess::Detailed);
+            let mut calls = Calls::default();
+            let mut notices = broker.notices();
+            let mut previous = None;
+            for (index, decision) in ["approve", "deny", "cancel", "revoke"]
+                .into_iter()
+                .enumerate()
+            {
+                bridge.begin_turn(&mut calls);
+                let id = format!("request-{index}");
+                let (name, args) = if index == 1 {
+                    (
+                        "replace_task",
+                        json!({"task_id":previous,"instruction":"revised"}),
+                    )
+                } else {
+                    ("submit_task", json!({"instruction":"Multiply 172 by 48"}))
+                };
+                let queued = handle(&mut bridge, &mut calls, &id, name, args);
+                assert_eq!(queued["willContinue"], true, "{queued}");
+                let task = queued["response"]["output"]["task_id"].as_str().unwrap();
+                previous = Some(task.to_owned());
+                let pending = wait(&manager, |state| state == TaskState::AwaitingApproval).await;
+                assert_eq!(pending.id.as_str(), task);
+                let notice = notices.borrow_and_update().clone().unwrap();
+                assert_eq!(
+                    notice.summary,
+                    if index == 1 {
+                        "revised"
+                    } else {
+                        "Multiply 172 by 48"
+                    }
+                );
+                assert!(broker.chrome().unwrap().active());
+                assert!(!bridge.actions.recent(16).to_string().contains("Multiply"));
+                let mut stranger = Bridge::new(&manager, None);
+                let mut unknown = Calls::default();
+                stranger.begin_turn(&mut unknown);
+                let stolen = handle(
+                    &mut stranger,
+                    &mut unknown,
+                    "foreign",
+                    "get_task_result",
+                    json!({"task_id":task}),
+                );
+                assert!(stolen["response"]["error"].is_object());
+                let fake = handle(
+                    &mut bridge,
+                    &mut calls,
+                    &format!("authorize-{index}"),
+                    "approve",
+                    json!({"allow":true}),
+                );
+                assert!(fake["response"]["error"].is_object());
+                match decision {
+                    "approve" => assert!(broker.decide(notice.code, true)),
+                    "deny" => assert!(broker.decide(notice.code, false)),
+                    "cancel" => {
+                        manager.cancel_task(Some(task)).unwrap();
+                    }
+                    _ => {
+                        broker.revoke(None);
+                    }
+                }
+                let done = wait(&manager, TaskState::terminal).await;
+                assert!(!broker.decide(notice.code, true));
+                match decision {
+                    "approve" => {
+                        assert_eq!(done.state, TaskState::Completed);
+                        let result = output(bridge.take_finished(&mut calls).unwrap());
+                        assert_eq!(result["response"]["output"]["result"], "8256");
+                        bridge.begin_turn(&mut calls);
+                        let lookup = handle(
+                            &mut bridge,
+                            &mut calls,
+                            "check",
+                            "get_task_result",
+                            json!({}),
+                        );
+                        assert_eq!(lookup["response"]["output"]["result"], "8256");
+                    }
+                    "deny" => assert_eq!(done.error.unwrap().kind, TaskErrorKind::ApprovalDenied),
+                    _ => assert_eq!(done.state, TaskState::Cancelled),
+                }
+            }
+            assert!(bridge.take_finished(&mut calls).is_none());
+        };
+        timeout(Duration::from_secs(10), async {
+            tokio::join!(client, worker.run(crate::agent::PairedVoiceFixture(0)));
+        })
+        .await
+        .unwrap();
     }
 
     #[test]

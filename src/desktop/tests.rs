@@ -155,7 +155,7 @@ async fn desktop_schedules_run_with_paired_chrome_without_sharing_access() {
         .await
         .unwrap();
         assert!(
-            matches!(events.recv().await, Some(Event::Error{message}) if message.contains("Disconnect Chrome"))
+            matches!(events.recv().await, Some(Event::Error{message}) if message.contains("folder metadata access at launch"))
         );
         tx.send(Input::Cancel).await.unwrap();
         assert_eq!(status(&mut events).await["editor"]["running"], false);
@@ -410,6 +410,56 @@ fn desktop_gemini_key_accepts_only_a_bounded_local_value() {
 }
 
 #[tokio::test]
+async fn paired_voice_dialog_cannot_be_approved_as_chrome_or_replayed() {
+    use crate::{
+        agent::browser::live::Connection,
+        permissions::{Decision, WorkScope},
+    };
+    let (manager, _worker) = TaskManager::new();
+    let (pipe, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    let broker = manager.permissions();
+    assert!(broker.attach_chrome(pipe));
+    let task = manager
+        .submit_task(crate::task::SubmitTask {
+            instruction: "Fixture".into(),
+            context: crate::task::TaskContext::PairedVoice(1),
+            ..Default::default()
+        })
+        .unwrap();
+    broker.start_work(&task, WorkScope::PairedVoice);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let view: View = Arc::new(move |event| tx.send(event).unwrap());
+    let mut notices = broker.notices();
+    let request = broker.confirm_voice(&task, "Fixture");
+    let approve = async {
+        notices.changed().await.unwrap();
+        let notice = notices.borrow().clone().unwrap();
+        assert!(!broker.chrome_pending(notice.code, true));
+        assert!(!broker.chrome_pending(notice.code, false));
+        let mut dialog = Dialog::default();
+        dialog.present(&manager, &view, Some(notice), true, None);
+        assert!(matches!(rx.try_recv(), Ok(Event::Dismiss)));
+        assert!(matches!(rx.try_recv(), Ok(Event::Activity { .. })));
+        let Event::VoiceApproval { id, preview, .. } = rx.try_recv().unwrap() else {
+            panic!("expected voice approval")
+        };
+        assert_eq!(preview, "Fixture");
+        assert!(!dialog.decide("stale", true, broker, &view));
+        assert!(dialog.decide(&id, true, broker, &view));
+        assert!(!dialog.decide(&id, true, broker, &view));
+    };
+    let (result, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(request, approve)
+    })
+    .await
+    .unwrap();
+    assert_eq!(result, Decision::Approved);
+    broker.end_task(&task);
+    assert!(broker.chrome().unwrap().active());
+}
+
+#[tokio::test]
 async fn desktop_chrome_scopes_exact_actions_and_fresh_pairings() {
     use crate::{
         agent::browser::live::Connection,
@@ -506,8 +556,63 @@ async fn desktop_chrome_scopes_exact_actions_and_fresh_pairings() {
         !broker.begin_guidance(true),
         "a Chrome task still owns the worker"
     );
+    assert!(!broker.begin_gui_ui(true, true, Default::default()));
+    let folder = Proposal {
+        capability: Capability::FilesystemMetadata,
+        directory: true,
+        lifetime: Lifetime::Task,
+        path: r"C:\fixture".into(),
+        ..proposal.clone()
+    };
+    assert!(broker.request(&task, folder.clone()).is_none());
     broker.end_task(&task);
     let connection = broker.chrome().unwrap();
+
+    assert!(broker.begin_gui_ui(true, true, Default::default()));
+    assert!(broker.ui_control_enabled() && broker.window_vision_enabled());
+    assert!(broker.application_ui_lease("window-1").is_none());
+    assert!(
+        broker
+            .matching(&crate::task::TaskId::local_access(), &proposal, cap)
+            .is_none()
+    );
+    broker.end_guidance(true);
+    assert!(!broker.ui_control_enabled() && !broker.window_vision_enabled());
+
+    broker.start_work(&task, crate::permissions::WorkScope::PairedWorker);
+    assert!(
+        broker.request(&task, folder.clone()).is_none(),
+        "folder launch gate"
+    );
+    broker.end_task(&task);
+    broker.enable_gui_folders();
+    broker.start_work(&task, crate::permissions::WorkScope::PairedWorker);
+    assert!(broker.browser_lease(&task, &id, cap, label).is_none());
+    assert!(broker.request(&task, proposal.clone()).is_none());
+    assert!(
+        broker
+            .request(
+                &task,
+                Proposal {
+                    lifetime: Lifetime::Session,
+                    ..folder.clone()
+                }
+            )
+            .is_none()
+    );
+    assert!(
+        broker
+            .request(
+                &task,
+                Proposal {
+                    capability: Capability::FilesystemContent,
+                    ..folder.clone()
+                }
+            )
+            .is_none()
+    );
+    assert!(broker.request(&task, folder.clone()).is_some());
+    broker.end_task(&task);
     assert!(broker.begin_guidance(true));
     assert!(broker.browser_enabled());
     assert!(broker.google_epoch().is_none());
@@ -530,6 +635,10 @@ async fn desktop_chrome_scopes_exact_actions_and_fresh_pairings() {
     assert!(Arc::ptr_eq(&connection, &broker.chrome().unwrap()));
     assert!(connection.connected());
     broker.start_task(&task);
+    assert!(
+        broker.request(&task, folder).is_none(),
+        "no browser to folder escalation"
+    );
     assert_eq!(
         broker.matching(&task, &proposal, cap).as_deref(),
         Some(id.as_str())
@@ -577,6 +686,15 @@ fn command_boundary_and_stale_decisions() {
 
 #[tokio::test]
 async fn desktop_folder_uses_broker_and_reports_verified_or_blocked_steps() {
+    folder_reviews(false).await;
+}
+
+#[tokio::test]
+async fn paired_folder_reviews_use_only_task_metadata_approval() {
+    folder_reviews(true).await;
+}
+
+async fn folder_reviews(paired: bool) {
     // Codex worktrees are under a protected directory. Use a disposable sibling
     // of that directory so this fixture can exercise the real approval flow.
     let checkout = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
@@ -612,6 +730,32 @@ async fn desktop_folder_uses_broker_and_reports_verified_or_blocked_steps() {
             ),
         );
         let client = async {
+            let _peer = if paired {
+                tx.send(Input::ConnectChrome { remember: false })
+                    .await
+                    .unwrap();
+                let peer = loop {
+                    match events.recv().await.unwrap() {
+                        Event::Chrome {
+                            status: "pairing",
+                            code: Some(code),
+                            ..
+                        } => break crate::agent::browser::live::Connection::fixture_pipe(&code),
+                        Event::Error { message } => panic!("{message}"),
+                        _ => {}
+                    }
+                };
+                while !matches!(
+                    events.recv().await.unwrap(),
+                    Event::Chrome {
+                        status: "connected",
+                        ..
+                    }
+                ) {}
+                Some(peer)
+            } else {
+                None
+            };
             tx.send(Input::Folder {
                 path: root.path().display().to_string(),
             })
@@ -620,6 +764,13 @@ async fn desktop_folder_uses_broker_and_reports_verified_or_blocked_steps() {
             let mut seen = false;
             loop {
                 match events.recv().await.unwrap() {
+                    Event::ChromeApproval { .. } | Event::DesktopApproval { .. } => {
+                        panic!("wrong approval")
+                    }
+                    Event::Chrome {
+                        status: "disconnected",
+                        ..
+                    } if action != "revoke" => panic!("unexpected disconnect"),
                     Event::Permission { id, path, .. } => {
                         assert!(!seen);
                         seen = true;
@@ -657,6 +808,19 @@ async fn desktop_folder_uses_broker_and_reports_verified_or_blocked_steps() {
                             assert_eq!(steps.len(), 2);
                             assert!(steps.iter().all(|s| s.state == "verified"));
                             assert!(result.unwrap().contains("115"));
+                            if paired {
+                                tx.send(Input::ConnectChrome { remember: false })
+                                    .await
+                                    .unwrap();
+                                loop {
+                                    if let Event::Chrome { status, .. } =
+                                        events.recv().await.unwrap()
+                                    {
+                                        assert_eq!(status, "connected");
+                                        break;
+                                    }
+                                }
+                            }
                         } else {
                             assert_ne!(state, "completed");
                             assert!(steps.iter().all(|s| s.state != "verified"));

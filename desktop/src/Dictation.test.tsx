@@ -58,15 +58,15 @@ it("only dictates on request, finishes into an editable draft and never auto-sen
     field().dispatchEvent(new Event("input",{bubbles:true}));
   });
   await click("Dictate with Gemini Live");
-  emit("dictation-state",{id:"previous",state:"connecting"});
+  emit("quick-dictation-state",{id:"previous",state:"connecting"});
   expect(mock.invoke.mock.calls.some(([cmd])=>cmd==="dictation_ready")).toBe(false);
-  emit("dictation-state",{id,state:"connecting"});
-  emit("dictation-state",{id,state:"connecting"});
+  emit("quick-dictation-state",{id,state:"connecting"});
+  emit("quick-dictation-state",{id,state:"connecting"});
   expect(mock.invoke).toHaveBeenCalledWith("dictation_ready",{id});
   expect(mock.invoke.mock.calls.filter(([cmd])=>cmd==="dictation_ready")).toHaveLength(1);
-  emit("dictation-state",{id:"previous",state:"listening"});
+  emit("quick-dictation-state",{id:"previous",state:"listening"});
   expect(button("Finish dictation")).toBeNull();
-  emit("dictation-state",{id,state:"listening"});
+  emit("quick-dictation-state",{id,state:"listening"});
   expect(button("Send")?.disabled).toBe(true);
   await click("Finish dictation");
   expect(mock.invoke).toHaveBeenCalledWith("dictation_control",{id,finish:true});
@@ -126,13 +126,13 @@ it("keeps the typed draft and restores the mic on a failed voice connection",asy
 
 it("cannot arm a delayed recorder after hiding or cancelling, even on immediate reopen",async()=>{
   await click("Dictate with Gemini Live");
-  const stale=mock.listen.get("dictation-state")!;
+  const stale=mock.listen.get("quick-dictation-state")!;
   const previous=id;
   emit("quick-visible",null);
   emit("quick-visible",true);
   await click("Dictate with Gemini Live");
   act(()=>stale({payload:{id:previous,state:"connecting"}}));
-  emit("dictation-state",{id:previous,state:"connecting"});
+  emit("quick-dictation-state",{id:previous,state:"connecting"});
   await click("Cancel dictation");
   expect(mock.invoke.mock.calls.some(([cmd])=>cmd==="dictation_ready")).toBe(false);
 });
@@ -140,7 +140,7 @@ it("cannot arm a delayed recorder after hiding or cancelling, even on immediate 
 it("ends dictation when the local microphone handshake is rejected",async()=>{
   await click("Dictate with Gemini Live");
   mock.invoke.mockRejectedValueOnce("expired");
-  await act(async()=>mock.listen.get("dictation-state")!({payload:{id,state:"connecting"}}));
+  await act(async()=>mock.listen.get("quick-dictation-state")!({payload:{id,state:"connecting"}}));
   expect(button("Dictate with Gemini Live")?.disabled).toBe(false);
   expect(mock.invoke).toHaveBeenCalledWith("dictation_control",{id,finish:false});
   await act(async()=>resolveDraft("must be ignored"));

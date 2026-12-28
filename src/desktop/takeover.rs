@@ -3,10 +3,12 @@
 #[cfg(test)]
 mod tests;
 mod windows;
+pub(super) use windows::marker;
 
 use super::{Event, View};
+use crate::agent::application_ui::guidance::Anchor;
 use std::sync::{
-    Arc, Mutex,
+    Arc, Mutex, OnceLock,
     atomic::{AtomicUsize, Ordering},
 };
 use tokio::sync::Notify;
@@ -62,6 +64,8 @@ struct Progress {
     requested: bool,
     denied: bool,
     verified: usize,
+    completed: bool,
+    pilot_number: Option<String>,
     last: Option<&'static str>,
     outstanding: String,
 }
@@ -70,8 +74,12 @@ pub(crate) struct Control {
     latch: Arc<Latch>,
     guard: Mutex<Option<windows::Guard>>,
     progress: Mutex<Progress>,
+    pilot: OnceLock<(Anchor, usize)>,
+    pilot_view: OnceLock<View>,
     #[cfg(test)]
     simulated: std::sync::atomic::AtomicBool,
+    #[cfg(test)]
+    between_commands: Mutex<Option<Box<dyn FnOnce() + Send>>>,
 }
 
 pub(super) fn status(view: &View, state: &'static str, message: impl Into<String>) {
@@ -90,8 +98,12 @@ impl Control {
             }),
             guard: Mutex::default(),
             progress: Mutex::default(),
+            pilot: OnceLock::new(),
+            pilot_view: OnceLock::new(),
             #[cfg(test)]
             simulated: Default::default(),
+            #[cfg(test)]
+            between_commands: Mutex::default(),
         }
     }
 
@@ -100,8 +112,75 @@ impl Control {
         self.simulated.store(true, Ordering::Release);
     }
 
+    #[cfg(test)]
+    pub(crate) fn after_native_call(&self) {
+        if let Some(pause) = self.between_commands.lock().unwrap().take() {
+            pause();
+        }
+    }
+
     pub(super) async fn wait_for_stop(&self) {
         self.latch.notify.notified().await;
+    }
+
+    /// A Pilot review cannot be reattached to a new panel, target or attempt.
+    pub(super) fn bind_pilot(&self, anchor: Anchor, panel: usize) -> bool {
+        #[cfg(test)]
+        if anchor.is_fixture() {
+            self.simulate_input();
+        }
+        if self.latch.stopped()
+            || self.progress.lock().unwrap().requested
+            || !anchor.active_for_pilot(panel)
+            || self.pilot.set((anchor, panel)).is_err()
+        {
+            return false;
+        }
+        if let Ok(view) = super::VIEW.try_with(Clone::clone) {
+            let _ = self.pilot_view.set(view);
+        }
+        true
+    }
+
+    pub(crate) fn pilot(&self) -> Option<&(Anchor, usize)> {
+        self.pilot.get()
+    }
+
+    pub(crate) fn mark_pilot_step(&self, rect: [i32; 4], op: &str, index: usize, total: usize) {
+        if !self.latch.stopped()
+            && let (Some(view), Some((_, ink))) = (self.pilot_view.get(), self.pilot())
+        {
+            if index > 0 {
+                view(Event::PilotMark {
+                    ink: *ink,
+                    rect: Some(rect),
+                });
+            }
+            if !self.latch.stopped() {
+                status(
+                    view,
+                    "executing",
+                    format!("Preparing {op} · {} of {total}", index + 1),
+                );
+            }
+        }
+    }
+
+    pub(crate) fn checking_pilot(&self) {
+        if !self.latch.stopped()
+            && let Some(view) = self.pilot_view.get()
+        {
+            status(view, "executing", "Checking the resulting state.");
+        }
+    }
+
+    pub(super) fn counts(&self) -> (usize, usize) {
+        let progress = self.progress.lock().unwrap();
+        (self.latch.count(), progress.verified)
+    }
+
+    pub(super) fn completed(&self) -> bool {
+        self.progress.lock().unwrap().completed
     }
 
     pub(crate) fn waiting(&self) -> bool {
@@ -134,6 +213,16 @@ impl Control {
         !self.latch.stopped()
     }
 
+    // Only compare Windows input times, never retain a key or pointer location.
+    // Include time spent moving the panel and crossing the foreground queue.
+    pub(crate) fn same_review_input(&self, start: Option<u32>) -> bool {
+        #[cfg(test)]
+        if self.simulated.load(Ordering::Acquire) {
+            return true;
+        }
+        self.pilot().is_none() || (start.is_some() && marker() == start)
+    }
+
     pub(crate) fn armed(&self) -> bool {
         !self.latch.stopped()
             && self
@@ -150,18 +239,43 @@ impl Control {
             self.latch.fail();
             return false;
         }
+        if let Some((anchor, panel)) = self.pilot()
+            && (!anchor.owns_panel(*panel) || !anchor.foreground())
+        {
+            self.latch.trip();
+            return false;
+        }
         valid() && self.latch.dispatch()
     }
 
-    pub(crate) fn verified(&self, op: &'static str) {
+    pub(crate) fn checked_display(&self) {
         let mut progress = self.progress.lock().unwrap();
         progress.verified = self.latch.count();
+        progress.last = Some("intermediate display");
+    }
+
+    pub(super) fn pilot_number(&self) -> Option<String> {
+        let progress = self.progress.lock().unwrap();
+        if progress.completed && progress.verified == self.latch.count() {
+            return progress.pilot_number.clone();
+        }
+        None
+    }
+
+    pub(crate) fn verified(&self, op: &'static str, number: Option<String>) {
+        let mut progress = self.progress.lock().unwrap();
+        progress.verified = self.latch.count();
+        progress.completed = true;
+        progress.pilot_number =
+            number.filter(|_| self.pilot().is_some() && op == "invoke" && progress.verified > 0);
         progress.last = Some(op);
         progress.outstanding.clear();
     }
 
     pub(crate) fn progress(&self, detail: &str) {
-        self.progress.lock().unwrap().outstanding = detail.to_owned();
+        let mut progress = self.progress.lock().unwrap();
+        progress.completed = false;
+        progress.outstanding = detail.to_owned();
     }
 
     pub(super) fn interrupted(&self) -> bool {

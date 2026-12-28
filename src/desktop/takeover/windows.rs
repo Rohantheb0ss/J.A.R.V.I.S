@@ -212,6 +212,14 @@ fn pump(gate: &Gate, check: impl Fn() -> Option<bool>) -> Option<()> {
     }
 }
 
+pub(in crate::desktop) fn marker() -> Option<u32> {
+    let mut info = LASTINPUTINFO {
+        cbSize: size_of::<LASTINPUTINFO>() as u32,
+        dwTime: 0,
+    };
+    (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
+}
+
 pub(super) struct Guard {
     gate: Arc<Gate>,
     worker: Option<JoinHandle<()>>,
@@ -221,13 +229,6 @@ impl Guard {
     pub(super) fn arm(latch: Arc<Latch>) -> Result<Self, &'static str> {
         // Conservatively reject input that arrived during thread creation,
         // before registration. Never use the clock to whitelist an event.
-        let marker = || {
-            let mut info = LASTINPUTINFO {
-                cbSize: size_of::<LASTINPUTINFO>() as u32,
-                dwTime: 0,
-            };
-            (unsafe { GetLastInputInfo(&mut info) } != 0).then_some(info.dwTime)
-        };
         let before = marker().ok_or(UNAVAILABLE)?;
         let guard = Self::start(latch.clone(), monitor)?;
         if marker() != Some(before) {

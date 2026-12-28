@@ -13,27 +13,36 @@ export function quickControl(action:string, options:Record<string,unknown>={}) {
   return invoke<void>("quick_control",{command:{action,...options}});
 }
 
-export function useShortcut(ink=false) {
-  const shortcutKey=ink?"ink.binding":"quick-ask.binding";
-  const defaultKey=ink?"Ctrl+Alt+D":"Ctrl+Alt+Space";
+const shortcuts = {
+  register: ["quick-ask.binding", "Ctrl+Alt+Space", "Quick Ask", "Shortcut", "Apply shortcut"],
+  ink: ["ink.binding", "Ctrl+Alt+D", "Desktop ink", "Drawing", "Apply drawing shortcut"],
+  pilot: ["pilot.binding", "Ctrl+Alt+P", "Pilot", "Pilot", "Apply Pilot shortcut"],
+  emergency: ["pilot.stop.binding", "Ctrl+Alt+Shift+P", "Stop Pilot", "Stop Pilot", "Apply stop shortcut"],
+} as const;
+
+export function useShortcut(action:keyof typeof shortcuts="register", enabled=true) {
+  const [shortcutKey,defaultKey,feature,field,apply]=shortcuts[action];
   const [binding, setBinding] = useState(()=>localStorage.getItem(shortcutKey) ?? defaultKey);
   const [error,setError]=useState("");
   const [pending,setPending]=useState(false);
   async function register(next:string) {
     setPending(true);
     try {
-      await quickControl(ink?"ink":"register",{binding:next});
+      await quickControl(action,{binding:next});
       setBinding(next);
       setError("");
       localStorage.setItem(shortcutKey,next);
     } catch (reason) {
-      setError(typeof reason==="string" ? reason : "Could not save Quick Ask settings.");
+      setError(typeof reason==="string" ? reason : "Could not save the "+feature+" shortcut.");
     } finally {
       setPending(false);
     }
   }
-  useEffect(()=>{void register(binding);},[]);
-  return {binding,register,error,pending,defaultKey,ink};
+  useEffect(()=>{
+    if(enabled) void register(binding);
+    else void quickControl(action,{binding:""}).catch(()=>setError("Could not release the shortcut."));
+  },[enabled]);
+  return {binding,register,error,pending,defaultKey,feature,field,apply};
 }
 
 // Mounted only with the Settings section. Leave native hotkeys and text entry alone.
@@ -64,14 +73,13 @@ export function mirrorShortcutKeys(section: HTMLElement | null) {
 }
 
 export function ShortcutSettings({shortcut}:{shortcut:ReturnType<typeof useShortcut>}) {
-  const {binding,register,error,pending,defaultKey,ink}=shortcut;
-  const feature=ink?"Desktop ink":"Quick Ask";
+  const {binding,register,error,pending,defaultKey,feature,field,apply}=shortcut;
   const current=binding || defaultKey;
   const split=current.lastIndexOf("+");
   const [mods,setMods]=useState(current.slice(0,split));
   const [key,setKey]=useState(current.slice(split+1));
   const value=mods+"+"+key;
-  const label=binding ? (ink?"Apply drawing shortcut":"Apply shortcut") : "Enable "+feature;
+  const label=binding ? apply : "Enable "+feature;
   return <section aria-label={feature} className="quick-settings">
     <details>
       <summary title={"Change "+feature+" shortcut"}>
@@ -82,10 +90,10 @@ export function ShortcutSettings({shortcut}:{shortcut:ReturnType<typeof useShort
         <ChevronDown/>
       </summary>
       <div className="line">
-        <select aria-label={ink?"Drawing modifiers":"Shortcut modifiers"} value={mods} onChange={e=>setMods(e.target.value)}>
+        <select aria-label={field+" modifiers"} value={mods} onChange={e=>setMods(e.target.value)}>
           {["Ctrl+Alt","Ctrl+Shift","Alt+Shift","Ctrl+Alt+Shift"].map(m=><option key={m}>{m}</option>)}
         </select>
-        <select aria-label={ink?"Drawing key":"Shortcut key"} value={key} onChange={e=>setKey(e.target.value)}>
+        <select aria-label={field+" key"} value={key} onChange={e=>setKey(e.target.value)}>
           {["Space",..."ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].map(k=><option key={k}>{k}</option>)}
         </select>
         {(value!==binding || error)&&<button className="primary" disabled={pending} onClick={()=>void register(value)}>{label}</button>}
@@ -320,7 +328,7 @@ export function QuickAsk() {
     <QuickBar phase={phase} reduced={reduced} submit={submit}>
         <input ref={field} disabled={dictating} value={draft} onChange={event=>setDraft(event.target.value)}
           aria-label="Quick Ask" placeholder="Ask J.A.R.V.I.S." autoComplete="off" maxLength={16384}/>
-        <Dictation key={voiceScope} disabled={busy||running||sending} onError={setError} onStage={setStage} onDraft={text=>{
+        <Dictation target="quick" key={voiceScope} disabled={busy||running||sending} onError={setError} onStage={setStage} onDraft={text=>{
           const next=[draft.trimEnd(),text].filter(Boolean).join(" ");
           if(new TextEncoder().encode(next).length>16384) setError("Dictation would exceed 16 KiB. Shorten your draft first.");
           else setDraft(next);

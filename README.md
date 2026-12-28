@@ -1,5 +1,7 @@
 # J.A.R.V.I.S.
 
+**Pilot · Windows experiment** — Press **Ctrl+Alt+P** over a supported window or use **Settings → Pilot → Open Pilot**. Hold the orb during work to pause and dictate an editable correction. Use the app name to change windows and the camera in **Guide** to review one window image before sharing. **Act** always requires local review. **Ctrl+Alt+Shift+P** stops later dispatches. See the [Pilot walkthrough](docs/guidance.md#pilot-on-windows).
+
 **Local combined desktop experiment.** Open the [integration matrix and Windows walkthrough](docs/combined-desktop.md) for the staged launch, tested combinations and browser mode boundaries. Existing examples below also cover older standalone builds.
 
 ### Recording review and 3D exports (experimental desktop)
@@ -17,7 +19,7 @@ In a 3D explanation, choose **Export**, choose a format and click **Save**. PNG 
 
 On Home, move toward the glass face, then click it or press Enter or Space to focus the prompt. The light follows the prompt outline. Settings → Appearance → Preview orb plays simulated states offline. Select Done to return. Reduced motion keeps the controls and static state cues.
 
-With **Hold orb to talk with Gemini Live** enabled, hold still for 450 ms and wait for **listening** before speaking. Audio goes to Gemini Live. Release to finish. Escape or dragging away cancels the hold. Releasing during connection leaves the microphone unarmed. Use Stop voice to end the session. The existing microphone button still works. Paired Chrome pauses voice in this build. Disconnect Chrome in Settings before trying real voice.
+With **Hold orb to talk with Gemini Live** enabled, hold still for 450 ms and wait for **listening** before speaking. Audio goes to Gemini Live. Release to finish. Escape or dragging away cancels the hold. Releasing during connection leaves the microphone unarmed. Use Stop voice to end the session. The existing microphone button still works. Gemini Live works while Chrome stays paired. With `gemini-4-live` and Chrome connected, try “Delegate a task to check CPU and memory and summarize the readings.” Review the instruction on screen and choose **Approve once** or **Deny**. Each new task or revision needs a fresh decision. Native ChatGPT can reason, calculate and check time, CPU, memory, uptime and battery. Gemini receives the result. Ask for the status, result or cancellation during the same voice session. Use typed chat for Chrome or desktop actions and Files for folder reviews. Other Live models keep their conversation-only behavior.
 
 ### Interaction preview
 
@@ -60,7 +62,7 @@ $desktop = & .\desktop\stage-windows.ps1 -Executable .\target\phase13f\debug\jar
 & $desktop gui --allow-system-details --allow-folder-metadata
 ```
 
-For [native desktop control](docs/guidance.md#desktop-control-and-takeover), add `--allow-system-details --allow-ui-inspection --allow-ui-control` to `gui`. Window vision is optional and has separate capture and transmission confirmations. With Chrome disconnected, ask in the main chat, “Use Calculator to calculate 172 times 48 and verify the result.” Check the exact window and action before approving. Once execution starts, move the mouse or press any key to stop further commands. Check the receipt before making a fresh request.
+For [native desktop control](docs/guidance.md#desktop-control-and-takeover), add `--allow-system-details --allow-ui-inspection --allow-ui-control` to `gui`. Window vision is optional and has separate capture and transmission confirmations. With Public web off and any pending Chrome pairing finished, ask in the main chat, “Use Calculator to calculate 172 times 48 and verify the result.” Check the exact window and action before approving. Once execution starts, move the mouse or press any key to stop further commands. Check the receipt before making a fresh request.
 
 Run `gui` alone for basic access. Analyze system uses the first flag. Work with files requires both flags and a separate task-specific local approval. Both cards run locally. Use the existing CLI provider setup for authenticated chat. For Gemini Live, enter the Google AI Studio API key under **Settings → Gemini Live**. **Save securely** stores it with Windows DPAPI for the current Windows user under `%LOCALAPPDATA%\Jarvis\gemini`. **Forget saved key** removes the local record. **Use for session** keeps the key in memory until exit. The GUI uses an explicit session key first, followed by the saved key and then `GEMINI_API_KEY`. The CLI still uses its environment variable. Click the microphone, wait for Ready, then use Talk and Finish. A Google Workspace connection does not supply the Gemini key. See [desktop checks](docs/verification.md#phase-14-desktop-preview) for acceptance and limitations.
 
@@ -222,13 +224,15 @@ This optional Windows mode uses a local Manifest V3 extension in one ordinary Ch
 
 To reconnect after quitting the desktop app, select **Reconnect when I reopen J.A.R.V.I.S. while Chrome stays open** before clicking **Connect Chrome**. Pair once and keep that Chrome profile open. Always launch the staged executable at `target\desktop-live\jarvis.exe` under the primary checkout, including after rebuilding in another worktree. Pin that executable if you use the taskbar. The extension keeps a local relay running while the app is closed. On update, quit the GUI, stage the new build using the [desktop build steps](#windows-desktop-preview) and reopen the stable path. No extension reload is needed for app-only updates.
 
-A move from an older build folder to this stable path requires one new pairing. Closing Chrome, reloading the extension, disconnecting or revoking requires fresh pairing. Reconnecting restores only the bridge. Each launch requires fresh tab permissions and exact action approvals.
+**Switch between builds on Windows.** In PowerShell 7, run `& .\desktop\stage-windows.ps1 -Executable "C:\path\to\verified\jarvis.exe" -SaveShortcut "Pilot"` once per verified build, using a different name for each one. Keep the helper worktree and the original binaries in place. Quit the current GUI, leave Chrome open, then double-click the desired **JARVIS - …** shortcut in the primary checkout’s `target\desktop-live` folder. Each shortcut checks the saved build digest, installs that image at the same path and launches it with the supported desktop preview options. After rebuilding, verify the new image and refresh that shortcut with the same command. For a direct switch use `-Launch` instead of `-SaveShortcut "Pilot"`.
+
+A move from an older build folder to this stable path requires one new pairing. If the extension still says **Paired** with the old build, click **Disconnect** there once before requesting the new code. Closing Chrome, reloading the extension, disconnecting or revoking requires fresh pairing. Reconnecting restores only the bridge. Each launch requires fresh tab permissions and exact action approvals.
 
 **Google Calendar** can run while Chrome stays paired. Use **Settings → Google Calendar** to connect or enable writes. Then ask in chat or Quick Ask, for example “What's on my Google Calendar tomorrow?” Give the details in a separate message. Calendar receives no tab contents. Reads follow your current access policy and each change needs approval in the main window.
 
 **Gmail** works in chat and Quick Ask while Chrome stays connected. Ask “Show my three latest unread Gmail messages.” Connect Google in Settings if needed. For drafts and delivery, use **Settings → Gmail → Enable Gmail drafts and sending** and choose the same account. This optional step requests Gmail compose access while preserving existing Calendar consent. Review the exact recipients and message before approving delivery in the main window. Ask about mail, Calendar and browser tabs in separate messages.
 
-**Disconnect Chrome** cancels active work, ends tab grants and restores regular chat with its original context. Voice and folder tools pause while paired. After an explicit disconnect the host registration stays in place and pairing needs a new code. Only one host executable can be registered per user. If switching to another CLI build, register that executable first.
+**Disconnect Chrome** cancels active work, ends tab grants and restores regular chat with its original context. While connected, use **Files → Review folder** for a local inventory or type a request with one absolute folder path. Both require folder metadata and system details at launch plus approval for that folder. Chrome grants cannot authorize folder reads or desktop actions. After an explicit disconnect the host registration stays in place and pairing needs a new code. Only one host executable can be registered per user. If switching to another CLI build, register that executable first.
 
 **Terminal setup**
 
@@ -325,7 +329,7 @@ In the desktop build, open **Tools → Capability readiness** to see which launc
 - **Tasks → Checkpoint off** offers **Save progress** and **Pause after step one** for the next typed request. Try “Read physical memory, check mounted drive capacity and summarize both.” A supported read-only plan uses the single protected slot. Resume explicitly in **Tools**, supplying the original path for folder checks. Completed evidence stays historical.
 - In a control guide, **Review next action** appears when a verified action has a proposed follow-up. Each continuation requires fresh inspection and review. There is no automatic retry.
 
-Paired Chrome suspends notebooks, folder access, resumable workflows and voice. Gmail and Calendar remain available separately. Public web requires Chrome to be disconnected and pauses guides. See [verification and acceptance](docs/verification.md#phases-15a15c).
+Paired Chrome suspends notebooks and resumable workflows. Folder summaries, main-chat desktop control and conversational voice work independently of tab grants. Gmail and Calendar remain available separately. Public web requires Chrome to be disconnected and pauses guides. See [verification and acceptance](docs/verification.md#phases-15a15c).
 
 ## Desktop context, window checks and schedules
 

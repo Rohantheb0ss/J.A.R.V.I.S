@@ -634,6 +634,7 @@ mod tests {
     fn chrome_reconnect_across_rebuilt_executable() {
         use std::{fs, process::Command, thread};
         const ROLE: &str = "JARVIS_TEST_REBUILT_RELAY";
+        const SWITCHES: usize = 3;
         let current = std::env::current_exe().unwrap();
         let path = current.with_file_name("fixture.dpapi");
         let wait = Duration::from_secs(12);
@@ -653,15 +654,21 @@ mod tests {
                     let (keep_alive, replies) = std::sync::mpsc::channel();
                     let key = key.to_owned();
                     thread::spawn(move || {
-                        let mut pipe = resume::reconnect(&path, &key, &replies).unwrap();
-                        let msg: Value =
-                            serde_json::from_slice(&receive(&mut pipe).unwrap()).unwrap();
-                        let response = json!({"id":msg["id"],"status":"verified"});
-                        pipe.write_all(&frame(response.to_string().as_bytes()).unwrap())
-                            .unwrap();
-                        tx.send(()).unwrap();
+                        for _ in 0..SWITCHES {
+                            let mut pipe = resume::reconnect(&path, &key, &replies).unwrap();
+                            let msg: Value =
+                                serde_json::from_slice(&receive(&mut pipe).unwrap()).unwrap();
+                            let response = json!({"id":msg["id"],"status":"verified"});
+                            pipe.write_all(&frame(response.to_string().as_bytes()).unwrap())
+                                .unwrap();
+                            // Wait for the previous desktop to close its end, as the real host does.
+                            assert!(receive(&mut pipe).is_err());
+                            tx.send(()).unwrap();
+                        }
                     });
-                    rx.recv_timeout(wait).unwrap();
+                    for _ in 0..SWITCHES {
+                        rx.recv_timeout(wait).unwrap();
+                    }
                     drop(keep_alive);
                     return;
                 }
@@ -696,8 +703,13 @@ mod tests {
                 .spawn()
                 .unwrap()
         };
-        let next = root.path().join("next.exe");
-        fs::copy(&current, &next).unwrap();
+        let builds = ["pilot", "combined"].map(|name| {
+            let folder = root.path().join(name);
+            fs::create_dir(&folder).unwrap();
+            let file = folder.join("jarvis.exe");
+            fs::copy(&current, &file).unwrap();
+            file
+        });
         fs::copy(&current, &live).unwrap();
         let mut host = launch("host");
         let limit = Instant::now() + wait;
@@ -706,9 +718,13 @@ mod tests {
             thread::sleep(Duration::from_millis(10));
         }
         fs::rename(&live, root.path().join("jarvis.relay.exe")).unwrap();
-        fs::rename(&next, &live).unwrap();
-        let result = launch("server").wait().unwrap();
-        assert!(host.wait().unwrap().success() && result.success());
+        for i in 0..SWITCHES {
+            let next = root.path().join("next.exe");
+            fs::copy(&builds[i % 2], &next).unwrap();
+            fs::rename(&next, &live).unwrap();
+            assert!(launch("server").wait().unwrap().success());
+        }
+        assert!(host.wait().unwrap().success());
     }
 
     #[cfg(feature = "desktop")]

@@ -37,7 +37,7 @@ pub(in crate::agent) fn action_properties() -> Value {
     })
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 struct Action {
     window_id: String,
@@ -62,7 +62,71 @@ fn printable(text: &str) -> bool {
         })
 }
 
+fn sensitive_value(v: &str) -> bool {
+    !printable(v)
+        || v.chars().filter(|c| c.is_numeric()).count() >= 12
+        || (v
+            .trim()
+            .chars()
+            .all(|c| c.is_numeric() || matches!(c, ' ' | '-'))
+            && v.chars().filter(|c| c.is_numeric()).count() >= 4)
+        || v.split(|c: char| !c.is_numeric() && !matches!(c, ' ' | '-'))
+            .any(|part| part.chars().filter(|c| c.is_numeric()).count() >= 6)
+}
+
+#[cfg(feature = "desktop")]
+pub(crate) fn bind_pilot_number(
+    call: &mut FunctionCall,
+    value: Option<&str>,
+) -> Result<(), String> {
+    if !is_action(call) {
+        return Err("Only a reviewed desktop action can use a Pilot result.".into());
+    }
+    // Parse the strict schema first. Rewriting an untyped JSON object could
+    // collapse duplicate fields before normal control validation sees them.
+    let mut action = Action::parse(&call.arguments).map_err(|e| e.to_string())?;
+    if action.value.as_deref() != Some("@pilot_result") {
+        if value.is_some()
+            && matches!(action.action, Operation::SetValue)
+            && action
+                .value
+                .as_ref()
+                .is_some_and(|v| v.chars().any(|c| c.is_numeric()) || v.contains("@pilot_result"))
+        {
+            return Err(
+                "For a numeric handoff use the verified @pilot_result alone. No text was entered."
+                    .into(),
+            );
+        }
+        return Ok(());
+    }
+    if !matches!(action.action, Operation::SetValue) {
+        return Err("Only a text proposal can use the verified result.".into());
+    }
+    let number = value
+        .filter(|n| {
+            !sensitive_value(n) && !n.starts_with("Display is ") && sequence::integer(n).is_some()
+        })
+        .ok_or("No safe verified Calculator result is available for text entry.")?;
+    action.value = Some(number.to_owned());
+    call.arguments =
+        serde_json::to_string(&action).map_err(|_| "Could not prepare the proposal.")?;
+    Ok(())
+}
+
 impl Action {
+    #[cfg(feature = "desktop")]
+    fn require_pilot_readback(&self) -> ToolResult<()> {
+        if matches!(self.action, Operation::Invoke)
+            && (self.verify_element_id.is_none() || self.expected_name.is_none())
+        {
+            return Err(ToolError::Unsupported(
+                "Pilot needs a visible result to verify this button. Use Guide instead.",
+            ));
+        }
+        Ok(())
+    }
+
     fn parse(raw: &str) -> ToolResult<Self> {
         // Keep strict deserialization authoritative. Only diagnose the shape on
         // failure, without echoing provider-supplied strings or unknown keys.
@@ -125,17 +189,7 @@ impl Action {
 
     fn validate(&self, observed: &[String]) -> ToolResult<()> {
         let invoke = matches!(self.action, Operation::Invoke);
-        if self.value.as_ref().is_some_and(|v| {
-            !printable(v)
-                || v.chars().filter(|c| c.is_numeric()).count() >= 12
-                || (v
-                    .trim()
-                    .chars()
-                    .all(|c| c.is_numeric() || matches!(c, ' ' | '-'))
-                    && v.chars().filter(|c| c.is_numeric()).count() >= 4)
-                || v.split(|c: char| !c.is_numeric() && !matches!(c, ' ' | '-'))
-                    .any(|part| part.chars().filter(|c| c.is_numeric()).count() >= 6)
-        }) {
+        if self.value.as_deref().is_some_and(sensitive_value) {
             return Err(ToolError::Unsupported(
                 "value contains unsafe or sensitive text.",
             ));
@@ -211,6 +265,8 @@ struct Plan {
     action: Action,
     check: Preflight,
     #[cfg(feature = "desktop")]
+    pilot_bounds: Vec<[i32; 4]>,
+    #[cfg(feature = "desktop")]
     protection: Option<Arc<crate::desktop::takeover::Control>>,
 }
 
@@ -267,6 +323,15 @@ impl Identity {
 pub(super) struct Review {
     controls: Vec<Identity>,
     display: Option<Identity>,
+}
+
+impl Review {
+    fn keypad(&self) -> Option<Vec<Option<String>>> {
+        self.display
+            .as_ref()
+            .filter(|d| d.automation_id == "CalculatorResults")?;
+        sequence::keypad(self.controls.iter().map(|c| c.automation_id.as_str()))
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -328,6 +393,17 @@ impl Identity {
 }
 
 impl Turn<'_> {
+    #[cfg(feature = "desktop")]
+    pub(crate) fn action_target(call: &FunctionCall) -> ToolResult<String> {
+        let action = Action::parse(&call.arguments)?;
+        action.require_pilot_readback()?;
+        action
+            .element_ids
+            .into_iter()
+            .next()
+            .ok_or(ToolError::StaleTarget)
+    }
+
     pub(crate) async fn inspect_after_action(
         &mut self,
         call: &FunctionCall,
@@ -459,6 +535,24 @@ impl Turn<'_> {
             let reviewed = reviewed || protection.is_some();
             Plan {
                 #[cfg(feature = "desktop")]
+                pilot_bounds: if protection.as_deref().and_then(|c| c.pilot()).is_some() {
+                    let nodes = observed.ok_or(ToolError::StaleTarget)?;
+                    action
+                        .element_ids
+                        .iter()
+                        .map(|id| {
+                            let node = nodes
+                                .iter()
+                                .find(|n| n["element_id"] == *id)
+                                .ok_or(ToolError::StaleTarget)?;
+                            serde_json::from_value(node["bounds"].clone())
+                                .map_err(|_| ToolError::StaleTarget)
+                        })
+                        .collect::<ToolResult<_>>()?
+                } else {
+                    Vec::new()
+                },
+                #[cfg(feature = "desktop")]
                 protection,
                 target,
                 check: Preflight {
@@ -473,6 +567,13 @@ impl Turn<'_> {
         };
         let timeout = self.timeout;
         let registry = &self.session.registry;
+        #[cfg(feature = "desktop")]
+        if let Some((anchor, _)) = plan.protection.as_deref().and_then(|c| c.pilot()) {
+            if !anchor.matches(&plan.target) {
+                return Err(ToolError::StaleTarget);
+            }
+            plan.action.require_pilot_readback()?;
+        }
         let (plan, review, preview) = tokio::time::timeout(
             timeout,
             registry.blocking(Some(lease), move |cancel| {
@@ -525,40 +626,47 @@ impl Turn<'_> {
             control.progress(&format!("Requested {operation}.{extra}"));
         }
         let count = plan.check.controls.len();
-        #[cfg(feature = "desktop")]
-        let protection = plan.protection.clone();
         let progress = Arc::new(Mutex::new(sequence::Progress::default()));
         let worker = progress.clone();
         let gui = observed.is_some();
         let result = tokio::time::timeout(
             timeout,
             registry.blocking(Some(approval.lease.clone()), move |cancel| {
+                // Compare the reviewed bounds and the live control in the same
+                // physical coordinate space, even in a scaled Windows session.
+                #[cfg(feature = "desktop")]
+                let _dpi = if plan.protection.as_deref().and_then(|c| c.pilot()).is_some() {
+                    Some(crate::agent::windows::desktop::actions::PhysicalCoordinates::enter()?)
+                } else {
+                    None
+                };
                 with_reader(
                     &plan.target,
                     &cancel,
                     Instant::now() + timeout,
                     |client, reader| {
                         let receipt = plan.run(client, &reader, &review, &worker)?;
-                        let verified = verified_action(&receipt);
+                        // Preserve the actual readback even if the async caller is
+                        // cancelled as this synchronous worker retires.
+                        #[cfg(feature = "desktop")]
+                        if verified_action(&receipt)
+                            && let Some(control) = &plan.protection
+                        {
+                            control.verified(operation, worker.lock().unwrap().pilot_number.take());
+                        }
                         let receipt = if gui {
                             plan.action.gui_receipt(receipt)
                         } else {
                             receipt
                         };
-                        Ok((receipt, verified))
+                        Ok(receipt)
                     },
                 )
             }),
         )
         .await;
         let reason = match result {
-            Ok(Ok((receipt, _verified))) if self.check().is_ok() => {
-                #[cfg(feature = "desktop")]
-                if _verified && let Some(control) = protection {
-                    control.verified(operation);
-                }
-                return Ok(receipt);
-            }
+            Ok(Ok(receipt)) if self.check().is_ok() => return Ok(receipt),
             Ok(Ok(_)) => "access withdrawn",
             Ok(Err(ToolError::Unsupported(reason))) => reason,
             Ok(Err(error)) => error.code(),
@@ -688,7 +796,14 @@ fn ready(target: &InspectionTarget, reader: &Reader<'_>) -> ToolResult<()> {
 impl Plan {
     fn ready(&self, reader: &Reader<'_>) -> ToolResult<()> {
         vision::check_apps(&self.target)?;
-        ready(&self.target, reader)
+        ready(&self.target, reader)?;
+        #[cfg(feature = "desktop")]
+        if let Some((anchor, _)) = self.protection.as_deref().and_then(|c| c.pilot())
+            && !anchor.foreground()
+        {
+            return Err(ToolError::StaleTarget);
+        }
+        Ok(())
     }
 
     fn preview(&self, review: &Review) -> ToolResult<String> {
@@ -699,6 +814,21 @@ impl Plan {
             self.action.window_id,
             window_label(&self.target)?
         );
+        #[cfg(feature = "desktop")]
+        if self.protection.as_deref().and_then(|c| c.pilot()).is_some() {
+            if review.controls.len() > 1
+                && !sequence::pilot_expression(
+                    review.controls.iter().map(|c| c.automation_id.as_str()),
+                    review.display.as_ref().map(|d| d.automation_id.as_str()),
+                    self.action.expected_name.as_deref(),
+                )
+            {
+                return Err(ToolError::Unsupported(
+                    "Use a complete Calculator integer expression ending in Equals with a distinct final display, or review a single operation.",
+                ));
+            }
+            preview.push_str("\nReturn focus from Pilot to this window before acting.");
+        }
         for (i, identity) in review.controls.iter().enumerate() {
             if self.check.controls.len() > 1 && identity.role != 50000 {
                 return Err(ToolError::Unsupported(
@@ -758,13 +888,29 @@ impl Plan {
         progress: &Mutex<sequence::Progress>,
     ) -> ToolResult<String> {
         let action = self.action.action;
-        let keypad = review
-            .display
-            .as_ref()
-            .filter(|d| d.automation_id == "CalculatorResults")
-            .and_then(|_| {
-                sequence::keypad(review.controls.iter().map(|c| c.automation_id.as_str()))
-            });
+        let keypad = review.keypad();
+        #[cfg(feature = "desktop")]
+        if let Some(control) = &self.protection
+            && let Some((anchor, panel)) = control.pilot()
+        {
+            // No activation in preflight or on an expired/withdrawn approval.
+            // An unrelated app in front must stay in front.
+            ready(&self.target, reader)?;
+            let allowed = || control.armed() && checkpoint(reader.cancel, reader.deadline).is_ok();
+
+            if !anchor.matches(&self.target) || !anchor.restore_from(*panel, allowed) {
+                return Err(ToolError::StaleTarget);
+            }
+            // Activation of another thread's window can settle asynchronously.
+            // Wait only for the target. Never issue a second focus request.
+            let until = Instant::now() + Duration::from_millis(150);
+            while !anchor.foreground() {
+                if Instant::now() >= until || !allowed() || !anchor.active_for_pilot(*panel) {
+                    return Err(ToolError::StaleTarget);
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+        }
         for (index, (entry, approved)) in
             self.check.controls.iter().zip(&review.controls).enumerate()
         {
@@ -787,6 +933,10 @@ impl Plan {
                     if sequence::integer(&actual.name).as_ref() == Some(expected) {
                         if keypad.as_ref().unwrap()[index - 1].is_some() {
                             progress.lock().unwrap().checked();
+                            #[cfg(feature = "desktop")]
+                            if let Some(control) = &self.protection {
+                                control.checked_display();
+                            }
                         }
                         break;
                     }
@@ -800,6 +950,33 @@ impl Plan {
                 }
             }
             let item = self.check.resolve(client, reader, entry)?;
+            #[cfg(feature = "desktop")]
+            if let Some(control) = &self.protection
+                && control.pilot().is_some()
+            {
+                // A marker from a stale observation must never point to a
+                // different control, even when the provider kept the same ID.
+                let bounds = reader.probe(|| item.bounds())?;
+                let rect = [bounds.left, bounds.top, bounds.right, bounds.bottom];
+
+                if self.pilot_bounds.get(index) != Some(&rect)
+                    || bounds.right <= bounds.left
+                    || bounds.bottom <= bounds.top
+                {
+                    return Err(ToolError::StaleTarget);
+                }
+                control.mark_pilot_step(
+                    [
+                        bounds.left,
+                        bounds.top,
+                        bounds.right.saturating_sub(bounds.left),
+                        bounds.bottom.saturating_sub(bounds.top),
+                    ],
+                    action.name(),
+                    index,
+                    self.check.controls.len(),
+                );
+            }
             let (current, pattern) = self.check.prepare(reader, &item)?;
             if current != *approved
                 || !reader.eligible(&item)?
@@ -839,9 +1016,17 @@ impl Plan {
                 _ => pattern.unwrap().command(3)?,
             }
             progress.lock().unwrap().returned();
+            #[cfg(all(test, feature = "desktop"))]
+            if let Some(control) = &self.protection {
+                control.after_native_call();
+            }
             checkpoint(reader.cancel, reader.deadline)?;
         }
         // Invoke is asynchronous. Poll readback only, never repeat a dispatch.
+        #[cfg(feature = "desktop")]
+        if let Some(control) = &self.protection {
+            control.checking_pilot();
+        }
         self.check.check_surface(client, reader)?;
         let deadline = Instant::now() + Duration::from_millis(650);
         loop {
@@ -862,6 +1047,21 @@ impl Plan {
                     &actual.name,
                     self.action.expected_name.as_deref().unwrap(),
                 );
+                #[cfg(feature = "desktop")]
+                if verified
+                    && self.protection.as_deref().and_then(|c| c.pilot()).is_some()
+                    && let Some(app) = self.target.content()?.app_name()
+                {
+                    let number = sequence::pilot_number(
+                        &app,
+                        review.controls.iter().map(|c| c.automation_id.as_str()),
+                        &actual.automation_id,
+                        &before.name,
+                        &actual.name,
+                        self.action.expected_name.as_deref().unwrap(),
+                    );
+                    progress.lock().unwrap().pilot_number = number.filter(|n| !sensitive_value(n));
+                }
                 if verified || Instant::now() >= deadline {
                     let status = if verified {
                         "Verified display change"

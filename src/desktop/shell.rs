@@ -2,6 +2,7 @@ use super::*;
 use std::{path::PathBuf, process::ExitCode};
 use tauri::{Emitter, LogicalSize, Manager, PhysicalPosition, PhysicalSize, WebviewWindow};
 
+mod pilot;
 mod quick;
 pub(super) mod speech;
 
@@ -16,7 +17,7 @@ async fn open_ink(window: WebviewWindow) -> Result<(), &'static str> {
 struct GuideLink(std::sync::Mutex<Option<Channel>>);
 struct Channel {
     send: mpsc::Sender<guidance::Request>,
-    _stop: watch::Sender<bool>,
+    stop: watch::Sender<bool>,
 }
 #[tauri::command]
 fn ink_external(window: WebviewWindow) -> bool {
@@ -37,7 +38,7 @@ async fn guide_request(
     command: guidance::Command,
 ) -> Result<guidance::Update, String> {
     const FAIL: &str = "Guide unavailable. Use the drawing shortcut over an app. Check launch flags and finish any active task.";
-    if window.label() != "ink" {
+    if window.label() != "ink" || board::is_pilot(&window) {
         return Err(FAIL.into());
     }
     let result = async {
@@ -58,19 +59,20 @@ async fn guide_request(
                 send.try_send(pending).map_err(|_| FAIL)?;
                 let ink = window.hwnd().map_err(|_| FAIL)?.0 as usize;
                 link.0
-                    .try_send(Input::Guide(guidance::Start {
-                        mode,
-                        anchor: board::anchor(&window)?,
-                        hwnd,
-                        ink,
-                        input,
-                        stop,
-                    }))
+                    .try_send(Input::Guide((
+                        guidance::Start {
+                            mode,
+                            anchor: board::anchor(&window)?,
+                            hwnd,
+                            ink,
+                            input,
+                            stop,
+                            pilot: None,
+                        },
+                        None,
+                    )))
                     .map_err(|_| FAIL)?;
-                *lock = Some(Channel {
-                    send,
-                    _stop: cancel,
-                });
+                *lock = Some(Channel { send, stop: cancel });
             } else {
                 lock.as_ref()
                     .ok_or(FAIL)?
@@ -138,6 +140,10 @@ async fn guide_decide(
     if window.label() != "ink" {
         return Err("Unavailable");
     }
+    let input = takeover::marker();
+    if board::is_pilot(&window) && !window.state::<pilot::Pilot>().ticket(&window, &id, true) {
+        return Err("This Pilot review has expired.");
+    }
     let placement = if allow {
         board::clear_for_approval(&window)
     } else {
@@ -145,6 +151,7 @@ async fn guide_decide(
     };
     link.0
         .try_send(Input::GuideDecision {
+            input,
             id,
             allow: allow && placement.is_ok(),
         })
@@ -440,6 +447,12 @@ fn dispatch(
     input: Input,
 ) -> Result<(), String> {
     let mut input = routed(window.label(), input)?;
+    if matches!(input, Input::Revoke)
+        && let Some(ink) = window.get_webview_window("ink")
+        && board::is_pilot(&ink)
+    {
+        pilot::dismiss(&ink);
+    }
     let holds = window.state::<Holds>();
     match input {
         Input::Ready => *holds.lock().unwrap() = OrbHold::default(),
@@ -580,6 +593,7 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
         .manage(board::Board::default())
         .manage(quick::Previous::default())
         .manage(GuideLink::default())
+        .manage(pilot::Pilot::default())
         .manage(PendingDiagram::default())
         .setup(|app| Ok(quick::init(app)?))
         .invoke_handler(tauri::generate_handler![
@@ -593,6 +607,12 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
             show_diagram,
             take_diagram,
             diagram_control,
+            pilot::open_pilot,
+            pilot::pilot_info,
+            pilot::pilot_pick,
+            pilot::pilot_request,
+            pilot::pilot_stop,
+            pilot::pilot_close,
             open_ink,
             close_ink,
             board::ink_board,
@@ -621,8 +641,12 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
                 return;
             }
             if window.label() == "ink" {
+                if matches!(event, tauri::WindowEvent::Focused(false)) {
+                    window.state::<speech::Mic>().cancel("ink");
+                }
                 if matches!(event, tauri::WindowEvent::Destroyed) {
                     window.state::<speech::Mic>().cancel("ink");
+                    window.state::<pilot::Pilot>().reset();
                     window.state::<GuideLink>().0.lock().unwrap().take();
                     board::destroyed(window);
                 }
@@ -644,6 +668,8 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     // Configured windows are created on RunEvent::Ready, after build().
     let handle = app.handle().clone();
     let feed = std::sync::Mutex::new(QuickFeed::default());
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let owner = AtomicUsize::new(0);
     let view: View = Arc::new(move |event| {
         match &event {
             Event::Voice { state } => handle.state::<Holds>().lock().unwrap().phase(state),
@@ -659,15 +685,75 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
                 }
                 return;
             }
-            Event::GuideApproval { .. } => {
-                let _ = handle.emit_to("ink", "guide-status", &event);
+            Event::ProfileChanged => {
+                if let Some(ink) = handle.get_webview_window("ink")
+                    && board::is_pilot(&ink)
+                {
+                    pilot::dismiss(&ink);
+                }
+            }
+            Event::GuideOwner(hwnd) => {
+                owner.store(*hwnd, Ordering::Release);
                 return;
             }
-            Event::GuideEnded => {
-                if let Some(ink) = handle.get_webview_window("ink") {
-                    let _ = board::mark(&ink, None, &[]);
+            Event::PilotMark {
+                ink: expected,
+                rect,
+            } => {
+                if let Some(ink) = handle.get_webview_window("ink")
+                    && owner.load(Ordering::Acquire) == *expected
+                    && ink.hwnd().is_ok_and(|h| h.0 as usize == *expected)
+                    && board::is_pilot(&ink)
+                    && (rect.is_none() || ink.state::<pilot::Pilot>().running())
+                    && board::mark(&ink, *rect, &[]).is_err()
+                    && rect.is_some()
+                {
+                    pilot::emergency(&ink);
                 }
-                let _ = handle.emit_to("ink", "guide-status", &event);
+                return;
+            }
+            Event::GuideApproval { id, .. } => {
+                if let Some(ink) = handle.get_webview_window("ink")
+                    && ink
+                        .hwnd()
+                        .is_ok_and(|h| h.0 as usize == owner.load(Ordering::Acquire))
+                    && (!board::is_pilot(&ink)
+                        || ink.state::<pilot::Pilot>().ticket(&ink, id, false))
+                {
+                    if board::is_pilot(&ink) {
+                        ink.state::<pilot::Pilot>()
+                            .notice(&ink, serde_json::json!(event));
+                    } else {
+                        let _ = ink.emit_to("ink", "guide-status", &event);
+                    }
+                }
+                return;
+            }
+            Event::DesktopStatus { .. } if owner.load(Ordering::Acquire) != 0 => {
+                if let Some(ink) = handle.get_webview_window("ink")
+                    && ink
+                        .hwnd()
+                        .is_ok_and(|h| h.0 as usize == owner.load(Ordering::Acquire))
+                    && board::is_pilot(&ink)
+                {
+                    ink.state::<pilot::Pilot>()
+                        .notice(&ink, serde_json::json!(event));
+                    return;
+                }
+            }
+            Event::GuideEnded => {
+                let expected = owner.swap(0, Ordering::AcqRel);
+                if let Some(ink) = handle.get_webview_window("ink")
+                    && ink.hwnd().is_ok_and(|h| h.0 as usize == expected)
+                {
+                    let _ = board::mark(&ink, None, &[]);
+                    if board::is_pilot(&ink) {
+                        ink.state::<pilot::Pilot>()
+                            .notice(&ink, serde_json::json!(event));
+                    } else {
+                        let _ = ink.emit_to("ink", "guide-status", &event);
+                    }
+                }
                 return;
             }
             Event::Dismiss => {

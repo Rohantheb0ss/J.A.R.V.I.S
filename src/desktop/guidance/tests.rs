@@ -206,6 +206,7 @@ async fn guidance_paired_chrome_routes_control_questions_through_window_checks()
     };
     // A stale window grant must stop both requests before any inspection or inference.
     let mut state = Interaction {
+        pilot: None,
         mode: Mode::Controls,
         hwnd: 0,
         window: "window-1".into(),

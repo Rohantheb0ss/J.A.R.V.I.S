@@ -59,11 +59,55 @@ pub(crate) fn keypad<'a>(buttons: impl Iterator<Item = &'a str>) -> Option<Vec<O
     Some(checks)
 }
 
+// A missing operator or no-op Equals cannot be verified by an unchanged operand.
+#[cfg(feature = "desktop")]
+pub(super) fn pilot_expression<'a>(
+    buttons: impl Iterator<Item = &'a str>,
+    display: Option<&str>,
+    expected: Option<&str>,
+) -> bool {
+    if display != Some("CalculatorResults") {
+        return false;
+    }
+    let (Some(checks), Some(result)) = (keypad(buttons), expected.and_then(integer)) else {
+        return false;
+    };
+    matches!(&checks[..],[prefix @ .., Some(operand), None] if prefix.contains(&None) && *operand!=result)
+}
+
+// Only a complete Calculator keypad readback is eligible for transfer. Keep
+// the actual separators so the ordinary text safety rules see the exact value.
+#[cfg(feature = "desktop")]
+pub(super) fn pilot_number<'a>(
+    app: &str,
+    buttons: impl Iterator<Item = &'a str>,
+    display: &str,
+    before: &str,
+    actual: &str,
+    expected: &str,
+) -> Option<String> {
+    if !(app.eq_ignore_ascii_case("CalculatorApp.exe")
+        || app.eq_ignore_ascii_case("Calculator.exe"))
+        || !pilot_expression(buttons, Some(display), Some(expected))
+        || !matches_result(display, before, actual, expected)
+    {
+        return None;
+    }
+    Some(
+        actual
+            .strip_prefix("Display is ")
+            .unwrap_or(actual)
+            .to_owned(),
+    )
+}
+
 #[derive(Default)]
 pub(crate) struct Progress {
     attempted: usize,
     returned: usize,
     last_display: usize,
+    #[cfg(feature = "desktop")]
+    pub(super) pilot_number: Option<String>,
     stopped: bool,
 }
 impl Progress {
@@ -174,6 +218,74 @@ mod tests {
             keypad(["num1Button", "decimalSeparatorButton", "num2Button"].into_iter()).is_none()
         );
         assert!(keypad(["num1Button", "multiplyButton", "multiplyButton"].into_iter()).is_none());
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pilot_expression_requires_an_observable_equals_result() {
+        let eligible = |keys: &[&str], result| {
+            pilot_expression(
+                keys.iter().copied(),
+                Some("CalculatorResults"),
+                Some(result),
+            )
+        };
+        assert!(eligible(
+            &[
+                "num1Button",
+                "num7Button",
+                "num2Button",
+                "multiplyButton",
+                "num4Button",
+                "num8Button",
+                "equalButton"
+            ],
+            "8,256"
+        ));
+        assert!(!eligible(&["num1Button", "multiplyButton"], "1"));
+        assert!(!eligible(
+            &["num1Button", "multiplyButton", "num7Button", "equalButton"],
+            "7"
+        ));
+        assert!(!eligible(
+            &["num2Button", "multiplyButton", "num7Button"],
+            "7"
+        ));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn pilot_transfer_requires_a_verified_calculator_expression_and_preserves_grouping() {
+        let buttons = [
+            "num1Button",
+            "num7Button",
+            "num2Button",
+            "multiplyButton",
+            "num4Button",
+            "num8Button",
+            "equalButton",
+        ];
+        let read = |app, count, display, before, actual| {
+            pilot_number(
+                app,
+                buttons[..count].iter().copied(),
+                display,
+                before,
+                actual,
+                "8256",
+            )
+        };
+        let app = "CalculatorApp.exe";
+        let display = "CalculatorResults";
+        let result = "Display is 8,256";
+        assert_eq!(read(app, 7, display, "0", result).as_deref(), Some("8,256"));
+        assert!(read("Other.exe", 7, display, "0", result).is_none());
+        assert!(read(app, 6, display, "0", result).is_none());
+        assert!(read(app, 7, "Other", "0", result).is_none());
+        assert!(read(app, 7, display, "8256", result).is_none());
+        for invalid in ["Display is 8,257", "8,256 more", "82,56", "PIN 8256"] {
+            assert!(read(app, 7, display, "0", invalid).is_none());
+        }
     }
 
     #[test]

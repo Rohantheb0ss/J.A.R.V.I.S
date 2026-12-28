@@ -511,12 +511,23 @@ pub(crate) enum UiPurpose {
     Transmit,
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) enum WorkScope {
+    #[default]
+    Standard,
+    PairedWorker,
+    PairedVoice,
+}
+
 #[derive(Default)]
 struct State {
     enabled: bool,
     mutations: bool,
     recycle_bin: bool,
     browser: bool,
+    gui_folders: bool,
+    // Set only by the serialized queue for a typed local worker, never a browser agent.
+    work: WorkScope,
     chrome: Option<Arc<crate::agent::browser::live::Connection>>,
     guiding: bool,
     #[cfg(feature = "desktop")]
@@ -589,9 +600,24 @@ impl State {
         if capability == Capability::ApplicationUi && self.gui.is_some() && !self.guiding {
             return !self.closed
                 && self.application_ui
+                && self.active.is_none()
                 && !self.web
-                && !self.browser
+                && (!self.browser || self.chrome.as_ref().is_some_and(|c| c.active()))
                 && !self.visual;
+        }
+        #[cfg(feature = "desktop")]
+        if self.gui.is_some() && self.active.is_none() && capability.browser() {
+            return false;
+        }
+        if self.work == WorkScope::PairedVoice {
+            return false;
+        }
+        if self.work == WorkScope::PairedWorker {
+            return capability == Capability::FilesystemMetadata
+                && self.gui_folders
+                && !self.closed
+                && self.enabled
+                && self.chrome.as_ref().is_some_and(|c| c.active());
         }
         // Keep the paired transport alive, but never combine its tools with a guide.
         if self.guiding {
@@ -868,6 +894,21 @@ impl Permissions {
             .available(Capability::DocumentContent)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn enable_gui_folders(&self) {
+        self.state.lock().unwrap().gui_folders = true;
+    }
+
+    pub(crate) fn paired_folders(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.gui_folders && !state.closed && state.chrome.as_ref().is_some_and(|c| c.active())
+    }
+
+    pub(crate) fn paired_worker(&self, task: &TaskId) -> bool {
+        let state = self.state.lock().unwrap();
+        state.work == WorkScope::PairedWorker && state.active.as_ref() == Some(task)
+    }
+
     pub(crate) fn enable_application_ui(&self) {
         let mut state = self.state.lock().unwrap();
         state.application_ui = state.enabled && !state.closed;
@@ -886,7 +927,7 @@ impl Permissions {
             || state.pending.is_some()
             || state.application_ui
             || state.guiding
-            || state.browser
+            || (state.browser && !state.chrome.as_ref().is_some_and(|c| c.connected()))
             || state.visual
             || state.mutations
             || state.web
@@ -946,14 +987,19 @@ impl Permissions {
     }
 
     #[cfg(feature = "desktop")]
+    #[cfg(test)]
     pub(crate) fn decide_guide(&self, code: u64, allow: bool) -> bool {
+        self.decide_guide_at(code, allow, None)
+    }
+    #[cfg(feature = "desktop")]
+    pub(crate) fn decide_guide_at(&self, code: u64, allow: bool, input: Option<u32>) -> bool {
         if !self.guide_pending(code) {
             return false;
         }
         // A review has its own detector. Ordinary questions and crops never arm one.
         if allow
             && let Some(control) = self.gui_control()
-            && (!control.waiting() || !control.arm())
+            && (!control.waiting() || !control.arm() || !control.same_review_input(input))
         {
             self.decide(code, false);
             return false;
@@ -1363,6 +1409,7 @@ impl Permissions {
     pub(crate) fn chrome_pending(&self, code: u64, exact: bool) -> bool {
         let state = self.state.lock().unwrap();
         state.browser
+            && state.work == WorkScope::Standard
             && !state.guiding
             && state.chrome.as_ref().is_some_and(|c| c.active())
             && state.pending.as_ref().is_some_and(|p| {
@@ -1464,6 +1511,7 @@ impl Permissions {
         let mut state = self.state.lock().unwrap();
         state.expire();
         if state.guiding
+            || state.work != WorkScope::Standard
             || !(state.browser && capability.browser() || state.visual && capability.visual())
             || state.active.as_ref() != Some(task)
         {
@@ -1545,6 +1593,7 @@ impl Permissions {
     ) -> Option<ActionConfirmation<'_>> {
         let mut state = self.state.lock().unwrap();
         if state.guiding
+            || state.work != WorkScope::Standard
             || !(state.mutations || state.visual || state.browser && state.chrome.is_some())
             || state.closed
             || state.pending.is_some()
@@ -1554,6 +1603,55 @@ impl Permissions {
         {
             return None;
         }
+        self.begin_confirmation(&mut state, summary, dependencies)
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn voice_pending(&self, code: u64) -> bool {
+        let state = self.state.lock().unwrap();
+        state.work == WorkScope::PairedVoice
+            && state.matches_request(code)
+            && state.chrome.as_ref().is_some_and(|c| c.active())
+    }
+
+    // A single local decision for this immutable objective. Never install a grant.
+    pub(crate) async fn confirm_voice(&self, task: &TaskId, instruction: &str) -> Decision {
+        let mut confirmation = {
+            let mut state = self.state.lock().unwrap();
+            if !state.owns(task)
+                || state.closed
+                || state.guiding
+                || state.pending.is_some()
+                || state.work != WorkScope::PairedVoice
+                || !state.chrome.as_ref().is_some_and(|c| c.active())
+            {
+                return Decision::Cancelled;
+            }
+            let Some(ticket) = self.begin_confirmation(&mut state, instruction.to_owned(), vec![])
+            else {
+                return Decision::Cancelled;
+            };
+            ticket
+        };
+        let decision = confirmation.ticket.wait().await;
+        let state = self.state.lock().unwrap();
+        if state.owns(task)
+            && state.work == WorkScope::PairedVoice
+            && state.matches_request(confirmation.ticket.code)
+            && state.chrome.as_ref().is_some_and(|c| c.active())
+        {
+            decision
+        } else {
+            Decision::Cancelled
+        }
+    }
+
+    fn begin_confirmation(
+        &self,
+        state: &mut State,
+        summary: String,
+        dependencies: Vec<Lease>,
+    ) -> Option<ActionConfirmation<'_>> {
         let multiline = summary.contains('\n');
         let ticket = self.approvals.begin_with_layout(
             summary,
@@ -1639,12 +1737,21 @@ impl Permissions {
         }) && self.approvals.decide(code, allow)
     }
 
+    #[cfg(test)]
     pub(crate) fn start_task(&self, id: &TaskId) {
+        self.start_work(id, WorkScope::Standard);
+    }
+
+    pub(crate) fn start_work(&self, id: &TaskId, scope: WorkScope) {
         let mut state = self.state.lock().unwrap();
         if !state.closed {
             if state.active.is_none() {
                 self.invalidate(&mut state);
             }
+            state.work = match scope {
+                WorkScope::PairedWorker if state.chrome.is_none() => WorkScope::Standard,
+                _ => scope,
+            };
             state.active = Some(id.clone());
         }
     }
@@ -1655,6 +1762,7 @@ impl Permissions {
             return;
         }
         state.active = None;
+        state.work = WorkScope::Standard;
         state.requested.clear();
         self.invalidate(&mut state);
         let mut grants = std::mem::take(&mut state.grants);
@@ -1727,6 +1835,11 @@ impl Permissions {
             None
         };
         if !state.owns(task)
+            || (state.work == WorkScope::PairedWorker
+                && (!proposal.directory
+                    || proposal.lifetime != Lifetime::Task
+                    || !related.is_empty()
+                    || routine))
             || state.pending.is_some()
             || (proposal.lifetime == Lifetime::Trusted
                 && (!local
@@ -1937,7 +2050,8 @@ impl Permissions {
     pub(crate) fn summary(&self, local: bool) -> Value {
         let mut state = self.state.lock().unwrap();
         state.expire();
-        let grants: Vec<_> = state.grants.iter().filter(|grant| local || state.available(grant.proposal.capability)).map(|grant| {
+        let grants: Vec<_> = state.grants.iter().filter(|grant| local ||
+            ((!state.browser || grant.proposal.capability.browser()) && state.available(grant.proposal.capability))).map(|grant| {
             let mut entry = json!({"grant_id":grant.id, "scope":grant.proposal.label,
                 "target_type":if grant.proposal.capability.browser() {"browser"} else if grant.proposal.capability.visual() || grant.proposal.capability == Capability::ApplicationUi {"window"} else if grant.proposal.directory {"directory"} else {"file"},
                 "capability":grant.proposal.capability, "duration":grant.proposal.lifetime,

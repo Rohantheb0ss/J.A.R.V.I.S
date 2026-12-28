@@ -14,6 +14,47 @@ fn action(op: &str, ids: Value) -> Value {
     json!({"window_id":"window-1","action":op,"element_ids":ids,"value":null,"verify_element_id":null,"expected_name":null})
 }
 
+#[cfg(feature = "desktop")]
+#[test]
+fn pilot_binds_only_a_complete_result_reference_before_normal_action_validation() {
+    let mut args = action("set_value", json!(["ui-2"]));
+    args["value"] = json!("@pilot_result");
+    for value in [
+        None,
+        Some("8256"),
+        Some("8,256 extra"),
+        Some("123,456,789,012"),
+    ] {
+        let mut edit = call("interact_window", args.clone());
+        assert!(bind_pilot_number(&mut edit, value).is_err());
+    }
+    let mut edit = call("interact_window", args.clone());
+    bind_pilot_number(&mut edit, Some("8,256")).unwrap();
+    let bound = Action::parse(&edit.arguments).unwrap();
+    assert_eq!(bound.value.as_deref(), Some("8,256"));
+    assert!(bound.validate(&["ui-2".into()]).is_ok());
+    assert!(bound.validate(&["ui-3".into()]).is_err());
+
+    let mut duplicate = call("interact_window", args.clone());
+    duplicate.arguments.insert_str(1, r#""value":"other","#);
+    assert!(bind_pilot_number(&mut duplicate, Some("8,256")).is_err());
+
+    args["action"] = json!("invoke");
+    assert!(bind_pilot_number(&mut call("interact_window", args.clone()), Some("8,256")).is_err());
+    args["action"] = json!("set_value");
+    for literal in ["8,257", "8,256", "Result: @pilot_result"] {
+        args["value"] = json!(literal);
+        assert!(
+            bind_pilot_number(&mut call("interact_window", args.clone()), Some("8,256")).is_err()
+        );
+    }
+    args["value"] = json!("Ordinary text");
+    let mut other = call("interact_window", args);
+    let original = other.arguments.clone();
+    bind_pilot_number(&mut other, Some("8,256")).unwrap();
+    assert_eq!(other.arguments, original);
+}
+
 #[test]
 fn malformed_action_shapes_report_only_known_field_names() {
     for field in [

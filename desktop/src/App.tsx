@@ -273,7 +273,6 @@ const active = (t: Task) =>
   ["queued", "running", "awaiting_approval", "cancelling"].includes(t.state);
 const displayKey = "display.liquid-glass";
 const initial = {
-  liquidGlass: true,
   particles: false,
   holdToTalk: true,
   appBackground: "ascii" as BackgroundEffect,
@@ -288,7 +287,6 @@ function preferences() {
     const p = JSON.parse(localStorage.getItem(displayKey) || "{}");
     return {
       ...initial,
-      liquidGlass: p.liquidGlass !== false,
       particles: p.particles === true,
       holdToTalk: p.holdToTalk !== false,
       appBackground:
@@ -624,7 +622,7 @@ export function App() {
       density={prefs.density}
     />
   ) : (
-    <GlassOrb phase={phase} reduced={reduceMotion} quiet={prefs.liquidGlass}
+    <GlassOrb phase={phase} reduced={reduceMotion} quiet
       cinematic={!mini && (home || page === "Tasks")} suspended={minimized || demo || tour}
       pressed={pressed} pulse={pulse} level={audioLevel} />
   );
@@ -1235,7 +1233,7 @@ export function App() {
     <main
       data-theme={theme}
       data-reduced={reduceMotion}
-      data-liquid={prefs.liquidGlass}
+      data-liquid="true"
       data-page={page}
       className={mini ? "compact" : ""}
       data-previewing={themePreview !== undefined && page==="Settings"}
@@ -1269,13 +1267,13 @@ export function App() {
       ) : (
         <>
           <Sidebar animate={!prefs.reduced}>
-            <SidebarBody quiet={prefs.liquidGlass}>
+            <SidebarBody quiet>
               <div className="brand">J<span>.</span><span className="brand-name">A.R.V.I.S.</span></div>
               {pages.map(([name, Icon]) => (
                 <SidebarLink
                   key={name}
                   label={name}
-                  quiet={prefs.liquidGlass}
+                  quiet
                   hint={name === "Files" && !setup?.folders ? "Files require folder metadata access at launch" : undefined}
                   icon={<Icon />}
                   active={page === name || (page === "Effects" && name === "Settings")}
@@ -1283,13 +1281,13 @@ export function App() {
                   onClick={() => go(name)}
                 />
               ))}
-              <SidebarLink quiet={prefs.liquidGlass} label="Exit" icon={<Power />} onClick={() => { sampling.current?.abort(); setClosing(true); }} />
+              <SidebarLink quiet label="Exit" icon={<Power />} onClick={() => { sampling.current?.abort(); setClosing(true); }} />
             </SidebarBody>
           </Sidebar>
           <section className={background === "off" ? "body" : "body has-experimental-background"}>
             {background !== "off" && (
               <EffectCanvas
-                key={background + String(prefs.liquidGlass)}
+                key={background}
                 effect={background}
                 background
                 reduced={reduceMotion}
@@ -1379,13 +1377,8 @@ export function App() {
                   </div>
                   {home ? <div aria-live="polite">
                       <h1>
-                        {!prefs.liquidGlass
-                          ? "Local assistant workspace"
-                          : setup && phase === "idle"
-                            ? "What would you like to do?"
-                            : status}
+                        {setup && phase === "idle" ? "What would you like to do?" : status}
                       </h1>
-                      {!prefs.liquidGlass && <p>{status}</p>}
                       <small>
                         {talking
                           ? (voice === "listening" && pressed ? "Release to finish · Esc to cancel" : "Gemini Live voice")
@@ -1402,17 +1395,10 @@ export function App() {
               )}
               {home ? (
                   <div className="quick">
-                    {!prefs.liquidGlass && <h3>Quick actions</h3>}
                     <div
                       className="cards"
                       role="group"
                       aria-label="Quick actions"
-                      onPointerMove={(event) => {
-                        const card = (event.target as Element).closest("button");
-                        if (card && !prefs.reduced && !prefs.liquidGlass) {
-                          card.style.setProperty("--reflection-x", `${event.clientX - card.getBoundingClientRect().left}px`);
-                        }
-                      }}
                     >
                       <button
                         disabled={!setup?.details || inUse}
@@ -1694,14 +1680,6 @@ export function App() {
                               onChange={(e) =>
                                 setPrefs({ ...prefs, reduced: e.target.checked })
                               }
-                            />
-                          </label>
-                          <label>
-                            Liquid Glass
-                            <input
-                              type="checkbox"
-                              checked={prefs.liquidGlass}
-                              onChange={(e) => setPrefs({ ...prefs, liquidGlass: e.target.checked })}
                             />
                           </label>
                           <label>
@@ -2002,14 +1980,6 @@ export function App() {
                 className="command"
                 data-drag={dragging}
                 data-reduced={reduceMotion}
-                onPointerMove={({ currentTarget, clientX }) => {
-                  if (prefs.liquidGlass) return;
-                  const { left } = currentTarget.getBoundingClientRect();
-                  currentTarget.style.setProperty("--reflection-x", `${clientX - left}px`);
-                }}
-                onPointerLeave={({ currentTarget }) => {
-                  currentTarget.style.removeProperty("--reflection-x");
-                }}
                 onSubmit={submit}
                 onPaste={(event) => {
                   const files = Array.from(event.clipboardData.files);
@@ -2059,7 +2029,7 @@ export function App() {
                   onBlur={()=>{ime.current=false;}}
                   aria-describedby={pairing ? "pairing-notice" : undefined}
                   disabled={pairing || !!preparingVideo}
-                  placeholder={prefs.liquidGlass ? "Ask J.A.R.V.I.S. anything" : "What should I do?"}
+                  placeholder="Ask J.A.R.V.I.S. anything"
                   value={draft}
                   maxLength={16384}
                   onChange={(e) => setDraft(e.target.value)}

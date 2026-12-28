@@ -1159,25 +1159,22 @@ it("groups all 14 local examples and keeps shortcut editing out of Home",async()
   expect(document.querySelector(".command-rim")).toBeTruthy();
 });
 
-it("isolates the glass preference and restores the standard appearance on request", async () => {
+it("keeps Liquid Glass active and ignores the legacy toggle without losing other preferences", async () => {
   localStorage.setItem("display", '{"theme":2}');
+  localStorage.setItem("display.liquid-glass", '{"liquidGlass":false,"theme":1,"reduced":true}');
+  act(() => root.unmount());
+  root = createRoot(document.getElementById("root")!);
+  await act(async () => root.render(<App />));
   expect(document.querySelector("main")?.dataset.liquid).toBe("true");
   expect(document.querySelector(".command-rim")?.getAttribute("aria-hidden")).toBe("true");
   expect(document.querySelector('[aria-label="Quick actions"]')?.textContent)
     .toBe("Analyze systemWork with filesRecent tasks");
   await click("Settings");
-  const toggle = [...document.querySelectorAll("label")].find(
-    (label) => label.textContent?.trim() === "Liquid Glass",
-  )!.querySelector("input")!;
-  act(() => toggle.click());
-  expect(document.querySelector("main")?.dataset.liquid).toBe("false");
-  expect(document.querySelector(".command-rim")).toBeTruthy();
-  expect(JSON.parse(localStorage["display.liquid-glass"]).liquidGlass).toBe(false);
+  expect([...document.querySelectorAll("label")].some(label => label.textContent?.trim() === "Liquid Glass")).toBe(false);
+  const saved = JSON.parse(localStorage["display.liquid-glass"]);
+  expect(saved).toMatchObject({theme:1,reduced:true});
+  expect(saved).not.toHaveProperty("liquidGlass");
   expect(localStorage.getItem("display")).toBe('{"theme":2}');
-  act(() => root.unmount());
-  root = createRoot(document.getElementById("root")!);
-  await act(async () => root.render(<App />));
-  expect(document.querySelector("main")?.dataset.liquid).toBe("false");
 });
 
 it("changes only the colored highlight at the end of a tint cycle", () => {

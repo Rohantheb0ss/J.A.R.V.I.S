@@ -1,3 +1,4 @@
+import "./Sketch.css";
 import type { CSSProperties } from "react";
 import type { Diagram } from "./Diagram";
 
@@ -65,8 +66,8 @@ function Stroke({mark, timing}: {mark: Mark; timing: CSSProperties}) {
   </g>;
 }
 
-export function Sketch({steps, index, playing, animate, fit=false}: {
-  steps: Diagram["steps"]; index: number; playing: boolean; animate: boolean; fit?: boolean;
+export function Sketch({steps, index, playing, animate, highlight, fit=false}: {
+  steps: Diagram["steps"]; index: number; playing: boolean; animate: boolean; highlight?: number; fit?: boolean;
 }) {
   return <svg className="sketch" viewBox="0 0 660 300" preserveAspectRatio={fit?"none":"xMidYMid meet"} role="img" aria-label={steps[index].label}
     data-paused={!playing} strokeLinecap="round" strokeLinejoin="round">
@@ -75,7 +76,7 @@ export function Sketch({steps, index, playing, animate, fit=false}: {
       const total = weights.reduce((a,b) => a+b,0);
       const duration = Math.min(3400, total * 2.6);
       let offset = 0;
-      return <g key={stage} className={stage === index && animate ? "tracing" : undefined}>
+      return <g key={stage} data-highlighted={stage===highlight || undefined} className={stage === index && animate ? "tracing" : undefined}>
         <title>{label}</title>
         {marks.map((mark,i) => {
           const time = duration * weights[i] / total;

@@ -2,6 +2,8 @@ export type Attachment = { name: string; url: string; size: number; transient?: 
 const LIMIT = 2 * 1024 * 1024;
 const MIME = new Set(["image/png", "image/jpeg", "image/webp"]);
 
+export const isImageType = (mime: string) => MIME.has(mime);
+
 export function checkAttachmentBatch(items: { size: number }[]) {
   if (items.length > 3) throw new Error("Attach up to three images.");
   if (items.some(({ size }) => size === 0 || size > LIMIT))
@@ -23,7 +25,7 @@ export async function readAttachments(files: File[]): Promise<Attachment[]> {
             webp: "image/webp",
           } as Record<string, string>
         )[file.name.split(".").pop()?.toLowerCase() ?? ""];
-      if (!MIME.has(mime)) throw new Error("Choose PNG, JPEG, or WebP images.");
+      if (!isImageType(mime)) throw new Error("Choose PNG, JPEG, or WebP images.");
       return new Promise<Attachment>((resolve, reject) => {
         const reader = new FileReader();
         const failed = () =>

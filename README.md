@@ -1,5 +1,17 @@
 # J.A.R.V.I.S.
 
+### Cinematic glass orb experiment
+
+On Home, move toward the glass face, then click it or press Enter or Space to focus the prompt. The light follows the prompt outline. Settings → Appearance → Preview orb plays simulated states offline. Select Done to return. Reduced motion keeps the controls and static state cues.
+
+With **Hold orb to talk with Gemini Live** enabled, hold still for 450 ms and wait for **listening** before speaking. Audio goes to Gemini Live. Release to finish. Escape or dragging away cancels the hold. Releasing during connection leaves the microphone unarmed. Use Stop voice to end the session. The existing microphone button still works. Paired Chrome pauses voice in this build. Disconnect Chrome in Settings before trying real voice.
+
+### Interaction preview
+
+Open **Settings → Appearance → Preview interactions**. These examples use built-in data and local controls. Try Quick Ask, scroll up during Streaming and select Jump to latest, finish or cancel Tasks demo, simulate an approval or denial, interrupt a connection, or edit the Tuesday lab to start at 10:00. No example connects to a provider, opens a microphone, reads an account or authorizes a task. **Done** returns to Settings. **Preview orb** remains separate.
+
+In the main app, keyboard focus and clicking the orb light the prompt. Send changes to Cancel during work. The traveling check is reserved for a live worker completion with verified steps. A permission decision alone cannot produce it. The notebook and single session transcript retain their existing controls. There is no conversation archive or Undo service.
+
 ### Quick Ask and supervised Windows control
 
 Press **Ctrl+Alt+Space** with one restored Calculator open. Type “Show me how to calculate 172 times 48.” Or choose the microphone, speak after **Listening**, finish and check the Gemini Live draft before sending it. Native ChatGPT can propose opening a local guide. Check the exact target before allowing inspection. Keep the keypad visible for guidance.

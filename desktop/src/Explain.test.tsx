@@ -306,3 +306,67 @@ it("requires a fresh local review for every remaining guide operation",async()=>
   expect(mock.invoke.mock.calls.filter(([name])=>name==="propose_control")).toHaveLength(2);
   expect(mock.invoke.mock.calls.some(([name])=>name==="guide_decide")).toBe(false);
 });
+
+it("replaces a pointer on the native change signal and never treats a finished animation as a command",async()=>{
+  mock.invoke.mockResolvedValue([]);
+  await act(async()=>root.render(<Pointer/>));
+  const first=document.querySelector(".live-pointer")!;
+  expect(first.querySelector("svg path")).toBeTruthy();
+  act(()=>{first.dispatchEvent(new Event("animationend",{bubbles:true}));});
+  expect(mock.invoke.mock.calls).toEqual([["pointer_ink"]]);
+  await act(async()=>mock.listener());
+  const next=document.querySelector(".live-pointer")!;
+  expect(next).not.toBe(first);
+  expect(next.getAttribute("aria-hidden")).toBe("true");
+  expect(next.getAttribute("data-reduced")).toBe("false");
+});
+
+it("pauses the marker while hidden and drops an outdated stroke response",async()=>{
+  const hidden=vi.spyOn(document,"hidden","get").mockReturnValue(true);
+  try {
+    await act(async()=>root.render(<Pointer/>));
+    expect(document.querySelector(".sketch")?.getAttribute("data-paused")).toBe("true");
+    hidden.mockReturnValue(false);
+    act(()=>{document.dispatchEvent(new Event("visibilitychange"));});
+    expect(document.querySelector(".sketch")?.getAttribute("data-paused")).toBe("false");
+    let finish!:()=>void;
+    mock.invoke.mockImplementationOnce(()=>new Promise(resolve=>{finish=()=>resolve([mark]);}));
+    act(()=>{mock.listener();});
+    mock.invoke.mockResolvedValueOnce([]);
+    await act(async()=>mock.listener());
+    await act(async()=>finish());
+    expect(document.querySelector(".pen-line")).toBeNull();
+  } finally {hidden.mockRestore();}
+});
+
+it("ignores a duplicate local review notice after the first decision",async()=>{
+  await act(async()=>root.render(<Guide selection={{mode:"crop",scale:1}} close={()=>{}}/>));
+  const notice=mock.listener as (event:unknown)=>void;
+  const payload={kind:"guide_approval",id:"first",preview:"Review crop"};
+  await act(async()=>notice({payload}));
+  const deny=button("Deny");
+  expect(document.activeElement).toBe(deny);
+  await act(async()=>{deny.click();deny.click();});
+  await act(async()=>notice({payload}));
+  expect(button("Approve")).toBeUndefined();
+  expect(mock.invoke.mock.calls.filter(([cmd])=>cmd==="guide_decide")).toEqual([["guide_decide",{id:"first",allow:false}]]);
+  await act(async()=>notice({payload:{...payload,id:"next"}}));
+  expect(button("Deny")).toBeTruthy();
+});
+
+it("acknowledges a manual selection only after release without requesting a capture",async()=>{
+  await act(async()=>root.render(<InkWindow/>));
+  await act(async()=>button("Select").click());
+  const pad=document.querySelector(".ink-board>svg")!;
+  Object.assign(pad,{setPointerCapture:()=>{}});
+  const drag=(type:string,x:number)=>act(()=>{
+    pad.dispatchEvent(Object.assign(new MouseEvent(type,{clientX:x,clientY:x,bubbles:true}),{pointerId:1}));
+  });
+  drag("pointerdown",10);
+  drag("pointermove",120);
+  expect(document.querySelector(".guide-selection")?.getAttribute("data-selected")).not.toBe("true");
+  drag("pointerup",120);
+  expect(document.querySelector(".guide-selection")?.getAttribute("data-selected")).toBe("true");
+  expect(button("Preview crop")).toBeTruthy();
+  expect(mock.invoke.mock.calls.some(([name])=>name==="guide_request")).toBe(false);
+});

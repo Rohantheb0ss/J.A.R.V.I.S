@@ -1,5 +1,54 @@
 # Verification status
 
+## App-wide cinematic polish · experimental Windows build
+
+Expressive orb follow-up. The 9 focused canvas and SVG tests passed. The full frontend suite passed 175 tests across 15 files, 0 failed and 0 skipped. TypeScript, Vite, Rust formatting and the locked offline desktop build passed. A synthetic browser fixture checked the rendered gaze, press and smile. At 1180×770 and 710×585, all 12 clicks varied the route, stayed inside the workspace, focused the prompt and met its outline with a maximum measured gap of 0 CSS pixels. Reduced motion skipped the trail. No Rust changes or live inference for this refinement.
+
+Shortcut feedback follow-up on the same experiment. The desktop frontend passed 173 tests across 15 files, 0 failed and 0 skipped. TypeScript, Vite, Rust formatting and the locked offline Windows desktop build passed. An isolated Chrome fixture checked mouse press and release, fast disclosure toggles, physical key event highlighting and reduced motion. The first visual check caught an unreadable pressed label. The corrected press uses an accent label on a darker fill. No change to native registration. The new executable launched and responded. Full Rust results below cover the preceding build.
+
+Formatting, locked all-target Clippy with warnings denied and Windows builds passed for default and desktop. The desktop executable in `target/polish` is 34,520,576 bytes. The shared Cargo target measured 2,042.6 MiB, separate from the 68.7 MiB worktree target including the retained prior preview. Checked the executable against its `gui --help` and opened it with all nine supported capability flags. Native Home rendered, Ctrl+Alt+Space opened Quick Ask and Escape closed it. Public web stayed off. Chrome did not reconnect automatically. Fresh extension pairing and authenticated acceptance remain owner steps.
+
+Continues the uncommitted orb work on `experiment/cinematic-orb` from 6f3f784. The other experiments and main are outside this build. Added no new dependency, provider or permission.
+
+- Windows 26300 x64 MSVC, Rust 1.100.1, Intel Core i5-13420H, Intel UHD, 16 GB. Shared Cargo target, no incremental build or debug symbols. Single-thread default suite 486 passed, 0 failed, 35 ignored. Desktop suite 593 passed, 0 failed, 35 ignored. Both used hashed disposable source copies outside the protected .codex path. Live tests remained excluded. 20 focused desktop shell, orb, guidance and duplicate-import tests also passed directly in the experimental checkout.
+- Frontend 172 passed, 0 failed across 15 files, including the preview drop guard, no delayed celebration after minimizing, incomplete outcomes, matching decision receipts, identity retention, table scrolling, attachment capacity, Quick Ask, diagrams, keyboard, clocks and teardown. TypeScript and Vite passed with existing dependency directive and large bundle warnings. Extension checks 8 session and 5 ratings passed. The first integration run exposed display preferences missing on first launch and two red scroll tests during parallel work. Restored initialization, cleared withdrawn drafts and reset profile-specific positions. Subsequent runs preserved the original assertions.
+- A review reproduced a real image read on a preview drop and a stale completion animation on restore. Both regressions now pass. An opaque preview backdrop masks Settings. The gallery produced only the initial mocked ready handshake. No real microphone, account, authentication, external actions or approvals were used for automated testing.
+- Before and after, same offline production-asset fixture with mock Tauri, headless Chrome 159 on Windows at 1280×800, DPR 1. One 4.2-second sample per state, after 350 ms settling. Timed browser animation frames and renderer Performance.TaskDuration with the same harness. The stream received 80 synthetic Markdown deltas at 50 ms spacing. JS heap is a point sample. Neither WebView2 process CPU nor GPU utilization is measured.
+
+| Sample | Mean frames/s | Median / p95 frame gap (ms) | Main-thread busy | JS heap (MiB) |
+| --- | --- | --- | --- | --- |
+| Home before | 60.1 | 16.7 / 16.9 | 7.18% | 5.7 |
+| Home after | 60.1 | 16.7 / 16.9 | 11.21% | 5.5 |
+| Streaming before | 60.1 | 16.7 / 16.8 | 20.84% | 14.4 |
+| Streaming after | 60.2 | 16.7 / 16.8 | 18.90% | 11.0 |
+
+Idle activity was higher in this short run. Blink timing and system load vary. These single samples cannot establish a throughput or memory improvement. After a scroll to the top, the next chunk previously set scrollTop to 2517 px. It now remained 0 and offered Jump to latest. The jump ended with a zero-pixel bottom gap. At 1100×730 the Tasks icon stayed at (22, 119.39) on rail expansion. Hover preview selected theme 1 while storage stayed at 0, then reverted. Reduced motion produced zero focus laps. The overlaid rail still temporarily covers part of the small task orb on expansion.
+
+Checked rendered offline fixtures at 1280×800 and 1100×730, plus 1100×705 and 710×585 at simulated 150% device scale. No horizontal gallery overflow in the narrow test. Final TypeScript and Vite build passed. Formatting and both locked all-target Clippy runs passed with warnings denied. Default Windows build passed. Desktop tests used the first production bundle with the same Rust sources. The final build uses the later preview, persistence and capacity fixes. Checked all 159 tracked Rust and Cargo input files against the desktop test copy. Native voice, real guidance over external applications, focus restoration across monitors, fresh pairing and Google operations need separate owner acceptance.
+
+## Cinematic glass orb · local experiment · 27 December 2026
+
+Isolated from `6f3f784` on `experiment/cinematic-orb`. Compared a local contact sheet of the supplied recording with the synthetic interface. Original glass and white face, three themes, compact surfaces and real broker remain. No new dependencies. Windows 26300, x64 MSVC, Rust 1.100.1, i5-13420H, Intel UHD, 16 GB. Shared Cargo target, debug symbols and incremental compilation off. Do not stage over the installed app.
+
+- Frontend 140 passed across 12 files. TypeScript and Vite pass with the existing vendor directive and large chunk warnings. Extension fixtures 13 passed. Formatting, locked offline all-target Clippy with warnings denied and builds passed with default and desktop features. Desktop assets built first.
+- Single-thread Rust suite in a disposable source copy outside protected .codex paths, same Cargo target. Default 486 passed, 0 failed, 35 ignored. Desktop 593 passed, 0 failed, 35 ignored. Focused desktop shell, orb and voice 57 passed, 2 ignored. First desktop run had 18 failures in fixture and automation tests. Focused rerun (29 passed, 1 ignored) and full rerun passed without changing assertions or source. Initial cause unconfirmed.
+- Tests include main-window ownership, stale starts, cancellation, bounded audio levels, and two successive polls on release. The latter reproduced a bug where a finished utterance could be cancelled before the phase changed. Also covered click vs hold, keyboard, focus loss, missing configuration, approval, first chunk, reduced motion, preview isolation, geometry, visibility and teardown.
+- Network-blocked browser with synthetic Tauri events, no accounts or microphone. Checked normal 1280×800, narrow 710×630, short 950×550 and 745×605 at 1.5×. Paused the production pulse at 255 and 712 ms. Explicit numeric SVG end offsets fixed Chromium holding the highlight at the start. The trail and outline advanced in separate phases. Verify native WebView timing and real Gemini audio separately.
+
+Synthetic canvas profile, one pass per revision in headless Chrome 159.0.8154.113. Mounted a 300 px glass orb in a 1280×800 viewport at DPR 1 with quiet enabled. After 630 ms warmup, counted canvas clears for 11.5 s idle and 3.3 s per active state. Moved a synthetic pointer around the face on each browser frame. Supplied a constant 0.38 test level in voice states. Busy time uses the delta of the renderer Performance.TaskDuration counter divided by wall time. This includes the test driver. Heap is a point sample subject to garbage collection.
+
+| State | Paints/s before → after | Median / p95 paint gap in ms before → after | Renderer main thread busy before → after | JS heap MiB before → after |
+| --- | --- | --- | --- | --- |
+| Quiet idle | 0 → 7.5 | asleep → 50 / 51 | 1.00% → 1.72% | 5.9 → 6.1 |
+| Hover | 24.2 → 60.0 | 41 / 51 → 17 / 17 | 2.59% → 4.45% | 6.1 → 4.5 |
+| Thinking | 36.2 → 32.9 | 33 / 34 → 33 / 44 | 2.29% → 2.52% | 6.5 → 4.4 |
+| Listening | 48.4 → 26.0 | 17 / 34 → 34 / 53 | 2.93% → 2.70% | 6.7 → 4.1 |
+| Speaking | 41.7 → 27.0 | 17 / 34 → 33 / 50 | 3.20% → 3.04% | 6.9 → 4.3 |
+
+Idle includes sleeping between breath and blink bursts. The new renderer spends more time following the pointer and updates settled voice states less frequently. Timing varied across runs. These figures do not measure native WebView2 FPS, whole-process memory, GPU load or microphone latency. Five production-asset Home → Settings → Preview orb → Home cycles left one glass canvas, no outstanding pulse and no extra assistant commands. An early simulated release followed by a second deliberate hold produced one start and one finish.
+
+Owner check: select Settings → Appearance → Preview orb, try Thinking, Listening and Prompt pulse, then Done. On Home verify immediate focus by clicking and typing without submitting. To test Gemini separately, leave paired Chrome mode, check Gemini setup and hold until listening. Release to finish or use Escape to interrupt. No live microphone, inference, account data or real approvals were used for fixture tests.
+
 ## Isolated optimization experiment · 27 December 2026
 
 ### Scope and review

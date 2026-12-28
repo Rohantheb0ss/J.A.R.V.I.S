@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type ReactNode, type SyntheticEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUp, ChevronDown, Maximize2, Square, X } from "lucide-react";
@@ -7,7 +7,7 @@ import { GlassOrb } from "./GlassOrb";
 import { ResponseMarkdown } from "./Markdown";
 import type { Update } from "./App";
 import { TaskProgress } from "./Continuity";
-import { Dictation } from "./Dictation";
+import { Dictation, type DictationStage } from "./Dictation";
 
 export function quickControl(action:string, options:Record<string,unknown>={}) {
   return invoke<void>("quick_control",{command:{action,...options}});
@@ -34,6 +34,33 @@ export function useShortcut(ink=false) {
   }
   useEffect(()=>{void register(binding);},[]);
   return {binding,register,error,pending,defaultKey,ink};
+}
+
+// Mounted only with the Settings section. Leave native hotkeys and text entry alone.
+export function mirrorShortcutKeys(section: HTMLElement | null) {
+  if (!section) return;
+  const reset = () => section.querySelectorAll("kbd[data-down]").forEach(cap => cap.removeAttribute("data-down"));
+  const reflect = (event: KeyboardEvent) => {
+    const down = event.type === "keydown";
+    if (down && (event.repeat || event.isComposing || document.hidden ||
+      (event.target instanceof Element && event.target.closest("input,textarea,select,[contenteditable],dialog")))) return;
+    const key = event.key === "Control" ? "Ctrl" : event.key === " " ? "Space"
+      : event.code.startsWith("Digit") ? event.code.slice(5)
+      : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+    for (const cap of section.querySelectorAll("kbd")) {
+      if (cap.textContent === key) cap.toggleAttribute("data-down", down);
+    }
+  };
+  window.addEventListener("keydown", reflect);
+  window.addEventListener("keyup", reflect);
+  window.addEventListener("blur", reset);
+  document.addEventListener("visibilitychange", reset);
+  return () => {
+    window.removeEventListener("keydown", reflect);
+    window.removeEventListener("keyup", reflect);
+    window.removeEventListener("blur", reset);
+    document.removeEventListener("visibilitychange", reset);
+  };
 }
 
 export function ShortcutSettings({shortcut}:{shortcut:ReturnType<typeof useShortcut>}) {
@@ -79,6 +106,60 @@ export function CommandRim() {
   </span>;
 }
 
+function QuickBar({phase, reduced, submit, children}: {
+  phase: string;
+  reduced: boolean;
+  submit?: () => void;
+  children: ReactNode;
+}) {
+  const Shell = submit ? "form" : "div";
+  return <div className="quick-bar">
+    <div className="quick-orb"><GlassOrb phase={phase} reduced={reduced} quiet /></div>
+    <Shell className="command" data-reduced={reduced} onSubmit={(event:SyntheticEvent)=>{event.preventDefault();submit?.();}}>
+      <CommandRim/>
+      {children}
+    </Shell>
+  </div>;
+}
+
+// Every native visibility change supersedes a pending animated dismissal.
+function useQuickExit() {
+  const [closing,setClosing]=useState(false);
+  const pending=useRef<{timer?:number}>(undefined);
+  useLayoutEffect(()=>()=>window.clearTimeout(pending.current?.timer),[]);
+  function reset() {
+    window.clearTimeout(pending.current?.timer);
+    pending.current=undefined;
+    setClosing(false);
+  }
+  function dismiss(hide:()=>void, immediate:boolean) {
+    if (pending.current) return;
+    pending.current={};
+    setClosing(true);
+    if (immediate || document.hidden || window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      hide();
+      return;
+    }
+    pending.current.timer=window.setTimeout(hide,165);
+  }
+  return {closing, reset, dismiss};
+}
+
+export function QuickAskPreview({reduced}:{reduced:boolean}) {
+  const [open,setOpen]=useState(false);
+  const exit=useQuickExit();
+  const visible=open && !exit.closing;
+  return <div className="quick-ask quick-preview" data-liquid="true" data-reduced={reduced} data-closing={exit.closing}>
+    <button type="button" aria-expanded={visible} onClick={()=>{
+      if (visible) exit.dismiss(()=>setOpen(false),reduced);
+      else {exit.reset();setOpen(true);}
+    }}>{visible ? "Hide Quick Ask" : "Open Quick Ask"}</button>
+    {open && <QuickBar phase="idle" reduced={reduced}>
+      <span className="spacer">Ask J.A.R.V.I.S.</span><ArrowUp aria-hidden="true"/>
+    </QuickBar>}
+  </div>;
+}
+
 type Task = Extract<Update,{kind:"task"}>;
 type Position = {above:boolean; reduced:boolean; theme:number};
 
@@ -102,7 +183,9 @@ export function QuickAsk() {
   const [busy,setBusy]=useState(false);
   const pending=useRef(false);
   const [sending,setSending]=useState(false);
-  const [dictating,setDictating]=useState(false);
+  const [stage,setStage]=useState<DictationStage>();
+  const dictating=!!stage;
+  const exit=useQuickExit();
   const [voiceScope,setVoiceScope]=useState(0);
   const field=useRef<HTMLInputElement>(null);
   const reply=useRef<HTMLDivElement>(null);
@@ -111,15 +194,31 @@ export function QuickAsk() {
   const panel=!!(answer || task || error || busy || sending);
 
   function control(action:string) {
-    void quickControl(action).catch(()=>setError("Window unavailable. Try the main workspace."));
+    void quickControl(action).catch(()=>{
+      exit.reset();
+      setError("Window unavailable. Try the main workspace.");
+    });
   }
+  function dismiss() {
+    if (position) exit.dismiss(()=>control("hide"),position.reduced || dictating);
+  }
+  const nativeClose=useEffectEvent(dismiss);
   useEffect(()=>{
+    // Dictation replaces the focused button. Escape must still reach this WebView.
+    const escape=(event:KeyboardEvent)=>{
+      if (event.key==="Escape" && !event.defaultPrevented && !event.isComposing && !event.repeat) {
+        event.preventDefault();
+        nativeClose();
+      }
+    };
+    window.addEventListener("keydown",escape);
     const handlers=[
       listen<boolean|null>("quick-visible",({payload})=>{
+        exit.reset();
         if(payload===null) {setVoiceScope(n=>n+1);setPosition(undefined); return;}
         setPosition({above:payload,...displayOptions()});
       }),
-      listen("quick-close",()=>control("hide")),
+      listen("quick-close",()=>nativeClose()),
       listen<Update>("assistant",({payload:e})=>{
         switch(e.kind){
           case "profile_changed":
@@ -180,14 +279,20 @@ export function QuickAsk() {
       }, { target: "quick" }),
     ];
     void Promise.all(handlers).then(()=>quickControl("ready")).catch(()=>setError("Quick Ask unavailable."));
-    return ()=>handlers.forEach(listener=>void listener.then(off=>off()));
+    return ()=>{
+      window.removeEventListener("keydown",escape);
+      handlers.forEach(listener=>void listener.then(off=>off()));
+    };
   },[]);
   useLayoutEffect(()=>{
-    if(position && !dictating) field.current?.focus();
+    if(position && !dictating && document.activeElement===document.body) field.current?.focus({preventScroll:true});
   },[position,dictating]);
   useEffect(()=>{
-    if(position) void quickControl("panel",{visible:panel}).catch(()=>control("open"));
-  },[panel,position]);
+    if(!position || exit.closing) return;
+    let active=true;
+    void quickControl("panel",{visible:panel}).catch(()=>{if(active) control("open");});
+    return ()=>{active=false;};
+  },[panel,position,exit.closing]);
   useEffect(()=>{
     const el=reply.current;
     if(el && pinned.current) el.scrollTop=el.scrollHeight;
@@ -195,7 +300,7 @@ export function QuickAsk() {
   if(!position) return null;
   const {above,theme,reduced}=position;
   const submit=()=>{
-    if(pending.current || busy || running || dictating || !draft.trim()) return;
+    if(exit.closing || pending.current || busy || running || dictating || !draft.trim()) return;
     pending.current=true;
     setSending(true);
     setError("");
@@ -205,17 +310,13 @@ export function QuickAsk() {
       setError("Message could not be submitted. Your draft is still here.");
     });
   };
-  return <main className="quick-ask" data-above={above} data-theme={theme} data-liquid="true" data-reduced={reduced}
-    onKeyDown={event=>{
-      if(event.key==="Escape" && !event.nativeEvent.isComposing) {event.preventDefault();control("hide");}
-    }}>
-    <div className="quick-bar">
-      <div className="quick-orb"><GlassOrb phase={dictating?"voice":busy||running?"thinking":"idle"} reduced={reduced} quiet /></div>
-      <form className="command" data-reduced={reduced} onSubmit={event=>{event.preventDefault();submit();}}>
-        <CommandRim/>
+  const phase=stage==="processing" ? "thinking" : stage ?? (busy||running ? "thinking" : "idle");
+  return <main className="quick-ask" data-above={above} data-theme={theme} data-liquid="true"
+    data-reduced={reduced} data-closing={exit.closing} inert={exit.closing}>
+    <QuickBar phase={phase} reduced={reduced} submit={submit}>
         <input ref={field} disabled={dictating} value={draft} onChange={event=>setDraft(event.target.value)}
           aria-label="Quick Ask" placeholder="Ask J.A.R.V.I.S." autoComplete="off" maxLength={16384}/>
-        <Dictation key={voiceScope} disabled={busy||running||sending} onError={setError} onState={setDictating} onDraft={text=>{
+        <Dictation key={voiceScope} disabled={busy||running||sending} onError={setError} onStage={setStage} onDraft={text=>{
           const next=[draft.trimEnd(),text].filter(Boolean).join(" ");
           if(new TextEncoder().encode(next).length>16384) setError("Dictation would exceed 16 KiB. Shorten your draft first.");
           else setDraft(next);
@@ -224,9 +325,8 @@ export function QuickAsk() {
           onClick={()=>void invoke("dispatch",{input:{kind:"cancel"}}).catch(()=>setError("Cancellation unavailable."))}><Square/></button> :
           <button key="send" className="primary" aria-label="Send" disabled={dictating||sending||!draft.trim()}><ArrowUp/></button>}
         <button type="button" title="Open in J.A.R.V.I.S." aria-label="Open in J.A.R.V.I.S." onClick={()=>control("open")}><Maximize2/></button>
-        <button type="button" title="Hide (Esc)" aria-label="Hide" onClick={()=>control("hide")}><X/></button>
-      </form>
-    </div>
+        <button type="button" title="Hide (Esc)" aria-label="Hide" onClick={dismiss}><X/></button>
+    </QuickBar>
     {panel && <div className="quick-response" ref={reply} role="log" tabIndex={0}
       onScroll={e=>{const el=e.currentTarget;pinned.current=el.scrollTop+el.clientHeight>=el.scrollHeight-24;}}>
       {error && <p role="alert">{error}</p>}

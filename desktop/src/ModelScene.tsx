@@ -129,7 +129,8 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
     steps.forEach((step,stage)=>step.marks?.forEach((mark,i)=>{
       if (isMotion(mark)) return;
       const surface=geometry(mark);
-      const material=new MeshStandardMaterial({color:inks[mark.ink],side:DoubleSide,roughness:.42,metalness:.19});
+      const material=new MeshStandardMaterial({color:inks[mark.ink],emissive:inks[mark.ink],emissiveIntensity:0,
+        side:DoubleSide,roughness:.42,metalness:.19});
       const part=new Mesh(surface,material);
       part.name=partName(step,i);
       part.userData.stage=stage;
@@ -159,7 +160,10 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
   return {
     dispose, fit,
     show(stage:number,name:string){
-      for(const part of parts) part.visible=part.userData.stage<=stage && (!name || part.name===name);
+      for(const part of parts) {
+        part.visible=part.userData.stage<=stage && (!name || part.name===name);
+        if(part.material instanceof MeshStandardMaterial) part.material.emissiveIntensity=part.visible && name ? .18 : 0;
+      }
       fit();
       sync();
     },
@@ -175,12 +179,16 @@ function mount(canvas:HTMLCanvasElement, steps:Steps, pick:(name:string)=>void) 
   };
 }
 
-export default function ModelScene({steps,index,spin,speed=1,onPart}:{steps:Steps;index:number;spin:boolean;speed?:number;onPart?:(name:string)=>void}){
+export default function ModelScene({steps,index,spin,speed=1,onPart,reduced,visible}:{
+  steps:Steps;index:number;spin:boolean;speed?:number;onPart?:(name:string)=>void;reduced:boolean;visible:boolean;
+}){
   const canvas=useRef<HTMLCanvasElement>(null);
   const viewer=useRef<ReturnType<typeof mount>|null>(null);
   const [failed,fail]=useState(false);
   const [selected,select]=useState("");
-  const names=[...new Set(steps.slice(0,index+1).flatMap(step=>step.marks?.map((_,i)=>partName(step,i))??[]))];
+  const previous=useRef("");
+  const names=[...new Set(steps.slice(0,index+1).flatMap(step=>
+    step.marks?.flatMap((mark,i)=>isMotion(mark)?[]:[partName(step,i)])??[]))];
   const active=names.includes(selected)?selected:"";
   useEffect(()=>{
     if(failed) return;
@@ -195,6 +203,14 @@ export default function ModelScene({steps,index,spin,speed=1,onPart}:{steps:Step
   useEffect(()=>{viewer.current?.show(index,active);},[index,active,steps]);
   useEffect(()=>{viewer.current?.spin(spin,speed);},[spin,speed,steps]);
   useEffect(()=>{onPart?.(active);},[active,onPart]);
+  useEffect(()=>{
+    const changed=previous.current!==active;
+    previous.current=active;
+    if(!changed || reduced || !visible || failed)return;
+    // Keep the picking surface and camera coordinates exact while the newly framed view settles.
+    const reveal=canvas.current?.animate?.([{opacity:.6},{opacity:1}],{duration:165,easing:"ease-out"});
+    return ()=>reveal?.cancel();
+  },[active,reduced,visible,failed]);
   if(failed) return <p role="alert">3D rendering is unavailable. Check WebGL 2 support in WebView2 and reopen the drawing. The step descriptions remain available.</p>;
   return <div className="model-scene">
     <canvas ref={canvas} tabIndex={0} aria-label="3D model. Drag to rotate, scroll to zoom, click to isolate a part."

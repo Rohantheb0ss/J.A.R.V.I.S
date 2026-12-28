@@ -1,0 +1,81 @@
+.markdown .code-block button {
+  flex-shrink: 0;
+  width: 8.7em;
+  white-space: nowrap;
+}
+.markdown .code-block > div > span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.markdown .code-block button svg {
+  width: 15px;
+  height: 15px;
+}
+.markdown .code-block .lucide-check {
+  color: var(--success);
+}
+.markdown .code-block .lucide-circle-alert {
+  color: var(--error);
+}
+@media (prefers-reduced-motion: no-preference) {
+  main:not([data-reduced="true"]) .markdown .code-block button svg {
+    animation: code-feedback var(--tap, 100ms) ease-out;
+  }
+}
+@keyframes code-feedback {
+  from { opacity: .35; }
+}
+.markdown .table-scroll[data-more-left] {
+  --edge-left: transparent;
+}
+.markdown .table-scroll[data-more-right] {
+  --edge-right: transparent;
+}
+.markdown .table-scroll:is([data-more-left], [data-more-right]) {
+  mask-image: linear-gradient(to right, var(--edge-left, black), black 15px,
+    black calc(100% - 15px), var(--edge-right, black));
+}
+.markdown .table-scroll:focus-visible {
+  outline-offset: -2px;
+}
+
+.chat-transcript .message > p {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.jump-anchor {
+  position: sticky;
+  z-index: 1;
+  bottom: 12px;
+  display: flex;
+  justify-content: center;
+  align-items: flex-end;
+  height: 0;
+  pointer-events: none;
+}
+.jump-anchor .jump-latest {
+  pointer-events: auto;
+  padding: 7px 12px;
+  border-radius: 18px;
+  background: var(--panel);
+  border-color: color-mix(in srgb, var(--accent) 40%, var(--line));
+  font-size: 13px;
+  box-shadow: 0 3px 14px #0004;
+}
+.jump-latest svg {
+  width: 15px;
+  height: 15px;
+  color: var(--accent);
+}
+.attachment-draft .attachment-preview button {
+  width: 26px;
+  height: 26px;
+  border: 1px solid var(--line);
+  color: var(--text);
+  background: var(--panel);
+}
+main .composer .command[data-drag="true"] {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+  background: color-mix(in srgb, var(--accent) 8%, var(--panel));
+}

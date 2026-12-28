@@ -57,13 +57,13 @@
   filter: drop-shadow(0 0 3px var(--accent));
 }
 @media (prefers-reduced-motion: no-preference) {
-  .drawing-frame[data-still=false] .edge-trace { animation: outline-window 950ms ease-in-out both; }
-  .drawing-frame[data-still=false] .drawing-tip { animation: trace-tip 950ms ease-in-out both; }
-  .drawing-frame[data-still=false] .glass-rim { animation: rim-in 780ms ease-out both; }
-  .drawing-frame[data-still=false] main.diagram { animation: glass-in 860ms ease-out both; }
+  .drawing-frame[data-still=false] .edge-trace { animation: outline-window var(--signature,400ms) ease-out both; }
+  .drawing-frame[data-still=false] .drawing-tip { animation: trace-tip var(--signature,400ms) ease-out both; }
+  .drawing-frame[data-still=false] .glass-rim { animation: rim-in var(--panel-time,210ms) ease-out both; }
+  .drawing-frame[data-still=false] main.diagram { animation: glass-in var(--panel-time,210ms) ease-out both; }
   .drawing-frame[data-still=false] .diagram-heading,
   .drawing-frame[data-still=false] .diagram-notes,
-  .drawing-frame[data-still=false] .diagram-controls { animation: caption-in 410ms 270ms ease-out backwards; }
+  .drawing-frame[data-still=false] .diagram-controls { animation: caption-in var(--panel-time,210ms) ease-out backwards; }
 }
 @keyframes outline-window {
   0% { stroke-dashoffset: .5; opacity: 1; }
@@ -76,8 +76,8 @@
   66% {stroke-dashoffset:-.5; opacity:1;}
   80%,100% {stroke-dashoffset:-.5; opacity:0;}
 }
-@keyframes glass-in { 0%,34% {opacity:0} 100% {opacity:1} }
-@keyframes caption-in { from {opacity:0; transform:translateY(5px)} }
+@keyframes glass-in { from {opacity:.7} }
+@keyframes caption-in { from {opacity:.6; transform:translateY(2px)} }
 .drawing-frame .diagram-heading {
   position: relative;
   display:flex;
@@ -141,4 +141,10 @@
   .drawing-frame .diagram-notes p {font-size:14px;margin:2px 0;line-height:1.35;}
   .drawing-frame .diagram-controls button {padding:6px 9px;}
   .diagram-progress span {display:none;}
+}
+
+.drawing-frame[data-hidden=true] * {animation-play-state:paused !important}
+.drawing-frame[data-still=true] * {transition:none}
+@media (prefers-reduced-motion:no-preference) {
+  .drawing-frame[data-still=false] .diagram-progress i {transition:background-color var(--control,165ms) ease-out}
 }

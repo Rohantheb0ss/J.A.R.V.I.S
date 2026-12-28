@@ -589,14 +589,14 @@ article input:not([type="checkbox"]) {
 .command button {
   border-radius: 50%;
 }
-aside {
+aside:not(.welcome) {
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
   padding-bottom: 10vh;
 }
-aside .orb {
+aside:not(.welcome) .orb {
   width: min(22vw, 260px);
 }
 article {
@@ -1066,10 +1066,10 @@ main[data-reduced="true"] .cards button::after {
     gap: 12px;
   }
   .sidebar-panel { padding-block: 16px; }
-  aside .orb {
+  aside:not(.welcome) .orb {
     width: 16vw;
   }
-  aside small {
+  aside:not(.welcome) small {
     font-size: 11px;
   }
   .voice {

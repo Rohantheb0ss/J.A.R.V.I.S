@@ -27,6 +27,7 @@ type Row = {
 const empty: Row = {subject:"",day:null,start:"",end:"",room:null,week:null,uncertain:true,exclusions:[],reminder:null};
 type Preview = { count:number; rows:{first:string;last:string;count:number;reminder_at:string}[] };
 type Report = {
+  row_findings?: (string|null)[];
   account:string; planned:number; occurrences:number; preview:string;
   revisions:string[]; created:string[]; skipped:string[]; failed:string[]; uncertain:string[];
 };
@@ -60,6 +61,26 @@ export function TimetableTarget({model, disabled, select}: {
   </div>;
 }
 
+// A local view of an entered interval. Occurrences and conflicts come only
+// from the validated sheet and the matching Calendar check.
+export function ClassInterval({row, zone, finding}: {
+  row: Pick<Row, "day" | "start" | "end">; zone:string; finding?:string|null
+}) {
+  const minutes=(value:string)=>{
+    const [h,m]=value.split(":").map(Number);
+    return h*60+m;
+  };
+  const from=minutes(row.start), to=minutes(row.end);
+  const valid=row.day && days[row.day-1] && from>=0 && to<=1440 && from<to;
+  return <>
+    {valid ? <div className="class-interval">
+      <span>{days[row.day!-1]} · {row.start}–{row.end} · {to-from} min{zone && " · "+zone}</span>
+      <div aria-hidden="true"><i style={{left:from/14.4+"%",width:(to-from)/14.4+"%"}}/></div>
+    </div> : null}
+    {finding && <p className="class-finding">Skip · {finding}</p>}
+  </>;
+}
+
 function Results({report,save}:{report:Report;save:boolean}) {
   const groups = [
     ["Changes from prior imports",report.revisions],
@@ -72,7 +93,7 @@ function Results({report,save}:{report:Report;save:boolean}) {
     <h3>{save ? "Import results" : "Calendar check"} · {report.account}</h3>
     {save ? <p>Verified {report.created.length} of {report.planned} planned classes.</p> :
       <p>Proposed: {report.planned} classes · {report.occurrences} occurrences</p>}
-    {groups.map(([name,items])=>items.length > 0 && <div key={name}>
+    {groups.map(([name,items])=>items.length > 0 && <div key={name} className="calendar-outcome" data-outcome={name.split(" ")[0]}>
       <strong>{name} ({items.length})</strong>
       <ul>{items.map((item,i)=><li key={i}>{item}</li>)}</ul>
     </div>)}
@@ -91,6 +112,12 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
   const [report,setReport] = useState<Report>();
   const [error,setError] = useState("");
   const [saved,setSaved] = useState(false);
+  const [edited,setEdited] = useState<number>();
+  useEffect(()=>{
+    if (edited === undefined) return;
+    const timer=window.setTimeout(()=>setEdited(undefined),1400);
+    return ()=>clearTimeout(timer);
+  },[edited]);
   const automatic = useRef(false);
   const checked = useRef<TimetableData>(undefined);
   const finished = data?.stage === "report" && data.save;
@@ -106,9 +133,11 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
     setReport(undefined);
     setError("");
     setSaved(false);
+    setEdited(undefined);
   }
   function edit(index:number, patch:Partial<Row>) {
     invalidate();
+    setEdited(index);
     setRows(rows.map((row,i)=>i===index ? {...row,...patch} : row));
   }
   function change(patch:Partial<Preferences>) {
@@ -225,6 +254,8 @@ export function Timetable({image,data,busy,chromeMode,canWrite,canRead,visible,r
                   <div className="spacer"/>
                   <button aria-label={"Remove class "+(i+1)} onClick={()=>{invalidate();setRows(rows.filter((_,j)=>j!==i));}}><Trash2/></button>
                 </div>
+                <ClassInterval row={row} zone={prefs.zone} finding={report?.row_findings?.[i]}/>
+                {edited===i && <small role="status" className="class-edited">Edited locally</small>}
                 {time && <p>{time.count} meetings · {time.first} – {time.last} · First reminder {time.reminder_at} ({prefs.zone})</p>}
               </section>;
             })}

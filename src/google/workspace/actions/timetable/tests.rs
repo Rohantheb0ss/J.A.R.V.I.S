@@ -235,6 +235,7 @@ async fn timetable_duplicate_import_skips_without_write_approval() {
     let report = result.unwrap();
     assert_eq!(report["planned"], 0);
     assert_eq!(report["skipped"].as_array().unwrap().len(), 1);
+    assert!(report["row_findings"][0].is_string());
     assert_eq!(f.calls(), 1);
 }
 

@@ -579,6 +579,8 @@ impl Sheet {
             return Err(PRIVATE);
         }
         report["preview"] = json!(preview);
+        // Preserve the checked row order. Subjects need not be unique.
+        report["row_findings"] = json!(checks.skipped);
         report["planned"] = json!(proposed.len());
         report["occurrences"] = json!(count);
         if !save || proposed.is_empty() {

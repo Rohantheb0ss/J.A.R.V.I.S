@@ -4,18 +4,20 @@ import { listen } from "@tauri-apps/api/event";
 import { Mic, MicOff, Square } from "lucide-react";
 import "./Dictation.css";
 
-type Stage = "connecting" | "listening" | "processing";
+export type DictationStage = "connecting" | "listening" | "processing";
 type Session = { id: string; timeout: number; ready?: boolean; finished?: boolean; off?: () => void };
 type Props = {
   disabled?: boolean;
   onDraft: (text: string) => void;
   onState?: (active: boolean) => void;
+  onStage?: (stage: DictationStage | undefined) => void;
   onError: (message: string) => void;
 };
 
-export function Dictation({ disabled, onDraft, onState, onError }: Props) {
+export function Dictation({ disabled, onDraft, onState, onStage, onError }: Props) {
   const current = useRef<Session | null>(null);
-  const [stage, setStage] = useState<Stage>();
+  const [stage, setStage] = useState<DictationStage>();
+  useLayoutEffect(() => { onStage?.(stage); }, [onStage, stage]);
   function end(cancel: boolean) {
     const session = current.current;
     if (!session) return;
@@ -48,7 +50,7 @@ export function Dictation({ disabled, onDraft, onState, onError }: Props) {
     onState?.(true);
     setStage("connecting");
     try {
-      const off = await listen<{id:string; state:Stage}>("dictation-state", ({payload})=>{
+      const off = await listen<{id:string; state:DictationStage}>("dictation-state", ({payload})=>{
         if (current.current!==session || payload.id!==id || document.hidden) return;
         if (payload.state==="connecting") {
           // A pending native request can arrive after Cancel. Arm only the still-visible draft.

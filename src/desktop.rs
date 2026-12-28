@@ -105,6 +105,17 @@ enum Input {
     },
     ForgetExaKey {},
     Voice,
+    HoldStart {
+        id: u32,
+    },
+    HoldFinish {
+        id: u32,
+    },
+    HoldCancel {
+        id: u32,
+    },
+    #[serde(skip_deserializing)]
+    Hold(tokio::sync::oneshot::Receiver<()>),
     Talk,
     Interrupt,
     StopVoice,
@@ -229,9 +240,18 @@ enum Event {
         write: bool,
         seconds: u64,
     },
+    Decision {
+        id: String,
+        accepted: bool,
+        allow: bool,
+    },
     Dismiss,
     Voice {
         state: &'static str,
+    },
+    VoiceLevel {
+        source: &'static str,
+        level: f32,
     },
     Busy {
         active: bool,
@@ -322,6 +342,9 @@ pub(crate) fn skill(text: &'static str) {
 }
 pub(crate) fn voice(state: &'static str) {
     let _ = VIEW.try_with(|v| v(Event::Voice { state }));
+}
+pub(crate) fn voice_level(source: &'static str, level: f32) {
+    let _ = VIEW.try_with(|v| v(Event::VoiceLevel { source, level }));
 }
 pub(crate) struct Stream(View);
 pub(crate) fn stream() -> Option<Stream> {
@@ -994,6 +1017,7 @@ async fn serve(
                         Some(Input::Decide{..}) if guiding.is_some()=>{}
                         Some(Input::Decide{id,allow})=>{
                             let accepted=dialog.take(&id).is_some_and(|code|broker.decide(code,allow));
+                            view(Event::Decision { id, accepted, allow });
                             activity(&view,"permission",match (accepted,allow){(false,_)=>"Stale decision rejected",(true,true)=>"Access approved",(true,false)=>"Access denied"});
                         }
                         Some(Input::CancelGoogle {}) if connecting=>{stop.send_modify(|v|*v+=1);}
@@ -1055,6 +1079,11 @@ async fn serve(
                             manager.cancel_all();
                             if busy && !speaking && scheduled.is_none(){stop.send_modify(|v|*v+=1);}
                             if speaking {let _=audio.try_send(crate::voice::Control::Stop);}
+                        }
+                        Some(Input::Hold(release)) if speaking && dialog.0.is_none() => {
+                            if audio.try_send(crate::voice::Control::Hold(release)).is_err() {
+                                view(Event::Error{message:"Voice is busy. Wait for Ready before holding the orb."});
+                            }
                         }
                         Some(Input::Talk|Input::Interrupt|Input::StopVoice) if speaking=>{
                             let _=audio.try_send(match command {Some(Input::Talk)=>crate::voice::Control::Talk,Some(Input::Interrupt)=>crate::voice::Control::Interrupt,_=>crate::voice::Control::Stop});

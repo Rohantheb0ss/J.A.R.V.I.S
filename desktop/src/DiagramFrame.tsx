@@ -6,18 +6,19 @@ import "./DiagramFrame.css";
 type FrameProps = {
   theme: number;
   reduced: boolean;
+  visible?: boolean;
   title: string;
   kind: string;
   children: ReactNode;
 };
 
-export function DiagramFrame({theme, reduced, title, kind, children}: FrameProps) {
+export function DiagramFrame({theme, reduced, visible=true, title, kind, children}: FrameProps) {
   const [error, setError] = useState(false);
   function control(action: "drag" | "minimize" | "maximize" | "close") {
     setError(false);
     void invoke("diagram_control", { action }).catch(() => setError(true));
   }
-  return <div className="drawing-frame" data-theme={theme} data-still={reduced}>
+  return <div className="drawing-frame" data-hidden={!visible} data-theme={theme} data-still={reduced}>
     <main className="diagram" data-theme={theme} data-still={reduced}>
       <div className="diagram-heading">
         <div className="diagram-drag" onMouseDown={event => {

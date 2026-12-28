@@ -41,6 +41,7 @@ export function InkWindow(){
     resize(loop.current);
   }
   const [box,resize]=useState<[Point,Point]>();
+  const [selected,confirmSelection]=useState(false);
   const [selection,guide]=useState<Selection>();
   const [live,enable]=useState(false);
   const [summon,at]=useState<Point>();
@@ -92,7 +93,7 @@ export function InkWindow(){
       e.currentTarget.setPointerCapture(e.pointerId);
       const point:Point=[e.clientX,e.clientY];
       if(mode==="explain"){loop.current=[point,point];warn(false);}
-      if(mode){resize([point,point]);return;}
+      if(mode){confirmSelection(false);resize([point,point]);return;}
       set(s=>[...s,{tool,color,points:[point,point]}]);
     }} onPointerMove={e=>{
       if(pointer.current!==e.pointerId) return;
@@ -106,7 +107,9 @@ export function InkWindow(){
         return [...s.slice(0,-1),{...tail,points}];
       });
     }} onPointerUp={e=>{
-      if(pointer.current!==e.pointerId || mode!=="explain" || !loop.current)return;
+      if(pointer.current!==e.pointerId)return;
+      if(selecting){confirmSelection(true);return;}
+      if(mode!=="explain" || !loop.current)return;
       extend([e.clientX,e.clientY]);
       const [a,b]=loop.current,scale=window.devicePixelRatio;
       loop.current=null;pointer.current=null;resize(undefined);
@@ -115,7 +118,7 @@ export function InkWindow(){
     }} onLostPointerCapture={()=>{pointer.current=null;if(loop.current){loop.current=null;resize(undefined);}}}
       fill="none" strokeLinecap="round" strokeLinejoin="round">
       {bounds && mode==="explain" && <rect className="crop-edge" x={bounds[0]} y={bounds[1]} width={bounds[2]} height={bounds[3]}/>}
-      {bounds && (mode!=="rectangle"?<ellipse className="guide-selection" cx={bounds[0]+bounds[2]/2} cy={bounds[1]+bounds[3]/2} rx={bounds[2]/2} ry={bounds[3]/2}/>:<rect className="guide-selection" x={bounds[0]} y={bounds[1]} width={bounds[2]} height={bounds[3]}/>)}
+      {bounds && (mode!=="rectangle"?<ellipse className="guide-selection" data-selected={selected} cx={bounds[0]+bounds[2]/2} cy={bounds[1]+bounds[3]/2} rx={bounds[2]/2} ry={bounds[3]/2}/>:<rect className="guide-selection" data-selected={selected} x={bounds[0]} y={bounds[1]} width={bounds[2]} height={bounds[3]}/>)}
       {strokes.map((s,i)=>s.tool!=="Target"&&<Trail stroke={s} key={i}/>)}
     </svg>
     {targets.map(({points:[[x,y]],color},i)=>running && i!==step ? null :

@@ -214,7 +214,7 @@ async fn voice_session(
 
 struct Terminal<'a> {
     #[cfg(feature = "desktop")]
-    graphical: Option<(std::rc::Rc<std::cell::Cell<Option<Key>>>, Phase)>,
+    graphical: Option<Graphical>,
     console: HANDLE,
     keys: Keys,
     input: Microphone,
@@ -230,8 +230,72 @@ struct Terminal<'a> {
 #[cfg(feature = "desktop")]
 pub(crate) enum Control {
     Talk,
+    Hold(tokio::sync::oneshot::Receiver<()>),
     Interrupt,
     Stop,
+}
+
+#[cfg(feature = "desktop")]
+struct Graphical {
+    command: std::rc::Rc<std::cell::Cell<Option<Control>>>,
+    phase: Phase,
+    hold: Option<tokio::sync::oneshot::Receiver<()>>,
+    next_level: Instant,
+}
+
+#[cfg(feature = "desktop")]
+impl Graphical {
+    fn new() -> Self {
+        Self {
+            command: Default::default(),
+            phase: Phase::Connecting,
+            hold: None,
+            next_level: Instant::now(),
+        }
+    }
+
+    fn key(&mut self, phase: Phase) -> Option<Key> {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let command = self.command.take();
+        if matches!(command, Some(Control::Interrupt)) {
+            self.hold = None;
+            return Some(Key::Escape);
+        }
+        if phase == Phase::Listening(Trigger::Space) {
+            // A closed release channel means the user withdrew the gesture.
+            // Never turn it into a submitted voice request.
+            let key = match self.hold.as_mut()?.try_recv() {
+                Ok(()) => Key::SpaceReleased,
+                Err(TryRecvError::Empty) if matches!(command, Some(Control::Talk)) => {
+                    Key::SpaceReleased
+                }
+                Err(TryRecvError::Empty) => return None,
+                Err(TryRecvError::Closed) => Key::Escape,
+            };
+            self.hold = None;
+            return Some(key);
+        }
+        self.hold = None;
+        match command {
+            Some(Control::Hold(mut rx)) if phase == Phase::Ready => {
+                if rx.try_recv() != Err(TryRecvError::Empty) {
+                    return None;
+                }
+                self.hold = Some(rx);
+                Some(Key::Press(Trigger::Space))
+            }
+            Some(Control::Talk) => Some(Key::Press(Trigger::Enter)),
+            _ => None,
+        }
+    }
+
+    fn meter(&mut self, source: &'static str, level: impl FnOnce() -> f32) {
+        let now = Instant::now();
+        if now >= self.next_level {
+            self.next_level = now + Duration::from_millis(80);
+            crate::desktop::voice_level(source, level());
+        }
+    }
 }
 
 #[cfg(feature = "desktop")]
@@ -329,9 +393,10 @@ pub(crate) async fn desktop(
 ) -> Result<()> {
     let mut stored = None;
     let (key, model) = desktop_credentials(session_key, &mut stored)?;
-    let keys = std::rc::Rc::new(std::cell::Cell::new(None));
+    let graphical = Graphical::new();
+    let controls = graphical.command.clone();
     let mut terminal = Terminal {
-        graphical: Some((keys.clone(), Phase::Connecting)),
+        graphical: Some(graphical),
         console: std::ptr::null_mut(),
         keys: Keys::default(),
         input: Microphone::open()?,
@@ -354,9 +419,8 @@ pub(crate) async fn desktop(
         tokio::select! {
             result=&mut run=>return result,
             command=commands.recv()=>match command{
-                Some(Control::Talk)=>keys.set(Some(Key::Press(Trigger::Enter))),
-                Some(Control::Interrupt)=>keys.set(Some(Key::Escape)),
-                _=>return Ok(()),
+                None | Some(Control::Stop)=>return Ok(()),
+                Some(action)=>controls.set(Some(action)),
             }
         }
     }
@@ -461,10 +525,10 @@ enum Attempt {
 impl Terminal<'_> {
     fn next_key(&mut self) -> Result<Option<Key>> {
         #[cfg(feature = "desktop")]
-        if let Some((keys, last)) = &mut self.graphical {
+        if let Some(gui) = &mut self.graphical {
             let phase = self.conversation.phase;
-            if phase != *last {
-                *last = phase;
+            if phase != gui.phase {
+                gui.phase = phase;
                 crate::desktop::voice(match phase {
                     Phase::Listening(_) => "listening",
                     Phase::Ready => "ready",
@@ -475,7 +539,7 @@ impl Terminal<'_> {
                     Phase::Disconnected | Phase::Exiting => "disconnected",
                 });
             }
-            return Ok(keys.take());
+            return Ok(gui.key(phase));
         }
         self.keys.next(self.console)
     }
@@ -682,7 +746,10 @@ impl Terminal<'_> {
         }
 
         if let Phase::Listening(_) = self.conversation.phase {
-            let finish = connection.deadline.is_some_and(|time| now >= time);
+            // controls() can set the release deadline during this very poll.
+            let finish = connection
+                .deadline
+                .is_some_and(|time| Instant::now() >= time);
             if !self.capture(input, connection, finish)? {
                 return Ok(Some(retry(
                     "The connection fell behind microphone capture. Please repeat the last message.",
@@ -711,6 +778,12 @@ impl Terminal<'_> {
             }
         }
 
+        #[cfg(feature = "desktop")]
+        if let Some(gui) = &mut self.graphical
+            && matches!(self.conversation.phase, Phase::Speaking | Phase::Draining)
+        {
+            gui.meter("speaking", || self.output.playing_level());
+        }
         if matches!(self.conversation.phase, Phase::Speaking | Phase::Draining)
             && self.output.drained()?
             && self.conversation.playback_finished()
@@ -1008,6 +1081,10 @@ impl Terminal<'_> {
                 let Some(chunk) = self.input.next_chunk()? else {
                     break;
                 };
+                #[cfg(feature = "desktop")]
+                if let Some(gui) = &mut self.graphical {
+                    gui.meter("listening", || audio::level(&chunk));
+                }
                 if !self.send_audio(input, connection, chunk) {
                     return Ok(false);
                 }
@@ -1240,6 +1317,43 @@ impl Keys {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn orb_release_is_not_a_toggle_and_cannot_start_recording_late() {
+        let mut gui = Graphical::new();
+        let (end, release) = tokio::sync::oneshot::channel();
+        gui.command.set(Some(Control::Hold(release)));
+        end.send(()).unwrap();
+        assert!(gui.key(Phase::Ready).is_none());
+        let (end, release) = tokio::sync::oneshot::channel();
+        gui.command.set(Some(Control::Hold(release)));
+        assert!(gui.key(Phase::Connecting).is_none());
+        assert!(gui.key(Phase::Ready).is_none());
+        assert!(end.is_closed());
+        let (end, release) = tokio::sync::oneshot::channel();
+        gui.command.set(Some(Control::Hold(release)));
+        assert!(matches!(
+            gui.key(Phase::Ready),
+            Some(Key::Press(Trigger::Space))
+        ));
+        let listening = Phase::Listening(Trigger::Space);
+        assert!(gui.key(listening).is_none());
+        end.send(()).unwrap();
+        assert!(matches!(gui.key(listening), Some(Key::SpaceReleased)));
+        // A repeated poll before the phase changes must not turn Finish into Cancel.
+        assert!(gui.key(listening).is_none());
+        assert!(gui.key(Phase::Ready).is_none());
+        let (end, release) = tokio::sync::oneshot::channel();
+        gui.command.set(Some(Control::Hold(release)));
+        assert!(matches!(
+            gui.key(Phase::Ready),
+            Some(Key::Press(Trigger::Space))
+        ));
+        drop(end);
+        assert!(matches!(gui.key(listening), Some(Key::Escape)));
+        assert!(gui.key(Phase::Ready).is_none());
+    }
 
     #[cfg(feature = "desktop")]
     #[test]

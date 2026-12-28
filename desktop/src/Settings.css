@@ -55,6 +55,31 @@ article.desktop-settings {
   background:#ffffff09; border:1px solid #ffffff1f;
   border-bottom-width:2px; border-radius:6px; color:#dcdee4;
 }
+.desktop-settings .quick-settings summary {cursor:pointer; user-select:none}
+.desktop-settings .quick-settings details[open] > summary {
+  background:color-mix(in srgb,var(--accent) 5%,transparent);
+}
+.desktop-settings .quick-settings :is(details[open] > summary,summary:active) svg {color:var(--accent)}
+.desktop-settings .quick-settings summary:active,
+.desktop-settings .quick-settings .line button:enabled:active {
+  box-shadow:inset 0 0 0 1px color-mix(in srgb,var(--accent) 50%,transparent);
+}
+.desktop-settings .quick-settings kbd:hover {border-color:var(--accent)}
+.desktop-settings .quick-settings kbd:is(:active,[data-down]),
+.desktop-settings .quick-settings summary:active:not(:has(kbd:active)) kbd {
+  color:var(--accent);
+  background-color:color-mix(in srgb,var(--accent) 14%,var(--panel));
+  border-color:var(--accent);
+  box-shadow:inset 0 2px 2px #0003,0 0 9px color-mix(in srgb,var(--accent) 22%,transparent);
+  transform:var(--key-travel,none);
+  transition-duration:0s;
+}
+@media (prefers-reduced-motion:no-preference) {
+  main[data-reduced=false] .key-group kbd {
+    --key-travel:translateY(1px);
+    transition:transform var(--tap) ease-out,background-color var(--panel-time),color var(--control),border-color var(--control),box-shadow var(--control);
+  }
+}
 .desktop-settings .quick-settings .line {padding:4px 8px 12px; gap:8px}
 .desktop-settings .quick-settings .line select {margin:0}
 .desktop-settings .quick-settings .line button:last-child {margin-left:auto}

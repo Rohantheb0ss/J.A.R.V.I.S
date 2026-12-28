@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import {
@@ -8,7 +8,6 @@ import {
   Settings,
   AudioLines,
   ArrowUp,
-  Activity,
   Monitor,
   Terminal,
   Mic,
@@ -43,13 +42,17 @@ import molecule from "./molecule.json";
 import mathExamples from "./math-examples.json";
 import { Orb } from "./Orb";
 import { GlassOrb } from "./GlassOrb";
+import { OrbControl, OrbDemo } from "./OrbControl";
+import { OrbPulse } from "./OrbPulse";
 import { Skills, type SkillData } from "./Skills";
 import { Timetable, TimetableTarget, type TimetableData } from "./Timetable";
-import { Notebook, TaskActions, TaskControls, TaskProgress, type Book, type CheckpointMode } from "./Continuity";
+import { Notebook, TaskActions, TaskControls, TaskDetail, type Book, type CheckpointMode } from "./Continuity";
 import { Toolbox, type ToolData } from "./Toolbox";
-import { CommandRim, quickControl, ShortcutSettings, useShortcut } from "./QuickAsk";
+import { CommandRim, mirrorShortcutKeys, quickControl, ShortcutSettings, useShortcut } from "./QuickAsk";
 import { Sidebar, SidebarBody, SidebarLink } from "@/components/ui/sidebar";
-import { ResponseMarkdown } from "./Markdown";
+import { Chat, AttachmentStrip, useImageDrag } from "./Chat";
+import { InteractionDemo, ConnectionState, DecisionActions } from "./Interactions";
+import "./interactions.css";
 import type { Diagram } from "./Diagram";
 import waterCycle from "./water-cycle.json";
 import {
@@ -120,6 +123,7 @@ function ChromeSettings({ chrome, disabled, send }: {
     <section className="settings-block chrome-access" aria-labelledby="chrome-heading">
       <h3 id="chrome-heading">Google Chrome</h3>
       <p role="status">
+        <ConnectionState state={status==="connected"?"connected":error?"failed":off?"idle":"connecting"}/>
         {off && "Pair the J.A.R.V.I.S. extension for chat and Quick Ask. Connecting registers the bridge for this Windows account."}
         {status === "pairing" && "Open J.A.R.V.I.S. paired Chrome in your browser. Paste this private code and select Pair within two minutes. Never send it in chat."}
         {status === "reconnecting" && "Reconnecting to the previously paired Chrome profile…"}
@@ -175,6 +179,7 @@ export type Update =
   | Approval
   | Log
   | { kind: "voice"; state: string }
+  | { kind: "voice_level"; source: "speaking" | "listening"; level: number }
   | { kind: "voice_error"; message: string }
   | { kind: "gemini_configured"; configured: boolean; saved: boolean }
   | { kind: "quick_sent"; text: string }
@@ -193,6 +198,7 @@ export type Update =
   | { kind:"notebook";data:Book|null }
   | { kind:"public_web";enabled:boolean }
   | { kind: "toolbox"; data: Partial<ToolData> }
+  | { kind: "decision"; id:string; accepted:boolean; allow:boolean }
   | { kind: "dismiss" };
 const pages = [
   ["Home", Home],
@@ -216,6 +222,7 @@ const displayKey = "display.liquid-glass";
 const initial = {
   liquidGlass: true,
   particles: false,
+  holdToTalk: true,
   appBackground: "ascii" as BackgroundEffect,
   theme: 0,
   reduced: false,
@@ -230,6 +237,7 @@ function preferences() {
       ...initial,
       liquidGlass: p.liquidGlass !== false,
       particles: p.particles === true,
+      holdToTalk: p.holdToTalk !== false,
       appBackground:
         p.appBackground === "rings" || p.appBackground === "waves" || p.appBackground === "off"
           ? (p.appBackground as BackgroundEffect)
@@ -334,25 +342,23 @@ function Confirm({
         </>
       )}
       <small>Decision window · up to {left}s</small>
-      <footer>
-        <button autoFocus onClick={() => act(false)}>
-          Deny
-        </button>
-        <button className="primary" onClick={() => act(true)}>
-          {chrome && request.session ? "Approve for session" : "Approve once"}
-        </button>
-      </footer>
+      <DecisionActions decide={act} approve={chrome && request.session ? "Approve for session" : "Approve once"}/>
     </dialog>
   );
 }
 export function App() {
   const [prefs, setPrefs] = useState(preferences);
+  const [themePreview, setThemePreview] = useState<number>();
+  const [saveNote,setSaveNote] = useState("");
+  const initialPrefs = useRef(prefs);
+  const [tour,setTour] = useState(false);
   const shortcut = useShortcut();
   const inkShortcut=useShortcut(true);
   const [chrome, setChrome] = useState<ChromeState>({ kind: "chrome", status: "disconnected" });
   const chromeMode = chrome.status !== "disconnected";
   const pairing = chromeMode && chrome.status !== "connected";
   const [page, setPage] = useState<Page>("Home");
+  const theme = page === "Settings" ? themePreview ?? prefs.theme : prefs.theme;
   const [skills, setSkills] = useState<SkillData>();
   const [toolbox, setToolbox] = useState<ToolData>();
   const [setup, setSetup] = useState<Setup>();
@@ -403,9 +409,30 @@ export function App() {
   const [approval, setApproval] = useState<Approval>();
   const [problem, setProblem] = useState("");
   const [voice, setVoice] = useState("off");
+  const audioLevel = useRef(0);
+  const audioSource = useRef("off");
+  const command = useRef<HTMLInputElement>(null);
+  const anchor = useRef<HTMLDivElement>(null);
+  const waitingAtHome = useRef(false);
+  const previousBox = useRef<DOMRect | undefined>(undefined);
+  const [demo, setDemo] = useState(false);
+  const [pressed, setPressed] = useState(false);
+  const [pulse, setPulse] = useState(0);
   const [mini, setMini] = useState(false);
   const [minimized, setMinimized] = useState(false);
-  const reduceMotion = prefs.reduced || minimized;
+  const [quietWindow, setQuietWindow] = useState(() =>
+    document.hidden || window.matchMedia("(prefers-reduced-motion: reduce)").matches);
+  useEffect(() => {
+    const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
+    const update = () => setQuietWindow(document.hidden || motion.matches);
+    motion.addEventListener("change", update);
+    document.addEventListener("visibilitychange", update);
+    return () => {
+      motion.removeEventListener("change", update);
+      document.removeEventListener("visibilitychange", update);
+    };
+  }, []);
+  const reduceMotion = prefs.reduced || minimized || quietWindow;
   const miniRef = useRef(false);
   const [closing, setClosing] = useState(false);
   useEffect(() => {
@@ -419,18 +446,69 @@ export function App() {
     void quickControl("block", {blocked}).catch(()=>{ if (blocked) void layout("restore"); });
   }, [blocked]);
   const [copied, setCopied] = useState("");
-  const bottom = useRef<HTMLDivElement>(null);
+  const streamId = useRef<number | undefined>(undefined);
+  const seen = useRef(0);
+  const ime = useRef(false);
+  const focusedByOrb = useRef(false);
+  const [focusLap, setFocusLap] = useState(0);
+  const [retry, setRetry] = useState("");
+  const decision = useRef<{id:string; area:string} | undefined>(undefined);
+  const [receipt, setReceipt] = useState("");
   const running = tasks.some(active);
   const talking = voice !== "off";
-  const phase = problem
-    ? "error"
-    : talking
-      ? voice
-      : running
-        ? "executing"
-        : busy
-          ? "thinking"
-          : "idle";
+  const home = page === "Home";
+  const voicePaused = chromeMode || !setup || busy;
+  const dragging = useImageDrag(
+    !tour && !demo && !circling && !minimized && !busy && !blocked && !mini &&
+      !loadingImages && !pairing && page !== "Timetable", 3 - attachments.length,
+  );
+  const interactive = home && !mini && !blocked && !circling && !pairing && !minimized;
+  const terminal = tasks[0]?.state;
+  const holdEnabled = prefs.holdToTalk && ["off", "connecting", "ready"].includes(voice);
+  const phase = approval || terminal === "awaiting_approval" ? "approval"
+    : problem || voice === "disconnected" ? "error"
+    : voice === "processing" ? "thinking"
+    : voice === "interrupted" ? "cancelled"
+    : talking ? voice
+    : stream ? "streaming"
+    : running || busy ? "thinking"
+    : page === "Tasks" && terminal === "failed" ? "error"
+    : page === "Tasks" && terminal === "cancelled" ? "cancelled" : "idle";
+
+  function revealReply() {
+    if (!waitingAtHome.current) return;
+    waitingAtHome.current = false;
+    previousBox.current = anchor.current?.getBoundingClientRect();
+    setPage("Tasks");
+  }
+  useLayoutEffect(() => {
+    const from = previousBox.current;
+    previousBox.current = undefined;
+    const node = anchor.current;
+    if (!from?.width || !node || page !== "Tasks" || reduceMotion ||
+        window.matchMedia("(prefers-reduced-motion: reduce)").matches) return;
+    const to = node.getBoundingClientRect();
+    if (!to.width) return;
+    const dx = from.left - to.left + (from.width - to.width) / 2;
+    const dy = from.top - to.top + (from.height - to.height) / 2;
+    const slide = node.animate([
+      { transform: `translate(${dx}px,${dy}px) scale(${from.width/to.width})`, opacity: 0.12 },
+      { opacity: 0.18, offset: 0.84 },
+      { transform: "none", opacity: 1 }
+    ], { duration: 420, easing: "cubic-bezier(.2,.75,.2,1)" });
+    return () => slide.cancel();
+  }, [page, reduceMotion]);
+  useEffect(() => {
+    if (!interactive || reduceMotion) setPulse(0);
+    if (reduceMotion) setFocusLap(0);
+  }, [interactive, reduceMotion]);
+  useEffect(() => {
+    if (page !== "Settings") setThemePreview(undefined);
+    if (page !== "Settings" || blocked || busy || running || mini) {
+      setDemo(false);
+      setTour(false);
+    }
+  }, [page, blocked, busy, running, mini]);
   const orb = prefs.particles ? (
     <Orb
       key={prefs.theme}
@@ -439,8 +517,29 @@ export function App() {
       density={prefs.density}
     />
   ) : (
-    <GlassOrb phase={phase} reduced={reduceMotion} quiet={prefs.liquidGlass} />
+    <GlassOrb phase={phase} reduced={reduceMotion} quiet={prefs.liquidGlass}
+      cinematic={!mini && (home || page === "Tasks")} suspended={minimized || demo || tour}
+      pressed={pressed} pulse={pulse} level={audioLevel} />
   );
+  function connectVoice() {
+    if (voicePaused) {
+      fail(chromeMode ? "Voice is paused while Chrome is paired. Disconnect Chrome in Settings to speak."
+        : !setup ? "Still connecting to the desktop assistant." : "Finish the current task before starting voice.");
+      return;
+    }
+    setProblem("");
+    if (setup.gemini_configured === false) {
+      if (page === "Settings") geminiField.current?.focus();
+      else {
+        focusGemini.current = true;
+        go("Settings");
+      }
+      fail("Gemini Live needs an API key. Enter it in Settings under Gemini Live.");
+      return;
+    }
+    setRetry("");
+    void send("voice");
+  }
   function log(area: string, text: string) {
     setLogs((rows) => [...rows.slice(-119), { kind: "activity", area, text }]);
   }
@@ -450,6 +549,7 @@ export function App() {
   }
   function send(kind: string, fields: Record<string, unknown> = {}) {
     return invoke("dispatch", { input: { kind, ...fields } }).catch(() => {
+      if (kind === "ask") revealReply();
       fail("Backend unavailable. Reopen the desktop assistant.");
       setBusy(false);
     });
@@ -473,8 +573,22 @@ export function App() {
     }
   }
   useEffect(() => {
-    localStorage.setItem(displayKey, JSON.stringify(prefs));
+    try {
+      localStorage.setItem(displayKey, JSON.stringify(prefs));
+      if (prefs === initialPrefs.current) return;
+      setSaveNote("Saved");
+    } catch {
+      setSaveNote("Changes not saved on this device");
+      return;
+    }
+    const timer = window.setTimeout(() => setSaveNote(""), 1800);
+    return () => clearTimeout(timer);
   }, [prefs]);
+  useEffect(() => {
+    if (!receipt) return;
+    const timer = window.setTimeout(() => setReceipt(""), 4200);
+    return () => clearTimeout(timer);
+  }, [receipt]);
   useEffect(() => {
     if (page === "Tools" && focusWeb.current) {
       publicWeb.current?.focus();
@@ -514,7 +628,13 @@ export function App() {
             if(!e.data) setSaving(undefined);
             break;
           case "profile_changed":
+            waitingAtHome.current = false;
             profileEpoch.current++;
+            seen.current = 0;
+            streamId.current = undefined;
+            decision.current = undefined;
+            setReceipt("");
+            setRetry("");
             nextDiagram.current = undefined;
             setTasks([]);
             setQuery("");
@@ -559,10 +679,16 @@ export function App() {
           case "activity":
             log(e.area, e.text);
             break;
+          case "voice_level":
+            if (e.source === audioSource.current) audioLevel.current = e.level;
+            break;
           case "voice":
+            audioSource.current = e.state;
+            audioLevel.current = 0;
             setVoice(e.state);
             break;
           case "voice_error":
+            setRetry(e.message);
             fail(e.message);
             break;
           case "gemini_configured":
@@ -574,6 +700,8 @@ export function App() {
             setProblem("");
             break;
           case "error":
+            streamId.current = undefined;
+            revealReply();
             fail(e.message);
             setStream("");
             break;
@@ -585,14 +713,19 @@ export function App() {
             break;
           }
           case "busy":
+            if (!e.active) revealReply();
             setBusy(e.active);
             break;
           case "task":
+            if (active(e)) revealReply();
             setTasks((rows) =>
               [e, ...rows.filter((t) => t.id !== e.id)].slice(0, 16),
             );
             break;
           case "delta":
+            if (!e.text) return;
+            streamId.current ??= ++messageId.current;
+            if (e.text.trim()) revealReply();
             setStream((text) => (text + e.text).slice(-65536));
             break;
           case "diagram":
@@ -600,7 +733,9 @@ export function App() {
             showDiagram(e.diagram);
             break;
           case "answer": {
-            const id = ++messageId.current;
+            revealReply();
+            const id = streamId.current ?? ++messageId.current;
+            streamId.current = undefined;
             const diagram = nextDiagram.current;
             nextDiagram.current = undefined;
             setMessages((rows) => [
@@ -610,11 +745,20 @@ export function App() {
             setStream("");
             break;
           }
+          case "decision":
+            if (decision.current?.id === e.id) {
+              const {area} = decision.current;
+              decision.current = undefined;
+              setReceipt(!e.accepted ? "Decision expired or withdrawn"
+                : area + (e.allow ? " approved · execution separate" : " denied"));
+            }
+            break;
           case "permission":
           case "chrome_approval":
           case "web_approval":
           case "google_approval":
             if (miniRef.current) void layout("expand");
+            setReceipt("");
             setApproval(e);
             break;
           case "dismiss":
@@ -623,6 +767,7 @@ export function App() {
         }
       }, { target: "main" }),
       listen<string>("lesson-draft",({payload})=>{
+        if (!live) return;
         if(miniRef.current)void layout("expand");
         go("Tasks");
         if(composing.current || readingImages.current){
@@ -633,6 +778,7 @@ export function App() {
         setDraft(payload);
       }),
       listen("quick-open", () => {
+        if (!live) return;
         if (miniRef.current) void layout("expand");
         go("Tasks");
       }),
@@ -640,8 +786,9 @@ export function App() {
       listen<{ width: number; height: number }>("tauri://resize", ({ payload }) => {
         if (live) setMinimized(payload.width === 0 || payload.height === 0);
       }, { target: { kind: "Window", label: "main" } }),
-      listen<string>("quick-error", ({payload})=>setProblem(payload)),
+      listen<string>("quick-error", ({payload})=>{ if (live) setProblem(payload); }),
       listen("closing", () => {
+        if (!live) return;
         if (miniRef.current) void layout("expand");
         setClosing(true);
       }),
@@ -697,9 +844,7 @@ export function App() {
     }
     void profile().catch(() => fail("Window test unavailable."));
   }, [setup]);
-  useEffect(() => {
-    bottom.current?.scrollIntoView?.({ block: "nearest" });
-  }, [messages, stream]);
+
   function requestTimetable(request: Record<string, unknown>) {
     setBusy(true);
     void send("timetable", { request });
@@ -768,7 +913,7 @@ export function App() {
     e.preventDefault();
     if (
       pairing ||
-      circling || (!draft.trim() && !attachments.length) ||
+      ime.current || blocked || circling || (!draft.trim() && !attachments.length) ||
       busy ||
       running ||
       !setup ||
@@ -781,9 +926,11 @@ export function App() {
     }
     const id = ++messageId.current;
     setProblem("");
-    setPage("Tasks");
+    waitingAtHome.current = home && !prefs.particles && !attachments.length;
+    if (!waitingAtHome.current) setPage("Tasks");
     setQuery("");
     setBusy(true);
+    if (!reduceMotion) setFocusLap(-id);
     setMessages((rows) => {
       const recent = rows.slice(-23);
       const previousImages = recent.reduce(
@@ -820,6 +967,7 @@ export function App() {
     setAttachments([]);
   }
   function go(next: Page) {
+    waitingAtHome.current = false;
     if(next!=="Tasks"){setMode("off");setQuery("");}
     if(next!=="Tools")setSaving(undefined);
     if (next !== "Settings" && next !== "Timetable") {
@@ -847,9 +995,10 @@ export function App() {
     </button>
   );
   const voicePanel = talking ? (
-    <div className="voice">
+    <div className="voice" data-phase={voice}>
       <AudioLines />
-      {voice}
+      <span role="status">{voice === "disconnected" ? "Disconnected · microphone off"
+        : voice === "listening" ? "Recording · listening" : voice}</span>
       <button
         disabled={!["ready", "listening"].includes(voice)}
         onClick={() => void send("talk")}
@@ -860,8 +1009,10 @@ export function App() {
       <button onClick={() => void send("stop_voice")}>Stop voice</button>
     </div>
   ) : null;
-  const status = !setup
-    ? "Connecting locally"
+  const status = approval || terminal === "awaiting_approval" ? "Review the approval request"
+    : problem ? "Needs attention"
+    : !setup ? "Connecting locally"
+    : stream ? "Answering"
     : talking
       ? "Gemini Live · " + voice
       : running
@@ -875,16 +1026,18 @@ export function App() {
       : "off";
   return (
     <main
-      data-theme={prefs.theme}
+      data-theme={theme}
       data-reduced={reduceMotion}
       data-liquid={prefs.liquidGlass}
       className={mini ? "compact" : ""}
+      data-previewing={themePreview !== undefined && page==="Settings"}
       onDragOver={(event) => {
         if (event.dataTransfer.types.includes("Files")) event.preventDefault();
       }}
       onDrop={(event) => {
         event.preventDefault();
-        if (!mini && !closing && !approval)
+        if (!mini && !blocked && !demo && !tour && !circling && !pairing && page !== "Timetable" &&
+            !(event.target instanceof Element && event.target.closest("dialog")))
           void addImages(Array.from(event.dataTransfer.files));
       }}
     >
@@ -938,7 +1091,8 @@ export function App() {
                   className={setup ? "connected" : undefined}
                   aria-hidden="true"
                 />
-                {setup ? "Local session" : "Connecting"}
+                {receipt ? <span role="status" className="decision-note">{receipt}</span> :
+                  setup ? "Local session" : "Connecting"}
               </small>
               <div className="spacer" />
               {tools}
@@ -955,12 +1109,28 @@ export function App() {
                 <Minimize2 />
               </button>
             </header>
-            <div className={"workspace " + (page === "Home" ? "home" : "")}>
-              {page === "Home" ? (
-                <>
-                  <div className="welcome">
+            <div className={"workspace " + (home ? "home" : "")}>
+              {page !== "Timetable" && (
+                <aside className={home ? "welcome" : undefined}>
+                  <div ref={anchor} className="orb-anchor">
                     {orb}
-                    <div>
+                    {home && !prefs.particles && <OrbControl
+                      disabled={!interactive} voice={voice} problem={problem}
+                      canHold={holdEnabled}
+                      press={setPressed} connect={connectVoice}
+                      focus={() => {
+                        focusedByOrb.current = true;
+                        command.current?.focus({preventScroll:true});
+                        focusedByOrb.current = false;
+                        if (!reduceMotion) setPulse(n => n + 1);
+                      }}
+                      dispatch={(kind,id) => {
+                        void invoke("dispatch", {input:{kind,id}}).catch(() =>
+                          fail("Voice control unavailable. Check Gemini Live and wait for Ready."));
+                      }}
+                    />}
+                  </div>
+                  {home ? <div aria-live="polite">
                       <h1>
                         {!prefs.liquidGlass
                           ? "Local assistant workspace"
@@ -970,10 +1140,20 @@ export function App() {
                       </h1>
                       {!prefs.liquidGlass && <p>{status}</p>}
                       <small>
-                        {setup && `${setup.model} · ${setup.effort}`}
+                        {talking
+                          ? (voice === "listening" && pressed ? "Release to finish · Esc to cancel" : "Gemini Live voice")
+                          : setup && <>
+                              <span className="orb-model">{setup.model} · {setup.effort}</span>
+                              {holdEnabled && !prefs.particles && !busy && !problem &&
+                                <span className="orb-hint">{chromeMode ? "Click to type · Voice paused while paired" :
+                                  setup.gemini_configured === false ? "Click to type · Set up Gemini Live in Settings" :
+                                  "Click to type · Hold to talk to Gemini Live"}</span>}
+                            </>}
                       </small>
-                    </div>
-                  </div>
+                    </div> : <small>{status}</small>}
+                </aside>
+              )}
+              {home ? (
                   <div className="quick">
                     {!prefs.liquidGlass && <h3>Quick actions</h3>}
                     <div
@@ -1015,13 +1195,7 @@ export function App() {
                     <TimetableTarget model={setup?.model || "ChatGPT"} select={dropTimetable}
                       disabled={!setup || pairing || busy || running || closing || loadingImages || talking}/>
                   </div>
-                </>
               ) : (
-                <>
-                  {page !== "Timetable" && <aside>
-                    {orb}
-                    <small>{status}</small>
-                  </aside>}
                   <article className={page === "Settings" ? "desktop-settings" : undefined}>
                     {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
                       visible={page === "Timetable"} busy={busy || running || loadingImages}
@@ -1045,20 +1219,7 @@ export function App() {
                         )}
                         {matches.map((t) => (
                           <section className="task" key={t.id}>
-                            <div className="line">
-                              <Activity />
-                              <strong>{t.objective ?? "Delegated task"}</strong>
-                              <TaskProgress task={t}/>
-                            </div>
-                            {t.steps.map((s, i) => (
-                              <div className="step" key={i} data-state={s.state} title={s.observed ? s.tool+" · "+new Date(s.observed).toLocaleString():s.tool}>
-                                <span>{i + 1}</span>
-                                {s.label}
-                                <small>
-                                  {s.historical ? "historical" : s.state}{s.partial && " · partial"}
-                                </small>
-                              </div>
-                            ))}
+                            <TaskDetail task={t} reduced={reduceMotion}/>
                             <TaskActions task={t} busy={busy||running} paired={chromeMode||web}
                               learn={text=>{setProcedure(text);go("Skills");}}
                               save={()=>{setSaving(t);go("Tools");if(!book?.session)void send("notebook",{request:{action:"open"}});}}
@@ -1086,45 +1247,9 @@ export function App() {
                             )}
                           </section>
                         ))}
-                        {messages.map((m) => (
-                          <section className="message" key={m.id}>
-                            <small>{m.from}</small>
-                            {m.from === "You" ? (
-                              <p>{m.text}</p>
-                            ) : (
-                              <ResponseMarkdown text={m.text} />
-                            )}
-                            {!!m.images?.length && (
-                              <div className="attachment-strip">
-                                {m.images.map((image, index) => (
-                                  <button
-                                    key={index}
-                                    type="button"
-                                    disabled={busy || loadingImages}
-                                    onClick={() => reuseImage(image)}
-                                    title={`Attach ${image.name} again`}
-                                  >
-                                    <img src={image.url} alt={image.name} />
-                                  </button>
-                                ))}
-                              </div>
-                            )}
-                            {m.diagram && <button onClick={() => showDiagram(m.diagram!)}>Reopen diagram</button>}
-                            {m.usage && (
-                              <details>
-                                <summary>Usage</summary>
-                                {m.usage}
-                              </details>
-                            )}
-                          </section>
-                        ))}
-                        {stream && (
-                          <section className="message">
-                            <small>Draft · streaming</small>
-                            <ResponseMarkdown text={stream} draft />
-                          </section>
-                        )}
-                        <div ref={bottom} />
+                        <Chat messages={messages} stream={stream} streamId={streamId.current}
+                          seen={seen} reduced={reduceMotion} disabled={busy || loadingImages}
+                          reuseImage={reuseImage} showDiagram={showDiagram}/>
                       </>
                     )}
                     {page === "Files" && (
@@ -1216,7 +1341,7 @@ export function App() {
                       <>
                         <h2>Settings</h2>
                         {timetable && <button disabled={busy} onClick={()=>go("Timetable")}>Return to timetable</button>}
-                        <section className="settings-block" id="shortcuts">
+                        <section className="settings-block" id="shortcuts" ref={mirrorShortcutKeys}>
                           <h3>Shortcuts</h3>
                           <p>Works in any app. Press the shortcut again or Esc to close.</p>
                           <ShortcutSettings shortcut={shortcut}/>
@@ -1225,7 +1350,7 @@ export function App() {
                         </section>
                         <ChromeSettings key={chrome.status} chrome={chrome} disabled={busy || running || !setup} send={send}/>
                         <section className="settings-block" id="appearance">
-                          <h3>Appearance</h3>
+                          <h3>Appearance {saveNote && <small role="status" className="save-note">{saveNote}</small>}</h3>
                           <div className="theme-options" role="group" aria-label="Color theme">
                             {themes.map((label, i) => (
                               <button
@@ -1233,7 +1358,11 @@ export function App() {
                                 aria-pressed={prefs.theme === i}
                                 key={label}
                                 data-theme={i}
-                                onClick={() => setPrefs({ ...prefs, theme: i })}
+                                onPointerEnter={e => { if (e.pointerType !== "touch") setThemePreview(i); }}
+                                onPointerLeave={() => setThemePreview(undefined)}
+                                onFocus={() => setThemePreview(i)}
+                                onBlur={() => setThemePreview(undefined)}
+                                onClick={() => {setThemePreview(undefined);setPrefs({ ...prefs, theme: i });}}
                               >
                                 <i />
                                 {label}
@@ -1294,6 +1423,13 @@ export function App() {
                               }
                             />
                           </label>
+                          {!prefs.particles && <label>
+                            Hold orb to talk with Gemini Live
+                            <input type="checkbox" checked={prefs.holdToTalk}
+                              onChange={e => setPrefs({...prefs, holdToTalk:e.target.checked})}/>
+                          </label>}
+                          <button type="button" disabled={busy || running || blocked} onClick={() => setDemo(true)}>Preview orb</button>{" "}
+                          <button type="button" disabled={busy || running || blocked} onClick={()=>setTour(true)}>Preview interactions</button>{" "}
                           <button type="button" onClick={() => go("Effects")}>
                             Experimental Effects
                           </button>
@@ -1412,6 +1548,7 @@ export function App() {
                                 <GoogleCountdown deadline={googleDeadline} />
                               ) : (
                                 <p role="status">
+                                  <ConnectionState state={connecting?"connecting":googleError?"failed":setup.calendar.reads?"connected":"idle"}/>
                                   {connecting
                                     ? "Preparing Google sign-in. If prompted, select your Desktop OAuth client JSON."
                                     : pairing ? "Finish Chrome pairing first." : setup.calendar.message}
@@ -1473,7 +1610,6 @@ export function App() {
                       </>
                     )}
                   </article>
-                </>
               )}
             </div>
             {(shortcut.error || inkShortcut.error) && page !== "Settings" && <div className="error" role="alert">
@@ -1482,7 +1618,9 @@ export function App() {
             {problem && (
               <div className="error" role="alert">
                 {problem}
-                <button onClick={() => setProblem("")}>
+                {retry === problem && voice === "off" &&
+                  <button disabled={voicePaused || blocked} onClick={connectVoice}>Retry voice</button>}
+                <button aria-label="Dismiss error" onClick={() => setProblem("")}>
                   <X />
                 </button>
               </div>
@@ -1536,25 +1674,8 @@ export function App() {
             <div className="composer" hidden={page === "Timetable"}>
               {!!attachments.length && (
                 <div className="attachment-draft">
-                  <div className="attachment-strip">
-                    {attachments.map((image, index) => (
-                      <div key={index} className="attachment-preview">
-                        <img src={image.url} alt={image.name} />
-                        <button
-                          type="button"
-                          aria-label={`Remove image ${index + 1}`}
-                          title={`Remove ${image.name}`}
-                          onClick={() =>
-                            setAttachments((current) =>
-                              current.filter((_, i) => i !== index),
-                            )
-                          }
-                        >
-                          <X />
-                        </button>
-                      </div>
-                    ))}
-                  </div>
+                  <AttachmentStrip images={attachments} reduced={reduceMotion}
+                    remove={index=>setAttachments(current=>current.filter((_,i)=>i!==index))}/>
                   <small>
                     {attachments.length === 1 && <button type="button" disabled={busy || loadingImages}
                       onClick={()=>setCircling(attachments[0])}>Circle &amp; Ask</button>}{" "}
@@ -1566,6 +1687,7 @@ export function App() {
               )}
               <form
                 className="command"
+                data-drag={dragging}
                 data-reduced={reduceMotion}
                 onPointerMove={({ currentTarget, clientX }) => {
                   if (prefs.liquidGlass) return;
@@ -1585,6 +1707,10 @@ export function App() {
                 }}
               >
                 <CommandRim/>
+                {!!focusLap && !reduceMotion &&
+                  <svg key={focusLap} onAnimationEnd={()=>setFocusLap(0)} aria-hidden="true" className={focusLap < 0 ? "focus-lap sent" : "focus-lap"}>
+                    <rect pathLength="100" width="100%" height="100%" rx="16"/>
+                  </svg>}
                 <input
                   ref={picker}
                   type="file"
@@ -1609,6 +1735,13 @@ export function App() {
                 </button>
                 <input
                   aria-label="Command"
+                  ref={command}
+                  onFocus={() => {
+                    if (!focusedByOrb.current && !reduceMotion && !blocked) setFocusLap(n => Math.abs(n)+1);
+                  }}
+                  onCompositionStart={()=>{ime.current=true;}}
+                  onCompositionEnd={()=>{ime.current=false;}}
+                  onBlur={()=>{ime.current=false;}}
                   disabled={pairing}
                   placeholder={prefs.liquidGlass ? "Message J.A.R.V.I.S." : "What should I do?"}
                   value={draft}
@@ -1621,19 +1754,7 @@ export function App() {
                     aria-label="Start voice"
                     type="button"
                     disabled={chromeMode || busy || !setup}
-                    onClick={() => {
-                      setProblem("");
-                      if (setup?.gemini_configured === false) {
-                        if (page === "Settings") geminiField.current?.focus();
-                        else {
-                          focusGemini.current = true;
-                          go("Settings");
-                        }
-                        fail("Gemini Live needs an API key. Enter it in Settings under Gemini Live.");
-                        return;
-                      }
-                      void send("voice");
-                    }}
+                    onClick={connectVoice}
                   >
                     <Mic />
                   </button>
@@ -1642,7 +1763,7 @@ export function App() {
                   <button
                     type="button"
                     key="cancel"
-                    className="primary"
+                    className="primary stop-command"
                     aria-label="Cancel"
                     onClick={() => void send("cancel")}
                   >
@@ -1651,7 +1772,7 @@ export function App() {
                 ) : (
                   <button
                     key="send"
-                    className="primary"
+                    className="primary send-command"
                     aria-label={
                       attachments.length ? "Send images to ChatGPT" : "Send"
                     }
@@ -1659,7 +1780,7 @@ export function App() {
                       attachments.length ? "Send images to ChatGPT" : "Send"
                     }
                     disabled={
-                      !setup ||
+                      !setup || pairing || blocked ||
                       loadingImages ||
                       (!draft.trim() && !attachments.length)
                     }
@@ -1669,9 +1790,14 @@ export function App() {
                 )}
               </form>
             </div>
+            {!!pulse && interactive && !reduceMotion && <OrbPulse key={pulse} sequence={pulse}/>}
           </section>
         </>
       )}
+      {tour && page === "Settings" && !blocked && !mini && !busy && !running &&
+        <InteractionDemo reduced={reduceMotion} close={() => setTour(false)}/>}
+      {demo && page === "Settings" && !blocked && !mini && !busy && !running &&
+        <OrbDemo reduced={reduceMotion} close={() => setDemo(false)}/>}
       {circling && !approval && !closing && <CircleAsk image={circling} onClose={crop=>{
         setCircling(undefined);
         if (!crop) return;
@@ -1683,6 +1809,9 @@ export function App() {
           key={approval.id}
           request={approval}
           decide={(allow) => {
+            decision.current = { id: approval.id, area: approval.kind === "permission" ? "Folder access"
+              : approval.kind === "chrome_approval" ? "Chrome request" : approval.kind === "web_approval"
+                ? "Public web request" : approval.write ? "Google change" : "Google access" };
             void send("decide", { id: approval.id, allow });
             setApproval(undefined);
           }}

@@ -155,7 +155,8 @@ fn guidance_calculator_checks_each_result_and_never_counts_the_wrong_button_or_s
     assert!(walk.tick(&o).unwrap().watching);
     for (i, value) in values.iter().enumerate() {
         o.nodes[1]["name"] = json!("Display is 9");
-        assert!(walk.tick(&o).unwrap().watching);
+        let waiting = walk.tick(&o).unwrap();
+        assert!(waiting.watching && !waiting.advanced);
         assert_eq!(walk.index, i);
         assert_eq!(walk.progress()["remaining"], 7 - i);
         assert_eq!(
@@ -172,6 +173,7 @@ fn guidance_calculator_checks_each_result_and_never_counts_the_wrong_button_or_s
         let progress = walk.tick(&o).unwrap();
         assert_eq!(walk.index, i + 1);
         assert_eq!(progress.finished, i == 6);
+        assert_eq!(progress.advanced, i < 6);
     }
     eprintln!(
         "Mock 7-step guide: {} bytes, {:?} for validation and ticks",
@@ -180,7 +182,7 @@ fn guidance_calculator_checks_each_result_and_never_counts_the_wrong_button_or_s
     );
     let mut skipped = Walk::new(plan(), &o).unwrap();
     let result = skipped.advance(&o, true).unwrap();
-    assert!(!result.finished && result.message.contains("unverified"));
+    assert!(!result.finished && !result.advanced && result.message.contains("unverified"));
 }
 
 #[tokio::test]

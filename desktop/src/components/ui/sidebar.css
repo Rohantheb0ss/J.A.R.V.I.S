@@ -1,0 +1,56 @@
+.sidebar-rail > nav {
+  width: 65px;
+  overflow-y: auto;
+  scrollbar-width: none;
+}
+.sidebar-rail > nav[data-open="true"] {
+  width: 300px;
+}
+.sidebar-rail > nav[data-open="true"][data-quiet="true"] {
+  width: 256px;
+}
+.sidebar-rail > nav::after {
+  content: "";
+  position: absolute;
+  left: 6px;
+  top: -9px;
+  width: 3px;
+  height: 18px;
+  border-radius: 3px;
+  background: var(--accent);
+  transform: translateY(var(--selection-y, -24px));
+  opacity: 0;
+  pointer-events: none;
+}
+.sidebar-rail > nav:has([aria-current="true"])::after {
+  opacity: 1;
+}
+.sidebar-rail > nav .sidebar-link {
+  flex-shrink: 0;
+}
+[data-liquid="false"] .sidebar-rail > nav .sidebar-link:not([aria-current="true"]) {
+  border: 1px solid transparent;
+}
+.sidebar-rail .sidebar-link:focus-visible {
+  background-color: var(--hover);
+  color: var(--text);
+}
+.sidebar-rail > nav[data-open] :is(.brand-name, .sidebar-link span) {
+  visibility: visible;
+  opacity: 0;
+}
+.sidebar-rail > nav[data-open="true"] :is(.brand-name, .sidebar-link span) {
+  opacity: 1;
+}
+.sidebar-rail > nav[data-motion="true"] {
+  transition: width var(--panel-time, 210ms) var(--ease-out, ease-out);
+}
+.sidebar-rail > nav[data-motion="true"]::after {
+  transition: transform var(--panel-time, 210ms) var(--ease-out, ease-out), opacity var(--tap, 100ms);
+}
+.sidebar-rail > nav[data-motion="true"] :is(.brand-name, .sidebar-link span) {
+  transition: opacity var(--control, 165ms) ease-out;
+}
+.sidebar-rail > nav[data-motion="false"] * {
+  transition: none;
+}

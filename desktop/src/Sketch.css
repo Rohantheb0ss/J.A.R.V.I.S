@@ -1,0 +1,21 @@
+/* The model supplies geometry. Stroke timing and the pen are local. */
+.sketch { overflow: hidden; }
+.sketch .pen-tip { opacity: 0; filter: drop-shadow(0 0 4px currentColor); }
+.pen-label {
+  font: 550 15px "Space Grotesk Variable", sans-serif;
+  paint-order: stroke;
+  stroke: #0b0b0e;
+  stroke-width: 5px;
+}
+.tracing .pen-line { stroke-dasharray: 1; animation: pen-draw var(--duration) linear var(--delay) backwards; }
+.tracing .pen-tip { animation: pen-follow var(--duration) linear var(--delay) both; }
+.tracing .pen-wash { animation: pen-appear 300ms ease-out calc(var(--delay) + var(--duration)) backwards; }
+.tracing .pen-label { animation: pen-appear 220ms ease-out var(--delay) backwards; }
+.sketch[data-paused=true] .tracing * { animation-play-state: paused; }
+@keyframes pen-appear { from {opacity:0} }
+@keyframes pen-draw { from {stroke-dashoffset:1} to {stroke-dashoffset:0} }
+@keyframes pen-follow {
+  0% { offset-distance:0%; opacity:0; }
+  2%,98% { opacity:1; }
+  100% { offset-distance:100%; opacity:0; }
+}

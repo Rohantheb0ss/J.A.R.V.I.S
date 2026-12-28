@@ -1,0 +1,48 @@
+svg.orb-pulse {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+  overflow: hidden;
+  fill: none;
+  stroke-linecap: round;
+}
+.orb-pulse .glow {
+  /* Numeric end offsets keep SVG pathLength interpolation continuous in Chromium. */
+  --length: 160;
+  --end: -840;
+  stroke: color-mix(in srgb, var(--tone) 55%, #b9eaff);
+  stroke-width: 5;
+  opacity: .34;
+  filter: blur(2px);
+}
+.orb-pulse .tail {
+  --length: 92;
+  --end: -908;
+  stroke: color-mix(in srgb, var(--tone) 24%, #c9eaff);
+  stroke-width: 2;
+  opacity: .86;
+}
+.orb-pulse .spark {
+  --length: 28;
+  --end: -972;
+  stroke: #f9fdff;
+  stroke-width: 1.6;
+}
+.orb-pulse :is(path, rect) {
+  stroke-dasharray: var(--length) 1100;
+  animation: orb-carry 205ms 24ms linear both;
+}
+.orb-pulse rect {
+  animation-delay: 214ms;
+  animation-duration: 336ms;
+}
+@keyframes orb-carry {
+  0% { opacity: 0; stroke-dashoffset: var(--length); }
+  9%, 86% { opacity: 1; }
+  100% { opacity: 0; stroke-dashoffset: var(--end); }
+}
+@media (prefers-reduced-motion: reduce) {
+  svg.orb-pulse { display: none; }
+}

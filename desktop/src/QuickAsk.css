@@ -36,16 +36,41 @@ main.quick-ask[data-above=true] { flex-direction:column-reverse; }
 .quick-response [role=alert], .quick-settings [role=alert] { color:var(--error); }
 .quick-settings .line { flex-wrap:wrap; }
 .quick-settings { margin-bottom:24px; }
+.quick-preview { width:min(100%,500px); }
+.quick-preview .spacer { overflow:hidden; text-overflow:ellipsis; white-space:nowrap; padding-left:10px; color:var(--muted); }
+
+/* Reveal inside the fixed native hit region. Text and controls never scale or move. */
 @media (prefers-reduced-motion:no-preference) {
   .quick-ask[data-reduced=false] .quick-orb {
-    animation: quick-arrive .28s ease-out both, quick-hover 3s ease-in-out .28s infinite alternate;
+    transition: transform var(--signature,400ms) var(--ease-out,ease-out), opacity var(--control,165ms);
   }
-}
-@keyframes quick-arrive {
-  from { opacity:0; transform:translateY(10px) scale(.66); }
-  to { opacity:1; transform:translateY(0) scale(.96); }
-}
-@keyframes quick-hover {
-  from {transform:translateY(-1px) scale(.96);}
-  to {transform:translateY(1px) scale(.96);}
+  .quick-ask[data-reduced=false] .quick-bar .command {
+    clip-path: inset(-6px round 16px);
+    transition: clip-path var(--signature,400ms) var(--ease-out,ease-out), opacity var(--control,165ms);
+  }
+  .quick-ask[data-reduced=false] .quick-response {
+    transition: opacity var(--control,165ms);
+  }
+  @starting-style {
+    .quick-ask[data-reduced=false] .quick-orb { opacity:0; transform:scale(.68); }
+    .quick-ask[data-reduced=false] .quick-bar .command {
+      opacity:0;
+      clip-path:inset(4px calc(100% - 48px) 4px 0 round 24px);
+    }
+    .quick-ask[data-reduced=false] .quick-response { opacity:0; }
+  }
+  .quick-ask[data-reduced=false][data-closing=true] .quick-bar .command {
+    clip-path:inset(6px calc(100% - 44px) 6px 0 round 22px);
+    opacity:0;
+    transition-duration:var(--control,165ms);
+  }
+  .quick-ask[data-reduced=false][data-closing=true] .quick-orb {
+    transform:scale(.72);
+    opacity:.5;
+    transition-duration:var(--control,165ms);
+  }
+  .quick-ask[data-reduced=false][data-closing=true] .quick-response {
+    opacity:0;
+    transition-duration:var(--tap,100ms);
+  }
 }

@@ -15,6 +15,7 @@ const click=async (name:string)=>{await act(async()=>button(name).click());};
 beforeEach(()=>{
   Object.assign(globalThis,{IS_REACT_ACT_ENVIRONMENT:true});
   document.body.replaceChildren(document.createElement("div"));
+  vi.stubGlobal("matchMedia",()=>({matches:false}));
   mock.invoke.mockReset().mockResolvedValue(null);
   root=createRoot(document.body.firstElementChild!);
 });
@@ -95,4 +96,47 @@ it("does not invoke remote voices, submit private content or run a draft automat
   expect(document.body.textContent).toContain("Couldn’t open the draft");
   expect(document.body.textContent).not.toContain("untrusted error");
   expect(speech.speak).not.toHaveBeenCalled();
+});
+
+it("highlights the drawn layer for a hovered or focused label without changing playback",async()=>{
+  await act(async()=>root.render(<Illustration diagram={sampleDiagram}/>));
+  await click("Condensation");
+  const label=button("Evaporation");
+  const highlight=()=>document.querySelector('.sketch > g[data-highlighted=true] title')?.textContent;
+  act(()=>label.focus());
+  expect(highlight()).toBe("Evaporation");
+  act(()=>label.blur());
+  expect(highlight()).toBeUndefined();
+  act(()=>{label.dispatchEvent(new MouseEvent("mouseover",{bubbles:true}));});
+  expect(highlight()).toBe("Evaporation");
+  act(()=>{label.dispatchEvent(new MouseEvent("mouseout",{bubbles:true}));});
+  expect(highlight()).toBeUndefined();
+  expect(button("Condensation").getAttribute("aria-current")).toBe("step");
+  expect(button("Play")).toBeDefined();
+  expect(document.querySelectorAll(".sketch > g")).toHaveLength(2);
+  expect(mock.invoke).not.toHaveBeenCalled();
+});
+
+it("stops automatic sketch playback on a change to reduced motion and keeps the current stage",async()=>{
+  await act(async()=>root.render(<Illustration diagram={sampleDiagram}/>));
+  await click("Condensation");
+  await click("Play");
+  vi.stubGlobal("matchMedia",()=>({matches:true}));
+  act(()=>{window.dispatchEvent(new StorageEvent("storage",{key:"display.liquid-glass"}));});
+  expect(document.querySelector(".drawing-frame")?.getAttribute("data-still")).toBe("true");
+  expect(document.querySelector(".tracing")).toBeNull();
+  expect(button("Condensation").getAttribute("aria-current")).toBe("step");
+  expect(button("Play")).toBeDefined();
+});
+
+it("pauses the whole presentation when hidden, including its guidance marker",async()=>{
+  const hidden=vi.spyOn(document,"hidden","get").mockReturnValue(false);
+  try {
+    await act(async()=>root.render(<Illustration diagram={sample("guide")}/>));
+    hidden.mockReturnValue(true);
+    act(()=>{document.dispatchEvent(new Event("visibilitychange"));});
+    expect(document.querySelector(".drawing-frame")?.getAttribute("data-hidden")).toBe("true");
+    expect(document.querySelector(".sketch")?.getAttribute("data-paused")).toBe("true");
+    expect(button("Select Light source")).toBeTruthy();
+  } finally {hidden.mockRestore();}
 });

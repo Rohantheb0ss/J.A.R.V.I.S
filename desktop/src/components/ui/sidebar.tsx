@@ -1,6 +1,7 @@
-import { createContext, useContext, useRef, useState, useEffect, type ReactNode } from "react";
+import { createContext, useContext, useRef, useState, useEffect, useLayoutEffect, type ReactNode } from "react";
 import { AnimatePresence, motion } from "framer-motion";
 import { Menu, X } from "lucide-react";
+import "./sidebar.css";
 import { cn } from "@/lib/utils";
 
 // Adapted from the supplied Manu Arora sidebar for local Tauri navigation.
@@ -38,12 +39,12 @@ export function SidebarBody({ children, className, quiet }: { children: ReactNod
   const { open, setOpen, animate } = useSidebar();
   return (
     <div className="sidebar-rail relative shrink-0">
-      <motion.nav
+      <nav
         aria-label="Workspace"
         className={cn("sidebar-panel absolute inset-y-0 left-0 hidden flex-col overflow-hidden md:flex", className)}
-        initial={false}
-        animate={{ width: open ? (quiet ? 256 : 300) : 65 }}
-        transition={{ duration: animate && !quiet ? 0.2 : 0, ease: "easeInOut" }}
+        data-open={open}
+        data-quiet={quiet}
+        data-motion={animate}
         onMouseEnter={() => setOpen(true)}
         onMouseMove={open ? undefined : () => setOpen(true)}
         onMouseLeave={(event) => {
@@ -60,7 +61,7 @@ export function SidebarBody({ children, className, quiet }: { children: ReactNod
         }}
       >
         {children}
-      </motion.nav>
+      </nav>
       <MobileSidebar>{children}</MobileSidebar>
     </div>
   );
@@ -127,9 +128,21 @@ export function SidebarLink({ label, icon, active, disabled, onClick }: {
   disabled?: boolean;
   onClick: () => void;
 }) {
-  const { open, animate } = useSidebar();
+  const ref = useRef<HTMLButtonElement>(null);
+  useLayoutEffect(() => {
+    const button = ref.current;
+    const nav = button?.closest<HTMLElement>("nav[data-open]");
+    if (!active || !button || !nav) return;
+    const align = () => nav.style.setProperty("--selection-y", `${button.offsetTop + button.offsetHeight / 2}px`);
+    align();
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(align);
+    observer.observe(button);
+    return () => observer.disconnect();
+  }, [active]);
   return (
     <button
+      ref={ref}
       type="button"
       title={label}
       aria-label={label}
@@ -139,15 +152,7 @@ export function SidebarLink({ label, icon, active, disabled, onClick }: {
       className="sidebar-link"
     >
       {icon}
-      <motion.span
-        aria-hidden="true"
-        initial={false}
-        animate={{ opacity: open ? 1 : 0, x: open ? 0 : -5 }}
-        transition={{ duration: animate ? 0.15 : 0 }}
-        className="whitespace-nowrap"
-      >
-        {label}
-      </motion.span>
+      <span aria-hidden="true" className="whitespace-nowrap">{label}</span>
     </button>
   );
 }

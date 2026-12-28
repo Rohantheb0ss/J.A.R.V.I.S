@@ -28,7 +28,25 @@ fn pcm(rate: u32) -> WAVEFORMATEX {
     }
 }
 
+// RMS of mono signed PCM16 with fixed gain for quiet speech. No samples
+// leave the native audio path.
+#[cfg(feature = "desktop")]
+pub(super) fn level(bytes: &[u8]) -> f32 {
+    let energy: f32 = bytes
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|pair| {
+            let sample = f32::from(i16::from_le_bytes(*pair)) / 32768.0;
+            sample * sample
+        })
+        .sum();
+    ((energy / (bytes.len() / 2).max(1) as f32).sqrt() * 5.0).min(1.0)
+}
+
 struct Buffer {
+    #[cfg(feature = "desktop")]
+    level: f32,
     header: Box<UnsafeCell<WAVEHDR>>,
     bytes: Box<[UnsafeCell<u8>]>,
     complete: Box<AtomicBool>,
@@ -45,6 +63,8 @@ impl Buffer {
             ..WAVEHDR::default()
         };
         Self {
+            #[cfg(feature = "desktop")]
+            level: 0.0,
             header: Box::new(UnsafeCell::new(header)),
             bytes,
             complete,
@@ -240,7 +260,14 @@ impl Speakers {
                 "Gemini sent more audio than the playback queue can hold.",
             ));
         }
+        #[cfg(feature = "desktop")]
+        let amplitude = level(&bytes);
         let buffer = Buffer::new(bytes);
+        #[cfg(feature = "desktop")]
+        let buffer = Buffer {
+            level: amplitude,
+            ..buffer
+        };
         let code = unsafe { waveOutPrepareHeader(self.device, buffer.ptr(), HEADER_SIZE) };
         check(code, "prepare speaker playback")?;
         let header = buffer.ptr();
@@ -250,6 +277,16 @@ impl Speakers {
             unsafe { waveOutWrite(self.device, header, HEADER_SIZE) },
             "play Gemini audio",
         )
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(super) fn playing_level(&self) -> f32 {
+        // Meter the first buffer still being played by WinMM, not the latest
+        // network packet, which could be queued seconds into the future.
+        self.buffers
+            .iter()
+            .find(|b| !b.done())
+            .map_or(0.0, |b| b.level)
     }
 
     pub(super) fn drained(&mut self) -> Result<bool> {
@@ -312,6 +349,17 @@ fn check(code: u32, operation: &'static str) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn orb_meter_uses_bounded_pcm16_levels() {
+        assert_eq!(level(&[]), 0.0);
+        assert_eq!(level(&[0, 0, 0, 0]), 0.0);
+        assert_eq!(level(&i16::MIN.to_le_bytes()), 1.0);
+        let quiet = level(&1024_i16.to_le_bytes());
+        assert!(quiet > 0.0 && quiet < level(&2048_i16.to_le_bytes()));
+        assert_eq!(quiet, level(&(-1024_i16).to_le_bytes()));
+    }
 
     #[test]
     fn winmm_completion_exposes_only_the_recorded_pcm_bytes() {

@@ -60,3 +60,11 @@ button.ink-target {
 dialog.circle-ask {width:fit-content;max-width:94vw;max-height:94vh;overflow:auto;}
 .circle-ask canvas:not([hidden]) {display:block;margin:16px auto;max-width:82vw; max-height:59vh;cursor:crosshair;touch-action:none;}
 .circle-ask button + button {margin-left:10px}
+
+.ink-board .guide-selection[data-selected=true] {stroke-dasharray:none}
+@media (prefers-reduced-motion:no-preference) {
+  .ink-board[data-reduced=false] .guide-selection[data-selected=true] {
+    animation:ink-select var(--panel-time,210ms) var(--ease-out,ease-out);
+  }
+  @keyframes ink-select {from {stroke-width:4;fill:color-mix(in srgb,var(--tone) 25%,transparent)}}
+}

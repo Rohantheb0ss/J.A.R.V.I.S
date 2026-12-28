@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { it, expect, vi, beforeEach, afterEach } from "vitest";
+import { it, expect, vi, beforeEach, afterEach, describe } from "vitest";
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { App, type Update } from "./App";
@@ -24,6 +24,268 @@ vi.mock("@tauri-apps/api/event", () => ({
   },
 }));
 let root: Root;
+describe("cinematic interactions", () => {
+  it("does not queue completed work to animate after reduced motion is turned off", async()=>{
+    await click("Tasks");
+    const t={kind:"task" as const,id:"paused",steps:[{tool:"calculate",label:"Count",state:"verified",historical:false}]};
+    update({...t,state:"running"});
+    act(()=>mock.hooks.get("tauri://resize")!({payload:{width:0,height:0} as unknown as Update}));
+    update({...t,state:"completed"});
+    act(()=>mock.hooks.get("tauri://resize")!({payload:{width:920,height:700} as unknown as Update}));
+    expect(document.querySelector(".finish-lap")).toBeNull();
+    expect(document.querySelector(".task-signal .lucide-check")).toBeTruthy();
+  });
+
+  it("gives prompt focus one pulse without resubmitting on IME composition", async () => {
+    const input=document.querySelector<HTMLInputElement>('[aria-label="Command"]')!;
+    act(()=>input.focus());
+    const rim=input.closest("form")!.querySelector(".focus-lap");
+    expect(rim).toBeTruthy();
+    act(()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"hello");
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+      input.dispatchEvent(new CompositionEvent("compositionstart",{bubbles:true}));
+      input.form!.dispatchEvent(new Event("submit",{bubbles:true,cancelable:true}));
+    });
+    expect(input.closest("form")!.querySelector(".focus-lap")).toBe(rim);
+    expect(input.value).toBe("hello");
+    act(()=>input.dispatchEvent(new CompositionEvent("compositionend",{bubbles:true})));
+    await click("Send");
+    expect(button("Cancel")).toBeTruthy();
+    update({kind:"delta",text:"One"});
+    const first=document.querySelector(".message:last-of-type");
+    update({kind:"delta",text:" answer"});
+    update({kind:"answer",text:"One answer",usage:"usage fixture"});
+    expect(document.querySelector(".message:last-of-type")).toBe(first);
+    expect(document.querySelectorAll(".message")).toHaveLength(2);
+    update({kind:"busy",active:false});
+    expect(button("Send")).toBeTruthy();
+  });
+
+  it("plays one completion only on a live fully verified transition",async()=>{
+    await click("Tasks");
+    const step={tool:"calculate",label:"Calculate",state:"verified",historical:false};
+    const task={kind:"task",id:"m1",state:"completed",steps:[step]} as const;
+    const done={...task,steps:[step]};
+    update({...done,state:"running",steps:[{...step,state:"running"}]});
+    expect(document.querySelector('.step[aria-current="step"]')).toBeTruthy();
+    update(done);
+    const lap=document.querySelector(".finish-lap");
+    expect(lap).toBeTruthy();
+    update(done);
+    expect(document.querySelector(".finish-lap")).toBe(lap);
+    await click("Home"); await click("Tasks");
+    expect(document.querySelector(".finish-lap")).toBeNull();
+    for(const [i,patch] of [{partial:true},{historical:true},{state:"blocked"},{state:"uncertain"},{state:"cancelled"}].entries()){
+      update({...done,id:String(i),state:"running"});
+      update({...done,id:String(i),steps:[{...step,...patch}]});
+      expect(document.querySelector(".finish-lap")).toBeNull();
+    }
+  });
+
+  it("acknowledges only the matching broker response and never echoes previews",async()=>{
+    update({kind:"permission",id:"m2",path:"Secret fixture",seconds:45});
+    await click("Deny");
+    update({kind:"decision",id:"other",accepted:true,allow:true});
+    expect(document.querySelector(".decision-note")).toBeNull();
+    update({kind:"decision",id:"m2",accepted:true,allow:false});
+    expect(document.querySelector(".decision-note")?.textContent).toContain("denied");
+    expect(document.body.textContent).not.toContain("Secret fixture");
+    update({kind:"permission",id:"m3",path:"Next",seconds:45});
+    await click("Approve once");
+    update({kind:"decision",id:"m3",accepted:false,allow:true});
+    expect(document.querySelector(".decision-note")?.textContent).toContain("expired");
+  });
+
+  it("previews themes without saving, and never says Saved on failure",async()=>{
+    await click("Settings");
+    const pick=button("Blue / Tangerine");
+    const before=localStorage.getItem("display.liquid-glass");
+    act(()=>pick.focus());
+    expect(document.querySelector("main")?.dataset.theme).toBe("1");
+    expect(localStorage.getItem("display.liquid-glass")).toBe(before);
+    act(()=>pick.blur());
+    expect(document.querySelector("main")?.dataset.theme).toBe("0");
+    await click("Blue / Tangerine");
+    expect(document.querySelector(".save-note")?.textContent).toContain("Saved");
+    vi.spyOn(Storage.prototype,"setItem").mockImplementation(()=>{throw new Error("full");});
+    await click("Purple / Solar");
+    expect(document.querySelector(".save-note")?.textContent).toContain("not saved");
+  });
+
+  it("allows Retry only when voice failed and is off",async()=>{
+    update({kind:"voice",state:"disconnected"});
+    expect(button("Retry voice")).toBeUndefined();
+    update({kind:"voice",state:"off"});
+    update({kind:"voice_error",message:"Audio unavailable"});
+    await click("Retry voice");
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"voice"}});
+    expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"talk"}});
+  });
+
+  it("keeps the interactive gallery separate from assistant state and storage",async()=>{
+    await click("Settings");
+    const count=mock.invoke.mock.calls.length;
+    const read=mockImageRead();
+    const before=JSON.stringify(localStorage);
+    await click("Preview interactions");
+    await act(async()=>transfer(document.querySelector("dialog")!,"drop",[imageFile("demo.png")]));
+    expect(read).not.toHaveBeenCalled();
+    await click("Approval");
+    await click("Simulate denial");
+    expect(document.querySelector("dialog")?.textContent).toContain("denied");
+    await click("Timetable");
+    const field=document.querySelector<HTMLInputElement>('.interaction-demo input[type=time]')!;
+    act(()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(field,"10:00");
+      field.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    expect(document.querySelector(".interaction-demo")?.textContent).toContain("10:00");
+    await click("Tasks demo"); await click("Finish example");
+    expect(document.querySelector(".finish-lap")).toBeTruthy();
+    await click("Done");
+    expect(mock.invoke.mock.calls.length).toBe(count);
+    expect(JSON.stringify(localStorage)).toBe(before);
+  });
+});
+describe("cinematic orb", () => {
+  beforeEach(() => { vi.useFakeTimers(); });
+  afterEach(() => { vi.useRealTimers(); });
+  const control = () => button("Focus prompt");
+  const gesture = (kind: string, x = 10) => act(() => {
+    const event = Object.assign(new MouseEvent(kind, { bubbles: true, clientX: x }), {pointerId: 5, isPrimary: true});
+    control().dispatchEvent(event);
+  });
+  const hold = () => {
+    gesture("pointerdown");
+    act(() => vi.advanceTimersByTime(500));
+  };
+  const calls = () => (mock.invoke.mock.calls as unknown as [string, { input?: { kind: string, id?: number } }][])
+    .filter(([cmd, args]) => cmd === "dispatch" && args.input?.kind !== "ready").map(([, args]) => args.input!);
+
+  it("focuses the actual prompt on short release and keyboard activation without recording", () => {
+    const field = document.querySelector<HTMLInputElement>("[aria-label=Command]")!;
+    gesture("pointerdown");
+    act(() => vi.advanceTimersByTime(350));
+    gesture("pointerup");
+    expect(document.activeElement).toBe(field);
+    field.blur();
+    act(() => control().click());
+    expect(document.activeElement).toBe(field);
+    act(() => vi.advanceTimersByTime(600));
+    expect(calls()).toEqual([]);
+  });
+
+  it("connects once, waits for Ready and finishes only its own hold once", () => {
+    hold();
+    expect(calls()).toEqual([{kind:"voice"}]);
+    update({kind:"busy",active:true});
+    update({kind:"voice",state:"connecting"});
+    expect(document.querySelector(".orb.listening")).toBeNull();
+    update({kind:"voice",state:"ready"});
+    update({kind:"voice",state:"ready"});
+    update({kind:"voice",state:"listening"});
+    expect(document.querySelector(".orb.listening")).toBeTruthy();
+    gesture("pointerup");
+    gesture("lostpointercapture");
+    expect(calls()).toEqual([{kind:"voice"},{kind:"hold_start",id:expect.any(Number)},{kind:"hold_finish",id:calls()[1].id}]);
+  });
+
+  it("cannot start capture on delayed readiness, voice error or a drag", () => {
+    hold();
+    gesture("pointerup");
+    update({kind:"voice",state:"ready"});
+    gesture("pointerdown");
+    gesture("pointermove", 50);
+    act(() => vi.advanceTimersByTime(700));
+    update({kind:"voice",state:"off"});
+    hold();
+    update({kind:"voice_error",message:"Audio unavailable"});
+    update({kind:"voice",state:"ready"});
+    expect(document.body.textContent).toContain("Audio unavailable");
+    expect(calls().map(c=>c.kind)).toEqual(["voice","voice"]);
+  });
+
+  it.each(["blur","pointercancel","lostpointercapture","Escape","unmount","hide","approval"])("withdraws an active hold on %s", async reason => {
+    update({kind:"voice",state:"ready"});
+    hold();
+    if (reason==="unmount") await act(async()=>root.render(null));
+    else if (reason==="blur") act(()=>{window.dispatchEvent(new Event("blur"));});
+    else if (reason==="Escape") act(()=>{window.dispatchEvent(new KeyboardEvent("keydown",{key:"Escape"}));});
+    else if (reason==="hide") act(()=>{
+      vi.spyOn(document,"hidden","get").mockReturnValue(true);
+      document.dispatchEvent(new Event("visibilitychange"));
+    });
+    else if (reason==="approval") {
+      update({kind:"permission",id:"protected",path:"test",seconds:30});
+      expect(document.querySelector(".orb.approval")).toBeTruthy();
+      expect(control().disabled).toBe(true);
+    }
+    else gesture(reason);
+    expect(calls()).toEqual([{kind:"hold_start",id:expect.any(Number)},{kind:"hold_cancel",id:calls()[0].id}]);
+  });
+
+  it("leaves a manual recording alone through release and the next Ready event", () => {
+    update({kind:"voice",state:"listening"});
+    hold();
+    update({kind:"voice",state:"ready"});
+    gesture("pointerup");
+    expect(calls()).toEqual([]);
+  });
+
+  it("keeps text usable while Chrome pauses voice, without disconnecting", () => {
+    update({kind:"chrome", status:"connected"});
+    hold();
+    gesture("pointerup");
+    expect(document.body.textContent).toContain("Disconnect Chrome in Settings");
+    act(() => control().click());
+    expect(document.activeElement?.ariaLabel).toBe("Command");
+    expect(calls()).toEqual([]);
+  });
+
+  it("offers Gemini setup without starting voice", () => {
+    update({kind:"gemini_configured",configured:false,saved:false});
+    hold();
+    expect(document.body.textContent).toContain("Gemini Live needs an API key");
+    expect(calls()).toEqual([]);
+  });
+
+  it("keeps one renderer through the first text and subsequent chunks", async () => {
+    const orb = document.querySelector(".welcome .glass-orb")!;
+    const input = document.querySelector<HTMLInputElement>("[aria-label=Command]")!;
+    act(()=>{
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input,"hello");
+      input.dispatchEvent(new Event("input",{bubbles:true}));
+    });
+    await click("Send");
+    expect(document.querySelector(".welcome .thinking")).toBe(orb);
+    update({kind:"delta",text:"Hello"});
+    update({kind:"delta",text:" there"});
+    expect(document.querySelector("aside .streaming")).toBe(orb);
+    expect(document.body.textContent).toContain("Hello there");
+    update({kind:"answer",text:"Done",usage:"fixture"});
+    update({kind:"busy",active:false});
+    expect(document.querySelector("aside .idle")).toBe(orb);
+    expect(mock.hooks.size).toBe(6);
+  });
+
+  it("previews simulated phases without dispatching, even in reduced motion", async () => {
+    await click("Settings");
+    const toggle = [...document.querySelectorAll("label")].find(t=>t.textContent?.trim()==="Reduce motion")!.querySelector("input")!;
+    act(()=>toggle.click());
+    await click("Blue / Tangerine");
+    await click("Preview orb");
+    await click("Listening");
+    expect(document.querySelector('main[data-theme="1"][data-reduced="true"] dialog .orb.listening')).toBeTruthy();
+    await click("Thinking");
+    expect(document.querySelector("dialog .orb.thinking")).toBeTruthy();
+    await click("Prompt pulse");
+    expect(document.querySelector(".orb-pulse")).toBeNull();
+    await click("Done");
+    expect(document.querySelector(".orb-demo")).toBeNull();
+    expect(calls()).toEqual([]);
+  });
+});
 it("pauses main window motion only while Windows reports a zero-sized surface", () => {
   const resize = (width: number, height: number) => act(() => {
     mock.hooks.get("tauri://resize")!({payload: {width, height} as unknown as Update});
@@ -78,6 +340,37 @@ it("keeps pairing private and distinguishes session access from an exact Chrome 
   expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
 });
 
+
+it("lights shortcut caps only in Settings without invoking shortcuts or reflecting typed text",async()=>{
+  await click("Settings");
+  const caps=()=>[...document.querySelectorAll("#shortcuts kbd[data-down]")].map(k=>k.textContent);
+  const press=(key:string,type="keydown",target:EventTarget=window)=>
+    target.dispatchEvent(new KeyboardEvent(type,{key,bubbles:true,cancelable:true}));
+  mock.invoke.mockClear();
+  expect(press("Control")).toBe(true);
+  expect(caps()).toEqual(["Ctrl","Ctrl"]);
+  press(" ");
+  expect(caps()).toEqual(["Ctrl","Space","Ctrl"]);
+  press("Control","keyup");
+  expect(caps()).toEqual(["Space"]);
+  window.dispatchEvent(new Event("blur"));
+  expect(caps()).toEqual([]);
+  press("d","keydown",document.querySelector('[aria-label="Command"]')!);
+  expect(caps()).toEqual([]);
+  press("d");
+  expect(caps()).toEqual(["D"]);
+  document.dispatchEvent(new Event("visibilitychange"));
+  expect(caps()).toEqual([]);
+  const cap=document.querySelector<HTMLElement>("#shortcuts kbd")!;
+  cap.click();
+  expect(cap.closest("details")!.open).toBe(true);
+  cap.click();
+  expect(cap.closest("details")!.open).toBe(false);
+  expect(mock.invoke).not.toHaveBeenCalled();
+  await click("Home");
+  press("Control");
+  expect(cap.hasAttribute("data-down")).toBe(false);
+});
 
 it("remaps or disables Quick Ask and preserves the saved combination on conflict",async()=>{
   await click("Settings");
@@ -995,6 +1288,11 @@ it("sends a timetable only from its own target and invalidates a checked preview
     {first:"2027-01-05",last:"2027-01-26",count:4,reminder_at:"08:30"}
   ]}}});
   expect(document.body.textContent).toContain("08:30");
+  update({kind:"timetable",data:{stage:"report",save:false,report:{
+    account:"fixture",planned:0,occurrences:0,preview:"",created:[],failed:[],uncertain:[],revisions:[],
+    skipped:["Lab"],row_findings:["Overlaps an existing event"]
+  }}});
+  expect(document.querySelector(".class-finding")?.textContent).toContain("Overlaps an existing event");
   const subject = document.querySelector<HTMLInputElement>('[aria-label="Subject 1"]')!;
   await act(async () => {
     Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(subject, "Chemistry");

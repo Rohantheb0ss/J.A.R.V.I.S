@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { BookOpen, Check, ChevronRight, Clock3, History, Search } from "lucide-react";
+import { useLayoutEffect, useRef, useState } from "react";
+import { Activity, BookOpen, Check, ChevronRight, Clock3, History, Search } from "lucide-react";
 import type { Update } from "./App";
 import "./Continuity.css";
 
@@ -24,16 +24,58 @@ export function progress(task: Task) {
   const count = task.steps.length;
   const paused = task.state==="completed" && task.steps.some(s=>s.state==="planned");
   const partial = task.steps.some(s=>s.partial);
-  const complete = task.state==="completed" && count>0 && verified===count && !partial;
+  const complete = !task.error && task.state==="completed" && count>0 && verified===count && !partial;
   const status = paused ? "Paused" : task.steps.some(s=>s.state==="uncertain") ? "Uncertain · check before retrying"
     : task.steps.some(s=>s.state==="blocked") ? "Blocked"
-    : partial && task.state==="completed" ? "Partial coverage" : task.state.replaceAll("_"," ");
+    : partial && task.state==="completed" ? "Partial coverage"
+    : task.state==="completed" && !complete ? (count ? "Incomplete" : "Response received")
+    : task.state.replaceAll("_"," ");
   return { verified, count, paused, partial, complete, status };
 }
 
 export function TaskProgress({task}: {task:Task}) {
   const {verified,count,status}=progress(task);
   return <small className="run-state">{status}{count>0 && <> · {verified} of {count} verified</>}</small>;
+}
+
+// A completed provider turn alone is not a verified operation. Only animate
+// a live run seen by this mounted card, never a historical snapshot.
+export function TaskDetail({task,reduced}: {task:Task; reduced:boolean}) {
+  const {complete:verified}=progress(task);
+  const live=useRef(false);
+  const [lap, setLap]=useState(false);
+  useLayoutEffect(()=>{
+    if (reduced) setLap(false);
+    if (["running","queued","awaiting_approval"].includes(task.state)) live.current=true;
+    else {
+      if (!reduced && live.current && verified && task.steps.some(s=>!s.historical) && !document.hidden)
+        setLap(true);
+      live.current=false;
+    }
+  },[task,verified,reduced]);
+  return <>
+    <div className="line">
+      <span className="task-signal" data-verified={verified}>
+        {verified ? <Check/> : <Activity/>}
+        {lap && verified && <svg viewBox="0 0 28 28" aria-hidden="true"
+          className="finish-lap" onAnimationEnd={()=>setLap(false)}>
+          <circle cx="14" cy="14" r="12" pathLength="100"/>
+        </svg>}
+      </span>
+      <strong>{task.objective ?? "Delegated task"}</strong>
+      <TaskProgress task={task}/>
+    </div>
+    {!!task.steps.length && <details className="run-details" open>
+      <summary>Steps</summary>
+      {task.steps.map((s,i)=>
+        <div className="step" key={i} data-state={s.state}
+          aria-current={s.state==="running" ? "step" : undefined}
+          title={s.observed ? s.tool+" · "+new Date(s.observed).toLocaleString() : s.tool}>
+          <span>{i+1}</span>{s.label}
+          <small>{s.historical && "historical · "}{s.state}{s.partial && " · partial"}</small>
+        </div>)}
+    </details>}
+  </>;
 }
 
 export function TaskActions({task,busy,paired,learn,save,recover}:{

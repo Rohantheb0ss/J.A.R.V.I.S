@@ -1,4 +1,6 @@
-import { memo, useDeferredValue, useMemo, useState } from "react";
+import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { Check, Copy, AlertCircle } from "lucide-react";
+import "./Chat.css";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -50,23 +52,58 @@ function CodeBlock({ source, language }: { source: string; language: string }) {
     () => highlight(source, language),
     [source, language],
   );
+  useEffect(() => {
+    if (label !== "Copied") return;
+    const timer = window.setTimeout(() => setLabel("Copy code"), 1600);
+    return () => window.clearTimeout(timer);
+  }, [label]);
   async function copy() {
+    if (label === "Copying") return;
+    setLabel("Copying");
     try {
       await navigator.clipboard.writeText(source);
       setLabel("Copied");
     } catch {
-      setLabel("Copy failed · retry");
+      setLabel("Copy failed");
     }
   }
   return (
     <div className="code-block">
       <div>
         <span>{language || "Code"}</span>
-        <button onClick={copy}>{label}</button>
+        <button type="button" onClick={copy} aria-live="polite" aria-busy={label === "Copying"}
+          title={label === "Copy failed" ? "Copy failed · retry" : label}>
+          {label === "Copied" ? <Check /> : label === "Copy failed" ? <AlertCircle /> : <Copy />}
+          {label}
+        </button>
       </div>
       <pre>
         <code>{content}</code>
       </pre>
+    </div>
+  );
+}
+
+function updateEdges(box: HTMLDivElement) {
+  const overflow = box.scrollWidth - box.clientWidth;
+  box.toggleAttribute("data-more-left", overflow > 1 && box.scrollLeft > 1);
+  box.toggleAttribute("data-more-right", box.scrollLeft < overflow - 1);
+}
+
+function ScrollTable({ children }: { children?: ReactNode }) {
+  const ref = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    const box = ref.current!;
+    updateEdges(box);
+    if (!window.ResizeObserver) return;
+    const observer = new ResizeObserver(() => updateEdges(box));
+    observer.observe(box);
+    observer.observe(box.firstElementChild!);
+    return () => observer.disconnect();
+  }, []);
+  return (
+    <div ref={ref} className="table-scroll" tabIndex={0} onScroll={e => updateEdges(e.currentTarget)}>
+      <table>{children}</table>
     </div>
   );
 }
@@ -81,11 +118,7 @@ const shared: Components = {
       <>{children}</>
     ),
   img: ({ alt }) => <>{alt}</>,
-  table: ({ children }) => (
-    <div className="table-scroll" tabIndex={0}>
-      <table>{children}</table>
-    </div>
-  ),
+  table: ScrollTable,
 };
 const complete: Components = {
   ...shared,

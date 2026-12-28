@@ -100,6 +100,7 @@ export function Lesson({diagram,theme,reduced,initial,remember,back}:Props) {
   const [branch,setBranch]=useState<Branch>(initial??{index:0});
   const {index,leaf}=branch;
   const [spin,setSpin]=useState(!reduced);
+  useEffect(()=>{if(reduced)setSpin(false);},[reduced]);
   const [paused,setPaused]=useState(false);
   const [speed,setSpeed]=useState(1);
   const [revision,reset]=useState(0);
@@ -145,10 +146,11 @@ export function Lesson({diagram,theme,reduced,initial,remember,back}:Props) {
     quiz ? (answered?feedback:body) : done ? "Tutorial complete." : heading+". "+body;
   const narration=useNarration(speech,!paused,undefined,revision);
   const moving=spin && narration.visible;
-  return <DiagramFrame theme={theme} reduced={reduced} title={title} kind={labels[layout as keyof typeof labels]}>
+  return <DiagramFrame theme={theme} reduced={reduced} visible={narration.visible} title={title} kind={labels[layout as keyof typeof labels]}>
     <section className="lesson-scene">
       {detailed && <Suspense fallback={<p>Building 3D model…</p>}>
-        <ModelScene key={revision} steps={steps} index={index} spin={moving} speed={speed} onPart={setPart}/>
+        <ModelScene key={revision} steps={steps} index={index} spin={moving} speed={speed} onPart={setPart}
+          reduced={reduced} visible={narration.visible}/>
       </Suspense>}
       {model && !detailed && <Molecule key={revision} marks={steps.slice(0,index+1).flatMap(s=>s.marks??[])} spin={moving} speed={speed}/>}
       {map && <Branches diagram={diagram} branch={branch} choose={choose}/>}

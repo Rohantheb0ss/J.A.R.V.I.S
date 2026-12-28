@@ -1,4 +1,4 @@
-import { displayOptions } from "./lib/display";
+import { displayOptions, useOverlayDisplay } from "./lib/display";
 import { DiagramFrame, StepCount } from "./DiagramFrame";
 import { useEffect, useRef, useState } from "react";
 import { FollowUp, useNarration } from "./LessonTools";
@@ -66,21 +66,31 @@ function placement(count: number, cycle: boolean) {
 
 type Navigation = {initial?:Branch;remember?:(branch:Branch)=>void;back?:()=>void};
 export function Illustration({diagram,...nav}: {diagram: Diagram} & Navigation) {
+  const display = useOverlayDisplay();
   if (["model","math","quiz","mindmap","guide"].includes(diagram.layout)) {
-    return <Lesson diagram={diagram} {...displayOptions()} {...nav}/>;
+    return <Lesson diagram={diagram} {...display} {...nav}/>;
   }
-  return <Stages diagram={diagram} back={nav.back}/>;
+  return <Stages diagram={diagram} back={nav.back} {...display}/>;
 }
 
-function Stages({diagram,back}: {diagram: Diagram} & Navigation) {
+function Stages({diagram,back,theme,reduced}: {diagram: Diagram;theme:number;reduced:boolean} & Navigation) {
   const {steps, layout, title} = diagram;
-  const [{reduced, theme}] = useState(displayOptions);
+  const [hover,setHover] = useState<number>();
+  const [focus,setFocus] = useState<number>();
+  const highlight = hover ?? focus;
+  const highlightEvents = (i:number) => ({
+    onMouseEnter: () => setHover(i), onMouseLeave: () => setHover(undefined),
+    onFocus: () => setFocus(i), onBlur: () => setFocus(undefined),
+  });
   const [index,setIndex] = useState(0);
   const [playing,setPlaying] = useState(!reduced);
 
   const current = steps[index];
   const last = index === steps.length - 1;
   const [trace,setTrace] = useState(!reduced);
+  useEffect(() => {
+    if (reduced) { setPlaying(false); setTrace(false); }
+  }, [reduced]);
   const sketch = layout === "sketch";
   const cycle = layout === "cycle";
   const nodes = placement(steps.length, cycle);
@@ -100,22 +110,22 @@ function Stages({diagram,back}: {diagram: Diagram} & Navigation) {
     return () => window.clearTimeout(timer);
   }, [index, current, last, playing, narration.read, narration.visible]);
   const action = playing ? "Pause" : last ? "Replay" : "Play";
-  return <DiagramFrame theme={theme} reduced={reduced} title={title} kind={sketch ? "Sketch" : cycle ? "Cycle" : "Process"}>
+  return <DiagramFrame theme={theme} reduced={reduced} visible={narration.visible} title={title} kind={sketch ? "Sketch" : cycle ? "Cycle" : "Process"}>
     <section className="diagram-field" aria-label="Diagram">
-      {sketch ? <Sketch steps={steps} index={index} playing={playing && narration.visible} animate={trace && !reduced}/> : <>
+      {sketch ? <Sketch steps={steps} index={index} highlight={highlight} playing={playing && narration.visible} animate={trace && !reduced}/> : <>
       <svg viewBox="0 0 660 300" preserveAspectRatio="none" aria-hidden="true">
         {nodes.map(({x,y},i) => {
           if (!cycle && i === nodes.length - 1) return null;
           const next = nodes[(i+1) % nodes.length];
           const d = "M" + x + " " + y + (cycle ? " A223 98 0 0 1 " : " L") + next.x + " " + next.y;
-          return <g key={i}>
+          return <g key={i} data-highlighted={highlight===i || undefined}>
             <path d={d} stroke="#44454e" strokeDasharray="4 5"/>
             {i <= index && <path className="diagram-stroke" style={{animationPlayState:playing && narration.visible ? "running":"paused"}} d={d} pathLength="1" stroke={index === i ? "var(--accent)" : "var(--tone)"}/>}
           </g>;
         })}
       </svg>
       {nodes.map(({x,y},i) =>
-        <button key={i} style={{left: x/6.6+"%", top: y/3+"%"}}
+        <button key={i} {...highlightEvents(i)} style={{left: x/6.6+"%", top: y/3+"%"}}
           aria-current={index === i ? "step" : undefined} onClick={() => select(i)}>
           <span>0{i+1}</span>{steps[i].label}
         </button>)}
@@ -123,7 +133,7 @@ function Stages({diagram,back}: {diagram: Diagram} & Navigation) {
     </section>
     <section className="diagram-notes" aria-live="polite">
       {sketch ? <div className="sketch-steps">
-        {steps.map(({label},i) => <button key={i} aria-current={index === i ? "step" : undefined}
+        {steps.map(({label},i) => <button key={i} {...highlightEvents(i)} aria-current={index === i ? "step" : undefined}
           onClick={() => select(i)}>{index === i ? <strong>{label}</strong> : label}</button>)}
       </div> : <strong>{current.label}</strong>}
       <p>{current.caption}</p>

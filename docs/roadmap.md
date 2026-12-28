@@ -1,5 +1,9 @@
 # Development roadmap
 
+**App-wide interaction trial.** The same worktree now includes controlled feedback for Quick Ask, messages, verified tasks, guided learning, timetable review and Settings. Offline examples are in Settings → Appearance → Preview interactions. Native hotkey, voice and external integration acceptance remain separate from synthetic checks.
+
+**Isolated cinematic orb trial.** Home interaction, voice levels and simulated Settings previews are local to `experiment/cinematic-orb`. Owner evaluation of motion, live Gemini timing and integrated graphics cost is pending. This trial does not change the main release or the permissions roadmap.
+
 | Phase | Deliverable | Verification milestone |
 | --- | --- | --- |
 | 1. Rust terminal foundation | Config, Codex-managed ChatGPT auth, model selection, streaming chat, cancellation, deterministic tests | Clean Windows build and a real authenticated turn. Verify a follow-up and an interrupt from the terminal. |

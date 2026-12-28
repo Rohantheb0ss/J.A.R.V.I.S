@@ -1,24 +1,3 @@
-/* The model supplies geometry. Stroke timing and the pen are local. */
-.sketch { overflow: hidden; }
-.sketch .pen-tip { opacity: 0; filter: drop-shadow(0 0 4px currentColor); }
-.pen-label {
-  font: 550 15px "Space Grotesk Variable", sans-serif;
-  paint-order: stroke;
-  stroke: #0b0b0e;
-  stroke-width: 5px;
-}
-.tracing .pen-line { stroke-dasharray: 1; animation: pen-draw var(--duration) linear var(--delay) backwards; }
-.tracing .pen-tip { animation: pen-follow var(--duration) linear var(--delay) both; }
-.tracing .pen-wash { animation: pen-appear 300ms ease-out calc(var(--delay) + var(--duration)) backwards; }
-.tracing .pen-label { animation: pen-appear 220ms ease-out var(--delay) backwards; }
-.sketch[data-paused=true] .tracing * { animation-play-state: paused; }
-@keyframes pen-appear { from {opacity:0} }
-@keyframes pen-draw { from {stroke-dashoffset:1} to {stroke-dashoffset:0} }
-@keyframes pen-follow {
-  0% { offset-distance:0%; opacity:0; }
-  2%,98% { opacity:1; }
-  100% { offset-distance:100%; opacity:0; }
-}
 .diagram-notes .sketch-steps { display:flex; align-items:center; gap:6px; flex-wrap:wrap; }
 .sketch-steps button {
   background: transparent;
@@ -86,4 +65,14 @@
   .diagram-field button { min-height: 60px; font-size: 13px; }
   .diagram-notes { margin: 2px 0 6px; font-size: 14px; min-height: 0; }
 
+}
+
+.diagram-field .sketch:has(> g[data-highlighted]) > g:not([data-highlighted]) {opacity:.5}
+.diagram-field .sketch > g[data-highlighted] .pen-line {stroke-width:3}
+.diagram-field svg:not(.sketch) g[data-highlighted] path {stroke:var(--accent); stroke-width:2.5}
+.diagram-field button:is(:hover,:focus-visible),.sketch-steps button:is(:hover,:focus-visible) {
+  color:var(--accent); border-color:var(--accent);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .diagram[data-still=false] .diagram-field svg > g {transition:opacity var(--control,165ms) ease-out}
 }

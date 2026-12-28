@@ -57,69 +57,135 @@ function shell(ctx: Brush) {
   ctx.shadowBlur = 0;
 }
 
-function ring(ctx: Brush, front: boolean, angle: number, height: number) {
+type Props = {
+  phase: string;
+  reduced: boolean;
+  quiet: boolean;
+  cinematic?: boolean;
+  suspended?: boolean;
+  hover?: boolean;
+  pressed?: boolean;
+  pulse?: number;
+  level?: { readonly current: number };
+};
+
+function ring(ctx: Brush, front: boolean, angle: number, height: number, color: string,
+              amplitude: number, time: number, opacity = 1) {
   ctx.save();
-  ctx.translate(100, 106);
+  ctx.translate(100, 104);
   ctx.rotate(angle);
   ctx.beginPath();
-  ctx.ellipse(0, 0, 84, height, 0, front ? 0 : Math.PI, front ? Math.PI : turn);
-  ctx.strokeStyle = front ? "#f3f8ff" : "#bfd2ff88";
-  ctx.lineWidth = 1.1;
+  const start = front ? 0 : Math.PI;
+  if (amplitude > 0.01) {
+    // Distort only the narrow axis. Both halves meet at stationary endpoints.
+    for (let i = 0; i <= 96; i++) {
+      const t = start + Math.PI * i / 96;
+      const wave = 4 * Math.sin(t * 15 + time * 7) + 2 * Math.sin(t * 29 - time * 5);
+      ctx.lineTo(83 * Math.cos(t), (height + amplitude * wave) * Math.sin(t));
+    }
+  } else {
+    ctx.ellipse(0, 0, 83, height, 0, start, start + Math.PI);
+  }
+  ctx.strokeStyle = color;
+  ctx.globalAlpha = opacity * (front ? 0.64 : 0.28);
+  ctx.lineWidth = 0.85;
   ctx.stroke();
-  ctx.setLineDash([0.85, 1.75]);
-  ctx.lineWidth = 3.2;
-  ctx.strokeStyle = front ? "#fff" : "#dce4ffbc";
+  ctx.setLineDash([0.82, 1.85]);
+  ctx.globalAlpha = opacity * (front ? 1 : 0.65);
+  ctx.lineWidth = 3;
   ctx.stroke();
   ctx.restore();
 }
 
-function sprite(ctx: Brush, x: number, y: number, gazeX: number, gazeY: number, energy: number) {
-  ctx.save();
-  ctx.translate(x, y);
+function sprite(ctx: Brush, x: number, y: number, blink: number, think: number,
+                listen: number, speak: number, glow: number, muted: number, time: number,
+                curiosity: number, press: number, smile: number) {
+  const halo = ctx.createRadialGradient(0, 0, 48, 0, 0, 63);
+  halo.addColorStop(0, "#293bffab");
+  halo.addColorStop(1, "#293bff00");
+  disk(ctx, 0, 0, 63, halo);
   const blue = ctx.createRadialGradient(24, -38, 2, 0, 0, 59);
   blue.addColorStop(0, "#e7eeff");
   blue.addColorStop(0.32, "#858cfb");
   blue.addColorStop(0.58, "#3435ff");
   blue.addColorStop(0.78, "#1210f3");
   blue.addColorStop(1, "#0909a4");
-  ctx.shadowColor = "#293bff";
-  ctx.shadowBlur = 12;
   disk(ctx, 0, 0, 52, blue);
-  ctx.shadowBlur = 0;
+  const violet = Math.max(think * 0.89, speak * 0.60);
+  if (violet > 0) {
+    const tint = ctx.createRadialGradient(
+      18 * Math.sin(time * 0.92), -28 + 7 * Math.cos(time * 0.92), 2, 0, 0, 68);
+    tint.addColorStop(0, "#f1eaff");
+    tint.addColorStop(0.3, "#a78bfa");
+    tint.addColorStop(0.61, "#6557e8");
+    tint.addColorStop(0.79, "#315cff");
+    tint.addColorStop(1, "#262083");
+    ctx.globalAlpha = violet;
+    disk(ctx, 0, 0, 52, tint);
+  }
+  if (glow > 0) {
+    ctx.globalAlpha = glow * 0.36;
+    disk(ctx, 0, 0, 52, "#c2d0ff");
+  }
+  if (muted > 0) {
+    ctx.globalAlpha = muted * 0.55;
+    disk(ctx, 0, 0, 52, "#384163");
+  }
+  ctx.globalAlpha = 1;
   const rim = ctx.createRadialGradient(0, 0, 39, 0, 0, 52);
   rim.addColorStop(0, "#6169ff00");
   rim.addColorStop(0.8, "#adbbff3a");
   rim.addColorStop(1, "#d7e2ffba");
   disk(ctx, 0, 0, 52, rim);
-  ctx.rotate(gazeX * 0.15);
+  if (listen > 0) {
+    ctx.globalAlpha = listen;
+    const aqua = ctx.createRadialGradient(0, 0, 30, 0, 0, 52);
+    aqua.addColorStop(0, "#4eeaff00");
+    aqua.addColorStop(1, "#53f3ffbd");
+    disk(ctx, 0, 0, 52, aqua);
+    ctx.globalAlpha = 1;
+  }
+  // A single stroke morphs from a vertical capsule into a smiling arch.
+  // Keep the endpoints rounded even when the eyelids meet.
+  ctx.save();
+  ctx.rotate(x * 0.12 + curiosity * x * 0.08);
+  ctx.translate(22 * x, -9 + 12 * y - 2 * smile);
   ctx.lineCap = "round";
   ctx.strokeStyle = "white";
-  ctx.shadowColor = "#fff";
-  ctx.shadowBlur = 4;
-  ctx.lineWidth = 7.5;
+  const separation = 19 - 4 * Math.abs(x);
+  const closure = Math.max(blink * (1 - smile), press * .76);
+  const arch = Math.max(smile, press * .36);
+  const width = 9 * arch + 5 * closure;
+  ctx.lineWidth = 7.5 - 1.5 * closure - .8 * arch;
+  ctx.beginPath();
   for (const side of [-1, 1]) {
-    const eye = 25 * gazeX + side * (19 - 4 * Math.abs(gazeX));
-    const center = -9 + 15 * gazeY;
-    const half = 10 + energy * 3;
-    ctx.beginPath();
-    ctx.moveTo(eye, center - half);
-    ctx.lineTo(eye, center + half);
-    ctx.stroke();
+    const eye = side * separation;
+    const lift = side * (curiosity * (1.8 + 2 * x) - 2.6 * think) * (1 - arch);
+    const half = (10 + 2 * listen + curiosity - 3 * think + lift * .42)
+      * (1 - closure) * (1 - arch);
+    const base = 5 * arch - lift;
+    const top = base - 14 * arch;
+    ctx.moveTo(eye - width, base + half);
+    ctx.bezierCurveTo(eye - width, top + half, eye + width, top - half, eye + width, base - half);
   }
-  ctx.shadowBlur = 0;
-  ctx.rotate(-gazeX * 0.15);
+  ctx.stroke();
+  ctx.restore();
+  // Soften the glint when the right eye looks into it.
+  const overlap = Math.min(1, Math.max(0, (x - .04) * 3)) * Math.min(1, Math.max(0, (.36 - y) * 3));
+  ctx.globalAlpha = 1 - overlap * .92 * (1 - arch);
   ctx.rotate(-0.55);
   ctx.beginPath();
-  ctx.ellipse(43, -9, 4.4, 9, 0, 0, turn);
+  ctx.ellipse(43 + x, -9 + y, 4.4, 9, 0, 0, turn);
   ctx.fillStyle = "#ffffffe8";
   ctx.fill();
-  ctx.restore();
 }
 
-export function GlassOrb({ phase, reduced, quiet }: { phase: string; reduced: boolean; quiet: boolean }) {
+export function GlassOrb(props: Props) {
+  const { phase, reduced, quiet, cinematic, pressed, pulse, hover, suspended } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
-  const state = useRef(phase);
-  state.current = phase;
+  const state = useRef(props);
+  const refresh = useRef<() => void>(undefined);
+  state.current = props;
   useEffect(() => {
     const el = canvas.current!;
     const ctx = el.getContext("2d");
@@ -130,48 +196,147 @@ export function GlassOrb({ phase, reduced, quiet }: { phase: string; reduced: bo
       return;
     }
     const motion = window.matchMedia("(prefers-reduced-motion: reduce)");
-    let frame = 0, timer = 0, start = 0, frames = 0;
-    let targetX = 0, targetY = 0, gazeX = 0, gazeY = 0;
+    let frame = 0, timer = 0, last = 0, frames = 0, start = 0;
+    let visible = true, size = 0;
+    let targetX = 0, targetY = 0, proximity = 0, near = false;
+    let gazeX = 0, gazeY = 0, leanX = 0, leanY = 0, attention = 0;
+    let think = 0, listen = 0, speak = 0, press = 0, lag = 0, muted = 0, amplitude = 0;
+    let arrival = -Infinity, release = -Infinity, lastPulse = state.current.pulse;
+    let nextBlink = performance.now() + 3200 + 2800 * Math.random();
+    const active = () => visible && !document.hidden && !state.current.suspended && !!size;
+    const stop = () => {
+      clearTimeout(timer);
+      cancelAnimationFrame(frame);
+      frame = timer = 0;
+    };
     const wake = () => {
-      if (!frame && !timer && !document.hidden) frame = requestAnimationFrame(render);
+      if (frame || !active()) return;
+      clearTimeout(timer);
+      timer = 0;
+      frame = requestAnimationFrame(render);
     };
+    function aim(x: number, y: number, weight: number) {
+      if (x === targetX && y === targetY && proximity === weight) return;
+      targetX = x;
+      targetY = y;
+      proximity = weight;
+      if (!near && weight > 0.92) {
+        near = true;
+        arrival = performance.now();
+      } else if (weight < 0.8) near = false;
+      wake();
+    }
+    const reset = () => aim(0, 0, 0);
     const look = (event: PointerEvent) => {
-      if (reduced || motion.matches) return;
-      const bounds = el.getBoundingClientRect();
-      const dx = event.clientX - bounds.left - bounds.width / 2;
-      const dy = event.clientY - bounds.top - bounds.height / 2;
-      const distance = Math.max(bounds.width * 0.75, Math.hypot(dx, dy));
-      targetX = dx / distance;
-      targetY = dy / distance;
-      wake();
-    };
-    const reset = () => {
-      targetX = targetY = 0;
-      wake();
+      if (!active() || !state.current.cinematic || motion.matches || state.current.reduced) return;
+      const box = el.getBoundingClientRect();
+      if (!box.width) return;
+      const dx = (event.clientX - box.left) / box.width - 0.5;
+      const dy = (event.clientY - box.top) / box.width - 0.5;
+      const distance = Math.hypot(dx, dy);
+      const weight = Math.min(1, Math.max(0, 1.48 - distance));
+      const scale = weight / Math.max(0.61, distance);
+      aim(dx * scale, dy * scale, weight);
     };
     const render = (now: number) => {
-      frame = timer = 0;
-      if (document.hidden) return;
-      const still = reduced || motion.matches;
-      const energy = ["idle", "ready"].includes(state.current) ? 0 : 1;
-      const resting = quiet && !energy;
-      const time = still || resting ? 0 : now / 1000;
-      gazeX += (targetX - gazeX) * 0.17;
-      gazeY += (targetY - gazeY) * 0.17;
-      const x = still ? 0 : Math.max(-1, Math.min(1, gazeX + 0.12 * Math.sin(time * 1.4)));
-      const y = still ? 0 : gazeY;
-      const angle = 0.11 * Math.sin(time * 1.3) + x * 0.09;
-      const height = 26 + 5 * Math.sin(time * 1.6) + 2 * energy;
+      frame = 0;
+      if (!active()) return;
+      const { phase, reduced, quiet, cinematic, hover, pressed, level } = state.current;
+      const approval = phase === "approval";
+      const idle = phase === "ready" || phase === "idle";
+      const still = reduced || motion.matches || (!cinematic && quiet && idle);
+      const silent = approval || phase === "error" || phase === "cancelled";
+      const thinking = phase === "thinking" || phase === "executing";
+      const listening = phase === "listening" || phase === "voice";
+      const speaking = phase === "speaking";
+      const dt = Math.min((now - last) || 16, 64) / 1000;
+      last = now;
+      const t = still ? 0 : now / 1000;
+      let settled = true;
+      function ease(value: number, goal: number, rate = 12) {
+        if (still || Math.abs(goal - value) < 0.002) return goal;
+        settled = false;
+        return value + (goal - value) * (1 - Math.exp(-rate * dt));
+      }
+      const focus = cinematic && !silent && !thinking && phase !== "streaming";
+      let x = focus ? (hover ? 0.42 : targetX) : 0;
+      let y = focus ? (hover ? -0.24 : targetY) : 0;
+      if (approval) {
+        const box = el.getBoundingClientRect();
+        const card = document.querySelector("dialog.approval")?.getBoundingClientRect();
+        const dx = (card ? card.left + card.width / 2 : innerWidth / 2) - (box.left + box.width / 2);
+        const dy = (card ? card.top + card.height / 2 : innerHeight / 2) - (box.top + box.height / 2);
+        const divisor = Math.max(Math.hypot(dx, dy), 90);
+        x = 0.62 * dx / divisor;
+        y = 0.62 * dy / divisor;
+      } else if (thinking) {
+        y = -0.36;
+        if (cinematic && !still) x = -.18 + .12 * Math.sin(t * 1.6);
+      } else if (phase === "streaming") x = 0.54;
+      gazeX = ease(gazeX, x, 17);
+      gazeY = ease(gazeY, y, 17);
+      leanX = ease(leanX, gazeX, 10);
+      leanY = ease(leanY, gazeY, 10);
+      attention = ease(attention, focus ? (hover ? 1 : proximity) : 0);
+      think = ease(think, thinking ? 1 : 0, 8);
+      listen = ease(listen, listening ? 1 : 0);
+      speak = ease(speak, speaking ? 1 : 0);
+      muted = ease(muted, silent && !approval ? 1 : 0);
+      press = ease(press, pressed && !still ? 1 : 0, 26);
+      lag = ease(lag, press, 14);
+      const measured = level?.current ?? 0;
+      const volume = !still && (listening || speaking) && Number.isFinite(measured)
+        ? Math.min(1, Math.max(0, measured)) : 0;
+      amplitude = listening || speaking ? ease(amplitude, volume, 15) : 0;
+      if (now - nextBlink > 920) nextBlink = now + 3200 + 3800 * Math.random();
+      const alive = cinematic && !still && !silent;
+      const breath = alive ? Math.max(0, 1 - Math.abs(now - nextBlink) / 920) : 0;
+      const blink = alive ? Math.max(0, 1 - Math.abs(now - nextBlink) / 98) : 0;
+      const nod = alive ? Math.max(0, 1 - (now - arrival) / 370) : 0;
+      const ripple = alive ? Math.max(0, 1 - (now - release) / 485) : 0;
+      const lift = Math.sin(nod * Math.PI) * nod * 2 + 1 - Math.cos(breath * Math.PI);
+      const compression = press - Math.sin((1 - ripple) * turn) * ripple * 0.54;
+      const drift = silent || still || (quiet && idle) ? 0 : 1;
+      const tilt = leanX * 0.18 + 0.08 * Math.sin(t * 0.91) * drift + lift * 0.026;
+      const height = 26 + drift * 2 * Math.cos(t) + leanY * 4 - compression * 7 + lift;
+      const cross = cinematic ? think * (0.49 + 0.08 * Math.sin(t * 1.25)) : 0;
+      const tint = approval ? "#ffcc84" : listening ? "#99f6ff" : thinking ? "#ddd4ff" : "#f3f8ff";
+      const orbit = (front: boolean) => {
+        if (cross) ring(ctx, front, tilt - cross, height - 1, "#acbcff", 0, t, think * 0.88);
+        ring(ctx, front, tilt + cross, height, tint, amplitude, t);
+      };
       ctx.clearRect(0, 0, 200, 200);
       ctx.save();
-      ctx.translate(0, 5 * Math.sin(time * 1.6));
-      ring(ctx, false, angle, height);
-      sprite(ctx, 100 + x * 4, 104 + 3 * Math.sin(time * 2.1), x, y, energy);
-      ring(ctx, true, angle, height);
-      ctx.drawImage(glass, 0, 0, 200, 200);
+      ctx.translate(100, 100);
+      ctx.scale(1 + compression * 0.011, 1 - compression * 0.039);
+      ctx.translate(-100, -100);
+      orbit(false);
+      ctx.save();
+      ctx.translate(100 + leanX * 6, 104 + leanY * 5 - lift + lag * 3 + drift * Math.sin(t * 1.25));
+      const grin = Math.min(1, (1 - ripple) * 6, ripple * 2.6);
+      sprite(ctx, gazeX, gazeY, blink, think, listen, speak,
+        attention * 0.45 + amplitude * 0.65, muted, t,
+        attention * (1 - listen), press, grin * grin * (3 - 2 * grin));
       ctx.restore();
-      if (still || (resting && Math.hypot(targetX - gazeX, targetY - gazeY) < 0.01)) {
-        start = frames = 0;
+      orbit(true);
+      ctx.translate(100, 100);
+      ctx.rotate(leanX * 0.16 + leanY * 0.045 + lift * 0.023 + drift * Math.sin(t * 0.6) * 0.04);
+      ctx.drawImage(glass, -100, -100, 200, 200);
+      if (ripple) {
+        ctx.globalAlpha = ripple * ripple;
+        ctx.beginPath();
+        ctx.arc(0, 0, 95 - ripple * 17, 0, turn);
+        ctx.strokeStyle = "#efffff";
+        ctx.shadowColor = "#95cfff";
+        ctx.shadowBlur = 6;
+        ctx.lineWidth = 2.5;
+        ctx.stroke();
+      }
+      ctx.restore();
+
+      if (still || (settled && !drift && !ripple && !nod && !breath)) {
+        frames = start = 0;
+        if (alive) timer = window.setTimeout(wake, Math.max(1, nextBlink - now - 919));
         return;
       }
       if (!start) start = now;
@@ -181,44 +346,63 @@ export function GlassOrb({ phase, reduced, quiet }: { phase: string; reduced: bo
         frames = 0;
       }
       frames++;
-      timer = window.setTimeout(() => { frame = requestAnimationFrame(render); }, energy ? 12 : 26);
-    };
-    const stop = () => {
-      clearTimeout(timer);
-      cancelAnimationFrame(frame);
-      frame = timer = 0;
+      const interactive = !settled || nod || ripple || Math.abs(now - nextBlink) < 140;
+      timer = window.setTimeout(wake, interactive ? 10 : quiet && idle ? 35 : 22);
     };
     const resize = () => {
       stop();
-      if (document.hidden) return;
-      start = frames = 0;
-      const size = Math.min(800, Math.round(el.clientWidth * Math.min(devicePixelRatio, 2)));
-      if (!size) return;
-      glass.width = glass.height = el.width = el.height = size;
-      layer.scale(size / 200, size / 200);
-      shell(layer);
-      ctx.scale(size / 200, size / 200);
-      frame = requestAnimationFrame(render);
+      const side = Math.min(800, Math.round(el.clientWidth * Math.min(devicePixelRatio, 2)));
+      if (!side) { size = 0; return; }
+      if (size !== side) {
+        glass.width = glass.height = el.width = el.height = size = side;
+        layer.scale(size / 200, size / 200);
+        shell(layer);
+        ctx.scale(size / 200, size / 200);
+      }
+      wake();
     };
+    function update() {
+      if (lastPulse !== state.current.pulse) {
+        lastPulse = state.current.pulse;
+        if (lastPulse && active()) release = performance.now();
+      }
+      if (!active() || motion.matches || state.current.reduced) reset();
+      if (active()) wake();
+      else stop();
+    }
+    refresh.current = update;
     const observer = new ResizeObserver(resize);
     observer.observe(el);
+    const visibility = new IntersectionObserver(([entry]) => {
+      visible = entry.isIntersecting;
+      update();
+    });
+    visibility.observe(el);
     window.addEventListener("pointermove", look, { passive: true });
     window.addEventListener("blur", reset);
-    document.addEventListener("visibilitychange", resize);
-    motion.addEventListener("change", resize);
+    document.addEventListener("pointerleave", reset);
+    document.addEventListener("visibilitychange", update);
+    motion.addEventListener("change", update);
     resize();
     return () => {
+      refresh.current = undefined;
+      size = 0;
       stop();
       observer.disconnect();
+      visibility.disconnect();
       window.removeEventListener("pointermove", look);
       window.removeEventListener("blur", reset);
-      document.removeEventListener("visibilitychange", resize);
-      motion.removeEventListener("change", resize);
+      document.removeEventListener("pointerleave", reset);
+      document.removeEventListener("visibilitychange", update);
+      motion.removeEventListener("change", update);
       glass.width = glass.height = el.width = el.height = 1;
     };
-  }, [reduced, quiet, quiet && phase]);
+  }, []);
+  useEffect(() => {
+    refresh.current?.();
+  }, [phase, reduced, quiet, cinematic, pressed, pulse, hover, suspended]);
   return (
-    <div className={"orb glass-orb " + phase} aria-label={"Assistant " + phase}>
+    <div className={"orb glass-orb " + phase + (cinematic ? " cinematic" : "")} aria-label={"Assistant " + phase}>
       <canvas ref={canvas} aria-hidden="true" />
     </div>
   );

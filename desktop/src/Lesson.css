@@ -32,13 +32,22 @@
   min-width:0; min-height:0; padding:0; background:color-mix(in srgb,currentColor 10%,transparent);
   box-shadow:0 0 22px color-mix(in srgb,currentColor 25%, transparent);
 }
-.diagram[data-still=false] .lesson-guide button {animation: breathe-target 1.6s infinite alternate ease-in-out;}
-@keyframes breathe-target {to {outline: 5px solid color-mix(in srgb,currentColor 28%,transparent); outline-offset:5px}}
+@media (prefers-reduced-motion:no-preference) {
+  .diagram[data-still=false] .lesson-guide button {animation:mark-target var(--panel-time,210ms) ease-out}
+  .diagram[data-still=false] :is(.questions button, .map-tree button) {
+    transition:background-color var(--tap,100ms), color var(--tap,100ms), border-color var(--tap,100ms);
+  }
+  .diagram[data-still=false] :is(.leaves,.missed-topic) {animation:lesson-reveal var(--control,165ms) var(--ease-out,ease-out)}
+  @keyframes mark-target {from {box-shadow:0 0 0 5px color-mix(in srgb,currentColor 28%,transparent)}}
+  @keyframes lesson-reveal {from {opacity:.4;transform:translateX(-2px)}}
+}
 .questions {margin:auto; width:min(94%,520px); display:grid; gap:8px; padding:16px 0; overflow-wrap:anywhere;}
 .questions strong {font-size:18px; margin-bottom:6px;}
 .questions button {justify-content:flex-start; text-align:left; padding:9px 14px; white-space:normal;}
 .questions button[data-answer=right], .branch-map button[aria-pressed=true] {border-color:var(--accent);color:var(--accent);opacity:1;}
 .questions button[data-answer=wrong] {border-color:#ff866d;color:#ff866d;opacity:1;}
+.questions button[data-answer=right] {background:color-mix(in srgb,var(--accent) 10%,transparent)}
+.questions button[data-answer=wrong] {background:#ff866d14}
 .illustrative {color:var(--muted); margin-left:12px;}
 .diagram-controls select {font-size:13px; padding:8px; background:#17171f;}
 .lesson-follow {display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin-top:6px;}

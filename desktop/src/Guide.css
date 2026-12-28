@@ -139,9 +139,19 @@ main.live-guide {
   position:absolute; border-radius:10px; border:3px solid var(--accent);
   box-shadow:0 0 0 2px #141518, inset 0 0 0 1px #141518; pointer-events:none;
 }
-.live-pointer::before {
-  content:""; position:absolute; top:-12px; left:50%; transform:translateX(-50%);
-  border:7px solid transparent; border-top-color:var(--accent); filter:drop-shadow(0 1px 1px #000);
+.live-pointer svg {
+  position:absolute; bottom:100%; left:50%; width:18px; transform:translateX(-50%);
+  color:var(--accent); filter:drop-shadow(0 1px 1px #000);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .live-pointer[data-reduced=false] {animation:marker-settle var(--panel-time,210ms) var(--ease-out,ease-out)}
+  .live-pointer[data-reduced=false] path {stroke-dasharray:1; animation:marker-draw var(--control,165ms) ease-out}
+  .live-pointer[data-paused=true], .live-pointer[data-paused=true] path {animation-play-state:paused}
+  .live-guide[data-reduced=false] :is(.worked-step,[role=status] h2) {animation:guide-reveal var(--control,165ms) ease-out}
+  .live-guide[data-reduced=false] .guide-content img {animation:crop-confirm var(--panel-time,210ms) ease-out}
+  @keyframes marker-settle {from {opacity:.35; border-radius:5px}}
+  @keyframes marker-draw {from {stroke-dashoffset:1} to {stroke-dashoffset:0}}
+  @keyframes crop-confirm {from {outline:2px solid var(--accent); outline-offset:-5px} to {outline:2px solid transparent; outline-offset:-2px}}
 }
 .ink-summon {position:absolute; pointer-events:none}
 .ink-summon .glass-orb {width:64px;height:64px}

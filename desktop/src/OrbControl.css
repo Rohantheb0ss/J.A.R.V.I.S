@@ -1,0 +1,56 @@
+.workspace.home > aside.welcome { min-height: min-content; }
+.orb-hint { display: none; }
+.welcome:has(.orb-control:is(:hover, :focus-visible)) .orb-hint { display: inline; }
+.welcome:has(.orb-control:is(:hover, :focus-visible)) .orb-model:has(+ .orb-hint) { display: none; }
+.orb-anchor {
+  position: relative;
+  flex: none;
+}
+.glass-orb.cinematic { filter: none; }
+aside:not(.welcome) .orb-anchor { pointer-events: none; }
+aside:not(.welcome) + article { position: relative; }
+main .orb-anchor button.orb-control,
+main .orb-anchor button.orb-control:hover:not(:disabled) {
+  position: absolute;
+  inset: 5%;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  padding: 0;
+  touch-action: none;
+  user-select: none;
+  -webkit-tap-highlight-color: transparent;
+}
+.orb-anchor .orb-control:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 4px;
+}
+main .orb-demo {
+  width: min(510px, 90vw);
+  background: var(--panel);
+  color: var(--text);
+  border: 1px solid var(--line);
+  max-height: 92vh;
+  overflow: auto;
+}
+.orb-demo h3 { margin: 0; }
+.orb-demo p { color: var(--muted); font-size: 14px; }
+.orb-stage {
+  position: relative;
+  padding: 0 18px 16px;
+  margin: 0 -18px;
+}
+main .orb-stage .welcome .orb { width: min(32vh, 240px); }
+.orb-stage .welcome { min-height: 0; }
+.orb-stage .command {
+  justify-content: center;
+  font-size: 14px;
+  color: var(--muted);
+  margin-top: 24px;
+}
+.orb-scenes { display: grid; gap: 6px; grid-template-columns: repeat(auto-fit,minmax(94px,1fr)); }
+.orb-scenes button { padding-inline: 6px; }
+.orb-scenes [aria-pressed="true"] {
+  color: var(--accent);
+  border-color: currentColor;
+}

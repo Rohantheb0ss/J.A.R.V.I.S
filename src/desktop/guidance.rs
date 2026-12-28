@@ -162,6 +162,8 @@ pub(super) struct Update {
     message: String,
     control: bool,
     pub(super) rect: Option<Rect>,
+    #[serde(skip)]
+    pub(super) advanced: bool,
     page: Option<[usize; 2]>,
     #[serde(skip_serializing_if = "String::is_empty")]
     step: String,
@@ -319,7 +321,9 @@ impl Walk {
             });
         }
         self.armed = false;
-        self.tick(o)
+        let mut next = self.tick(o)?;
+        next.advanced = !skip;
+        Ok(next)
     }
 }
 

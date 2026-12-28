@@ -105,6 +105,10 @@ async fn guide_request(
         if sender.is_closed() {
             return Err(FAIL.into());
         }
+        // Consecutive verified UIA steps both have empty strokes, even on the same control.
+        if reply.advanced {
+            let _ = window.emit_to("pointer", "pointer-changed", ());
+        }
         Ok(reply)
     }
     .await;
@@ -175,6 +179,48 @@ async fn close_ink(window: WebviewWindow) -> Result<(), &'static str> {
 }
 
 struct Link(mpsc::Sender<Input>);
+
+// The hold belongs to this main webview and this Ready interval. End/cancel
+// bypass both bounded command queues, including when start has not arrived.
+#[derive(Default)]
+struct OrbHold {
+    ready: bool,
+    last: u32,
+    active: Option<(u32, tokio::sync::oneshot::Sender<()>)>,
+}
+type Holds = std::sync::Mutex<OrbHold>;
+
+impl OrbHold {
+    fn phase(&mut self, state: &str) {
+        self.ready = state == "ready";
+        if state != "listening" {
+            self.active = None;
+        }
+    }
+
+    fn begin(&mut self, id: u32) -> Result<tokio::sync::oneshot::Receiver<()>, String> {
+        if !self.ready
+            || id <= self.last
+            || self.active.as_ref().is_some_and(|(_, tx)| !tx.is_closed())
+        {
+            return Err("Wait for Gemini Live to be ready, then hold the orb.".into());
+        }
+        self.last = id;
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        self.active = Some((id, tx));
+        Ok(rx)
+    }
+
+    fn end(&mut self, id: u32, finish: bool) {
+        self.last = self.last.max(id);
+        if let Some((_, tx)) = self.active.take_if(|(current, _)| id == *current)
+            && finish
+        {
+            let _ = tx.send(());
+        }
+        // Dropping the sender cancels without finishing an utterance.
+    }
+}
 
 type PendingDiagram = std::sync::Mutex<Option<diagram::Diagram>>;
 
@@ -377,6 +423,27 @@ fn dispatch(
     input: Input,
 ) -> Result<(), String> {
     let mut input = routed(window.label(), input)?;
+    let holds = window.state::<Holds>();
+    match input {
+        Input::Ready => *holds.lock().unwrap() = OrbHold::default(),
+        Input::HoldStart { id } => {
+            if !window.is_focused().unwrap_or(false) {
+                return Err("Focus J.A.R.V.I.S. to hold the orb.".into());
+            }
+            input = Input::Hold(holds.lock().unwrap().begin(id)?);
+        }
+        Input::HoldFinish { id } | Input::HoldCancel { id } => {
+            holds
+                .lock()
+                .unwrap()
+                .end(id, matches!(input, Input::HoldFinish { .. }));
+            return Ok(());
+        }
+        Input::StopVoice | Input::Interrupt | Input::Revoke | Input::Cancel => {
+            holds.lock().unwrap().active = None
+        }
+        _ => {}
+    }
     if let Input::QuickAsk { previous, .. } = &mut input {
         previous.clone_from(&window.state::<quick::Previous>().0.lock().unwrap());
     }
@@ -490,6 +557,7 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     let (shutdown, quit) = watch::channel(false);
     let app = tauri::Builder::default()
         .manage(Link(tx))
+        .manage(Holds::default())
         .manage(access)
         .manage(speech::Mic::default())
         .manage(board::Board::default())
@@ -521,6 +589,16 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
             quick::quick_control
         ])
         .on_window_event(|window, event| {
+            if window.label() == "main"
+                && matches!(
+                    event,
+                    tauri::WindowEvent::Focused(false)
+                        | tauri::WindowEvent::CloseRequested { .. }
+                        | tauri::WindowEvent::Destroyed
+                )
+            {
+                window.state::<Holds>().lock().unwrap().active = None;
+            }
             if window.label() == "pointer" {
                 return;
             }
@@ -550,6 +628,7 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
     let feed = std::sync::Mutex::new(QuickFeed::default());
     let view: View = Arc::new(move |event| {
         match &event {
+            Event::Voice { state } => handle.state::<Holds>().lock().unwrap().phase(state),
             Event::OpenGuide(request) => {
                 if let Some(main) = handle.get_webview_window("main") {
                     let launch = request.clone();
@@ -611,6 +690,32 @@ pub(crate) fn launch(path: Option<PathBuf>, access: Access) -> ExitCode {
 mod tests {
     use super::*;
     #[test]
+    fn orb_hold_requires_a_ready_session_and_its_exact_live_gesture() {
+        use tokio::sync::oneshot::error::TryRecvError;
+        let mut hold = OrbHold::default();
+        assert!(hold.begin(1).is_err());
+        hold.phase("ready");
+        hold.end(2, true);
+        assert!(hold.begin(2).is_err()); // delayed start after release
+        let mut first = hold.begin(3).unwrap();
+        hold.end(1, true);
+        assert_eq!(first.try_recv(), Err(TryRecvError::Empty));
+        hold.phase("listening");
+        hold.end(3, true);
+        hold.end(3, true);
+        assert_eq!(first.try_recv(), Ok(()));
+        hold.phase("ready");
+        assert!(hold.begin(3).is_err());
+        let mut second = hold.begin(4).unwrap();
+        hold.phase("connecting");
+        assert_eq!(second.try_recv(), Err(TryRecvError::Closed));
+        hold.phase("ready");
+        let mut third = hold.begin(5).unwrap();
+        hold.end(5, false);
+        assert_eq!(third.try_recv(), Err(TryRecvError::Closed));
+    }
+
+    #[test]
     fn quick_ask_can_submit_text_and_cancel_but_never_decide_or_read_other_turns() {
         assert!(matches!(
             routed(
@@ -625,6 +730,9 @@ mod tests {
         assert!(matches!(routed("quick", Input::Cancel), Ok(Input::Cancel)));
         for input in [
             Input::Voice,
+            Input::HoldStart { id: 1 },
+            Input::HoldFinish { id: 1 },
+            Input::HoldCancel { id: 1 },
             Input::Decide {
                 id: "test".into(),
                 allow: true,
@@ -656,6 +764,10 @@ mod tests {
         assert!(routed("diagram", Input::Cancel).is_err());
         assert!(routed("ink", Input::Voice).is_err());
         let mut feed = QuickFeed::default();
+        assert!(!feed.accepts(&Event::VoiceLevel {
+            source: "listening",
+            level: 0.2
+        }));
         let delta = Event::Delta {
             text: "Fixture".into(),
         };

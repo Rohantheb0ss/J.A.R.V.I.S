@@ -1,5 +1,19 @@
 # J.A.R.V.I.S. architecture
 
+## Cinematic orb experiment
+
+Home wraps the existing glass canvas in a separate accessible control. Approval and errors take precedence over normal motion. Voice phases come from Gemini Live, streaming from received text, and pending work from the assistant and task queue. Direct text waits on Home until the first answer or task handoff. A single measured transform moves the orb to its chat position without buffering text. Attachments still open Tasks immediately. Compact overlays have no hold action. A one-shot SVG measures the glass, workspace and actual command rim, including resizes. The canvas reuses the shell, caps resolution and suspends on hidden or offscreen surfaces. The Settings simulation is isolated from dispatch.
+
+A deliberate 450 ms hold can request the existing voice connection. Only a still-held gesture in Ready can arm speech. The focused main window owns the monotonically numbered hold. A single-use channel lets release or cancellation overtake a queued start. Losing focus, stopping voice, revoking access or quitting withdraws it. The ordinary microphone route and provider gates remain separate. The desktop emits only a bounded level from existing PCM buffers, at most once per 80 ms. Playback uses the first unfinished output buffer, an approximation of audible timing. No samples enter the renderer. Preview levels are synthetic. The orb cannot authorize an action.
+
+## Interaction feedback in the cinematic worktree
+
+The session transcript has one React row identity from the first delta to the final answer. The reader follows within 56 px of the bottom. Scroll and unread state are in memory. A profile change invalidates the reading position. Quick Ask reveals its existing window within the native clipping region. Explicit dismissal can retract for 165 ms, while native hide, reduced motion and active dictation bypass the delay.
+
+A task card only animates after witnessing active work followed by an error-free completion with all steps verified, some current evidence and no partial coverage. No generic model answer or history replay can trigger it. The broker returns a UI decision ID, acceptance and choice, separate from execution. The UI shows only a brief matching acknowledgement, never an approval code. The guidance overlay uses an internal successor flag from verified UIA progression. It clears stale marks immediately. Timetable reports associate existing skip reasons with the checked row order. The local time strip represents entered times, not Calendar availability.
+
+Quick Ask, streaming, task, approval, connection and timetable examples in the isolated preview share views with production. Example callbacks own no IPC or read/write capability. Modal previews mask Settings, refuse image drops and yield to real approvals. Desktop motion respects application and OS preferences, hidden state and native minimization. No new dependencies, grants, provider routes or task states.
+
 ## Summoning a window and reviewing one action
 
 The desktop foreground turn scopes `open_window_assistant` to direct text with the inspection launch gates. A completed, standalone first call proposes an exact executable or the target pinned before Quick Ask took focus. Rust searches locally by process name, including hosted content, with no title reads or list sent to the provider. It refuses truncated discovery and missing or multiple matches. The shell opens the existing overlay on the selected monitor after releasing the conversation slot. The model cannot supply a handle, grant, click coordinate, action payload or substitute question in this route.

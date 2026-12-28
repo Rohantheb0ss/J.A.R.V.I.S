@@ -29,6 +29,7 @@ type Result={message:string;control?:boolean;pending?:string[];watching:boolean;
 type Notice={kind:"guide_approval";id:string;preview:string}|{kind:"dismiss"|"guide_ended"};
 export function Guide({selection,close}:{selection:Selection;close:()=>void}){
   const [review,ask]=useState<{id:string;preview:string}>();
+  const decided=useRef("");
   const [status,set]=useState("Preparing local review…");
   const visual=selection.mode==="crop";
   const [control,enableControl]=useState(false);
@@ -149,6 +150,7 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
   useEffect(()=>{
     mounted.current=true;
     const ready=listen<Notice>("guide-status",({payload})=>{
+      if(!mounted.current || (payload.kind==="guide_approval" && payload.id===decided.current))return;
       if(payload.kind==="guide_ended"){
         mounted.current=false;end(true);
         fail(approved.current?"Guide stopped. An action may have occurred. Check the window before retrying.":receipt.current||"Guide ended. Close and summon again to start a new session.");
@@ -206,10 +208,11 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
     return ()=>window.clearTimeout(timer);
   },[work,explained,auto,paused,ended,read]);
   function decide(allow:boolean){
-    if(!review)return;
+    if(!review || decided.current===review.id)return;
+    decided.current=review.id;
     ask(undefined);
     if(acting)approved.current=allow;
-    if(acting)set(allow?"Acting and verifying the result…":"Declining action…");
+    if(acting)set(allow?"Waiting for the action result…":"Declining action…");
     void invoke("guide_decide",{id:review.id,allow}).catch(fail);
   }
   const spoken = instruction ? instruction+" "+status : status;
@@ -244,12 +247,12 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
       {photo && !review && <img alt="Local crop for review" src={photo}/>}
       {review?<div className="guide-review">
         <h2>{acting?"Confirm exact action":"Approval needed"}</h2><p id="guide-permission">{review.preview}</p>
-      </div>:work?<article className="worked-step" aria-live="polite">
+      </div>:work?<article key={page?.[0]} className="worked-step" aria-live="polite">
         <h2>{work.step}</h2>
         {work.equation&&<Formula text={work.equation} ink="mint"/>}
         {explained&&<div className="step-reason"><b>Why this works</b><p>{work.message}</p></div>}
       </article>:<div role="status">
-        {instruction&&<h2>{instruction}</h2>}
+        {instruction&&<h2 key={instruction}>{instruction}</h2>}
         <p>{status}</p>
       </div>}
       {review && photo && <img alt="Local crop for review" src={photo}/>}
@@ -274,8 +277,8 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
         {photo?"Sharing this crop with ChatGPT requires separate approval.":visual?"Visual suggestion only · No verified control":control?"Read-only guidance · Review action requests a separate confirmation.":"Read-only guidance · Actions need --allow-ui-control at launch."}
       </small>}
     </section>
-    {review ? <div className="guide-controls guide-decision">
-      <button onClick={()=>decide(false)}>Deny</button>
+    {review ? <div key={review.id} className="guide-controls guide-decision">
+      <button autoFocus onClick={()=>decide(false)}>Deny</button>
       <button className="primary" onClick={()=>decide(true)}>Approve</button>
     </div> : !ended && readyToAsk && <div className="guide-controls" data-crop={!!photo}>
       <div className="guide-actions">
@@ -321,23 +324,37 @@ export function Guide({selection,close}:{selection:Selection;close:()=>void}){
 
 export function Pointer(){
   const {theme,reduced}=useOverlayDisplay();
-  const [marks,set]=useState<Mark[]>();
+  const [drawing,set]=useState<{marks:Mark[];revision:number}>();
+  const [visible,show]=useState(!document.hidden);
   useEffect(()=>{
     let version=0,alive=true;
     async function refresh(){
       const id=++version;
       const next=await invoke<Mark[]>("pointer_ink").catch(()=>undefined);
-      if(alive&&id===version)set(next);
+      if(alive&&id===version)set(next && {marks:next,revision:id});
     }
+    const visibility=()=>show(!document.hidden);
+    document.addEventListener("visibilitychange",visibility);
     const ready=listen("pointer-changed",refresh);
-    void ready.then(refresh);
-    return ()=>{alive=false;void ready.then(off=>off());};
+    void ready.then(()=>{if(alive)void refresh();});
+    return ()=>{
+      alive=false;
+      document.removeEventListener("visibilitychange",visibility);
+      void ready.then(off=>off());
+    };
   },[]);
-  if(!marks)return null;
+  if(!drawing)return null;
+  const {marks,revision}=drawing;
   const style={inset:20/window.devicePixelRatio};
-  if(!marks.length)return <div aria-hidden="true" className="live-pointer" data-theme={theme} style={style}/>;
+  if(!marks.length)return <div key={revision} aria-hidden="true" className="live-pointer" data-theme={theme}
+    data-reduced={reduced} data-paused={!visible} style={style}>
+    <svg viewBox="0 0 18 18" style={{height:Math.min(18,style.inset)}} fill="none" stroke="currentColor"
+      strokeLinecap="round" strokeLinejoin="round" strokeWidth="3">
+      <path d="M9 2V15M3 9L9 15L15 9" pathLength="1"/>
+    </svg>
+  </div>;
   return <div aria-hidden="true" className="live-strokes" style={style}>
-    <Sketch key={JSON.stringify(marks)} steps={[{label:"Selection",caption:"",marks}]} index={0} playing
+    <Sketch key={revision} steps={[{label:"Selection",caption:"",marks}]} index={0} playing={visible}
       animate={!reduced} fit/>
   </div>;
 }

@@ -72,6 +72,60 @@ fn populated() -> Workflow {
 }
 
 #[test]
+fn chrome_new_tab_search_is_scoped_and_requires_a_matching_receipt() {
+    let mut flow = Workflow::default();
+    let mut search = args("search");
+    search.value = Some("recent tech news".into());
+    assert!(search.validate().is_err());
+    search.tab = None;
+    search.validate().unwrap();
+    assert!(search.exact());
+    let cmd = flow.command(&search).unwrap();
+    assert!(cmd.get("target").is_none());
+    assert!(preview(&cmd).contains("recent tech news"));
+    assert!(preview(&cmd).contains("www.google.com"));
+    assert!(flow.guide().contains("without listing"));
+    let mut answer = json!({"status":"verified","result":{"navigated":true,"source":"https://www.google.com/search","tabState":{"tab":"t3","revision":1,"window":"w1","origin":"https://www.google.com"}}});
+    assert!(flow.observe(&search, &answer).is_err());
+    answer["result"]["queryMatched"] = json!(true);
+    answer["result"]["source"] = json!("https://www.google.com/not-search");
+    assert!(flow.observe(&search, &answer).is_err());
+    answer["result"]["source"] = json!("https://www.google.com/search");
+    // No remaining steps proposed. The results still need a verified read.
+    flow.observe(&search, &answer).unwrap();
+    let mut read = args("read");
+    read.tab = Some("t3".into());
+    assert_eq!(flow.command(&read).unwrap()["target"]["tab"], "t3");
+    assert!(
+        flow.finish("Done", false)
+            .unwrap()
+            .contains("read results on t3")
+    );
+    assert!(!flow.completed);
+    flow.tabs.get_mut("t3").unwrap()["revision"] = json!(2);
+    flow.observe(&read,&json!({"status":"verified","result":{"source":"https://www.google.com/search","document":"changed","revision":1,"elements":[]}})).unwrap();
+    assert!(
+        flow.finish("Done", false)
+            .unwrap()
+            .contains("Partial Chrome task")
+    );
+    for bad in [
+        "",
+        "  ",
+        "a\nb",
+        "https://example.org/",
+        "passcode 123456",
+        &"a".repeat(201),
+    ] {
+        search.value = Some(bad.into());
+        assert!(search.validate().is_err());
+    }
+    search.action = "open".into();
+    search.value = Some("https://example.org/?q=test".into());
+    assert!(search.validate().is_err());
+}
+
+#[test]
 fn chrome_remaining_schema_matches_runtime_operations() {
     let properties = schema();
     assert_eq!(properties["remaining"]["items"]["enum"], json!(OPS));

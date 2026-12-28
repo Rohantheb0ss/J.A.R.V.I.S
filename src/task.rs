@@ -41,12 +41,17 @@ pub(crate) enum TaskState {
     Cancelling,
     Cancelled,
     Completed,
+    Partial,
     Failed,
 }
 
 impl TaskState {
     pub(crate) fn terminal(self) -> bool {
-        matches!(self, Self::Cancelled | Self::Completed | Self::Failed)
+        self.has_result() || matches!(self, Self::Cancelled | Self::Failed)
+    }
+
+    pub(crate) fn has_result(self) -> bool {
+        matches!(self, Self::Completed | Self::Partial)
     }
 
     fn allows(self, next: Self) -> bool {
@@ -56,13 +61,13 @@ impl TaskState {
             (Queued, Running | Cancelled)
                 | (
                     Running,
-                    AwaitingApproval | Cancelling | Completed | Failed | Cancelled
+                    AwaitingApproval | Cancelling | Completed | Partial | Failed | Cancelled
                 )
                 | (
                     AwaitingApproval,
-                    Running | Cancelling | Completed | Failed | Cancelled
+                    Running | Cancelling | Completed | Partial | Failed | Cancelled
                 )
-                | (Cancelling, Completed | Failed | Cancelled)
+                | (Cancelling, Completed | Partial | Failed | Cancelled)
         )
     }
 }
@@ -769,7 +774,11 @@ impl TaskManager {
     ) -> Result<Option<TaskResult>, RequestError> {
         let state = self.shared.state.lock().unwrap();
         let record = find(&state, id)?;
-        Ok((record.status.state == TaskState::Completed).then(|| record.output.clone()))
+        Ok(record
+            .status
+            .state
+            .has_result()
+            .then(|| record.output.clone()))
     }
 
     #[cfg(feature = "desktop")]
@@ -854,6 +863,7 @@ fn find<'a>(state: &'a State, id: Option<&str>) -> Result<&'a Record, RequestErr
 
 pub(crate) enum Outcome {
     Completed,
+    Partial,
     Cancelled,
     Failed(TaskError),
 }
@@ -1173,8 +1183,9 @@ impl Reporter {
             }
             let next = match outcome {
                 Outcome::Completed if !record.output.text.trim().is_empty() => TaskState::Completed,
+                Outcome::Partial if !record.output.text.trim().is_empty() => TaskState::Partial,
                 Outcome::Cancelled => TaskState::Cancelled,
-                Outcome::Completed | Outcome::Failed(_) => {
+                Outcome::Completed | Outcome::Partial | Outcome::Failed(_) => {
                     let mut error = match outcome {
                         Outcome::Failed(error) => error,
                         _ => TaskError::new(TaskErrorKind::ProviderFailure, "The provider returned no task result."),
@@ -1186,7 +1197,7 @@ impl Reporter {
                     TaskState::Failed
                 }
             };
-            if next != TaskState::Completed {
+            if !next.has_result() {
                 record.output.text = String::new();
             }
             self.shared.transition(record, next);
@@ -1403,7 +1414,7 @@ mod tests {
         assert!(AwaitingApproval.allows(Cancelling));
         assert!(Cancelling.allows(Completed));
         assert!(!Cancelling.allows(Running));
-        for terminal in [Cancelled, Completed, Failed] {
+        for terminal in [Cancelled, Completed, Partial, Failed] {
             assert!(!terminal.allows(Queued));
             assert!(!terminal.allows(Running));
             assert!(!terminal.allows(Cancelling));

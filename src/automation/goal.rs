@@ -521,6 +521,10 @@ fn stage_result(
     }
     match outcome {
         Outcome::Cancelled => (StepState::Pending, "Stage interrupted.".into()),
+        Outcome::Partial => (
+            StepState::Uncertain,
+            "Stage incomplete. Check the verified steps.".into(),
+        ),
         Outcome::Failed(error) => (
             StepState::Failed,
             evidence(&format!("{:?}. {}", error.kind, error.message)),

@@ -958,6 +958,156 @@ async fn storage_approval_gates_real_registry_and_suppresses_repeat_scans() {
 }
 
 #[tokio::test]
+async fn paired_chrome_search_without_listing_distinguishes_partial_from_verified_results() {
+    use super::browser::live::Connection;
+    use std::io::{Read, Write};
+    struct Search;
+    impl TaskExecutor for Search {
+        async fn execute(
+            &mut self,
+            _: TaskProvider,
+            _: TaskPermissions,
+            work: &SubmitTask,
+            reporter: &Reporter,
+            signal: watch::Receiver<bool>,
+        ) -> Outcome {
+            let search = function(
+                "start",
+                "chrome_session",
+                r#"{"action":"search","tab":null,"element":null,"value":"recent technology news","remaining":["read"]}"#,
+            );
+            let read = function(
+                "results",
+                "chrome_session",
+                r#"{"action":"read","tab":"t3","element":null,"value":null,"remaining":[]}"#,
+            );
+            let mut script = vec![turn(vec![search], "")];
+            if work.instruction == "read" {
+                script.push(turn(vec![read], ""));
+                script.push(turn(vec![], "One headline."));
+            } else {
+                script.push(turn(vec![], "No result read."));
+                script.push(turn(vec![], "No result read."));
+            }
+            let mut model = mock(script);
+            let registry = registry();
+            let result = executor::run_task(
+                &mut model,
+                job(&registry, AgentLimits::default()),
+                reporter,
+                signal,
+            )
+            .await;
+            assert!(
+                model.requests[0]["instructions"]
+                    .as_str()
+                    .unwrap()
+                    .contains("without listing")
+            );
+            result
+        }
+        async fn close(self) {}
+    }
+    let (manager, worker) = TaskManager::new();
+    manager.permissions().enable();
+    manager.permissions().enable_browser();
+    let (server, key) = Connection::new().unwrap();
+    assert!(manager.permissions().attach_chrome(server));
+    let mut pipe = Connection::fixture_pipe(&key);
+    let peer = std::thread::spawn(move || {
+        let search = json!({"source":"https://www.google.com/search","navigated":true,"queryMatched":true,"tabState":{"tab":"t3","window":"w1","origin":"https://www.google.com","revision":1,"title":"Results"}});
+        for (action, data) in [
+            ("search", search.clone()),
+            ("search", search),
+            (
+                "read",
+                json!({"source":"https://www.google.com/search","document":"fixture","revision":1,"elements":[],"text":["One headline."]}),
+            ),
+        ] {
+            let mut header = [0; 4];
+            pipe.read_exact(&mut header).unwrap();
+            let mut bytes = vec![0; u32::from_le_bytes(header) as usize];
+            pipe.read_exact(&mut bytes).unwrap();
+            let req: Value = serde_json::from_slice(&bytes).unwrap();
+            assert_eq!(req["action"], action);
+            if action == "search" {
+                assert!(req.get("target").is_none());
+                assert_eq!(req["value"], "recent technology news");
+            } else {
+                assert_eq!(req["target"]["tab"], "t3");
+            }
+            let reply =
+                serde_json::to_vec(&json!({"id":req["id"],"status":"verified","result":data}))
+                    .unwrap();
+            pipe.write_all(&(reply.len() as u32).to_le_bytes()).unwrap();
+            pipe.write_all(&reply).unwrap();
+        }
+        let mut last = [0];
+        assert!(!matches!(pipe.read(&mut last), Ok(1)));
+    });
+    let client = async move {
+        let mut notices = manager.permissions().notices();
+        let mut events = manager.subscribe();
+        let mut confirmations = 0;
+        for (case, expected) in [
+            ("deny", TaskState::Partial),
+            ("stop", TaskState::Partial),
+            ("read", TaskState::Completed),
+        ] {
+            let id = manager
+                .submit_task(SubmitTask {
+                    instruction: case.into(),
+                    ..Default::default()
+                })
+                .unwrap();
+            loop {
+                tokio::select! {
+                    changed=notices.changed()=>{
+                        changed.unwrap();
+                        let Some(n)=notices.borrow_and_update().clone() else {continue};
+                        let exact=n.permission.is_none();
+                        if exact {
+                            confirmations+=1;
+                            assert!(n.summary.contains("recent technology news"));
+                            assert!(n.summary.contains("www.google.com"));
+                        }
+                        assert!(manager.permissions().decide(n.code,!exact || case!="deny"));
+                    }
+                    event=events.recv()=>{
+                        if let crate::task::TaskEventKind::State(state)=event.unwrap().kind && state.terminal(){
+                            assert_eq!(state,expected);
+                            break;
+                        }
+                    }
+                }
+            }
+            let result = manager.get_task_result(Some(id.as_str())).unwrap().unwrap();
+            if expected == TaskState::Partial {
+                assert!(
+                    manager
+                        .find_task(crate::task::TaskTarget::LatestCompleted)
+                        .is_none()
+                );
+                assert!(result.text.contains("Partial Chrome task"));
+                if case == "stop" {
+                    assert!(result.text.contains("Outstanding read"));
+                }
+            } else {
+                assert!(result.text.contains("One headline."));
+            }
+        }
+        assert_eq!(confirmations, 3);
+        manager.shutdown();
+    };
+    tokio::time::timeout(std::time::Duration::from_secs(8), async {
+        tokio::join!(client, worker.run(Search));
+    })
+    .await
+    .unwrap();
+    peer.join().unwrap();
+}
+
+#[tokio::test]
 async fn paired_chrome_task_uses_scoped_reads_exact_confirmation_and_bounded_continuation() {
     use super::browser::live::Connection;
     use std::io::{Read, Write};

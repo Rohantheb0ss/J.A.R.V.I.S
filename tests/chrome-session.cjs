@@ -113,6 +113,46 @@ test("ratings handoff is popup-only, one-use, expires and never touches a tab",a
     assert.equal(get(),null);
     assert.deepEqual(calls,[]);
 });
+test("Aether is private but search and open can start without a usable active tab", async()=>{
+    const {context,rows,chrome,calls,port}=fixture();
+    rows[0].url="chrome-extension://example/newtab.html";
+    rows[0].title="Aether · New Tab";
+    chrome.windows.getLastFocused=async()=>({id:10,focused:false});
+    const listing=await context.perform({action:"list"},port);
+    assert.equal(listing.result.activeStatus,"excluded");
+    assert.equal(listing.result.activeTab,null);
+    assert.doesNotMatch(JSON.stringify(listing),/Aether|chrome-extension:/);
+    const query="recent tech news & laptops";
+    const result=await context.perform({action:"search",value:query},port);
+    assert.equal(result.status,"verified");
+    assert.equal(result.result.source,"https://www.google.com/search");
+    assert.equal(result.result.queryMatched,true);
+    assert.equal(result.result.tabState.tab.startsWith("t"),true);
+    assert.equal(calls.length,1);
+    const url=new URL(calls[0].url);
+    assert.equal(url.origin,"https://www.google.com");
+    assert.deepEqual([...url.searchParams],[["q",query]]);
+    assert.equal(calls[0].windowId,10);
+    assert.equal(rows[0].url,"chrome-extension://example/newtab.html");
+    const other=fixture();
+    other.rows[0].url="chrome://newtab/";
+    assert.equal((await other.context.perform({action:"open",value:"https://example.org/"},other.port)).status,"verified");
+    assert.equal(other.calls.length,1);
+});
+
+test("search is a bounded new-tab action and never verifies a different query or private window", async()=>{
+    const {context,rows,chrome,calls,port}=fixture();
+    for(const value of ["","  ","x".repeat(201),"password 123456","https://example.org/path","a\nb"])
+        assert.equal((await context.perform({action:"search",value},port)).status,"restricted");
+    assert.equal((await context.perform({action:"open",value:"https://example.org/?q=test"},port)).status,"restricted");
+    chrome.windows.getLastFocused=async()=>({id:10,incognito:true});
+    assert.equal((await context.perform({action:"search",value:"news"},port)).status,"restricted");
+    assert.equal(calls.length,0);
+    chrome.windows.getLastFocused=async()=>({id:10});
+    chrome.tabs.get=async id=>({...rows.find(t=>t.id===id),url:"https://www.google.com/search?q=other"});
+    assert.equal((await context.perform({action:"search",value:"news"},port)).status,"redirect");
+    assert.equal(calls.length,1);
+});
 test("an excluded active tab reveals neither its title nor its URL",async()=>{
     const {context,rows,port}=fixture();
     rows[0].active=false;
@@ -203,4 +243,28 @@ test("PDF requires Save As, matching source, completion, actual path and size",a
     assert.equal((await context.download(request,port)).status,"interrupted");
     assert.equal(cancelled,2);
     assert.equal((await context.download({control:{href:"https://example.org/x.exe"}},port)).status,"restricted");
+});
+
+test("a disconnected Chrome session cannot publish a pending navigation into a new pairing", async()=>{
+    const {context,chrome,port,calls}=fixture();
+    chrome.windows.getLastFocused=async()=>{
+        // The fixture swaps the paired port after the tab is opened but before readback.
+        if (calls.length) vm.runInContext("paired = {}",context);
+        return {id:10};
+    };
+    const reply=await context.perform({action:"open",value:"https://example.org/new"},port);
+    assert.equal(calls.length,1);
+    assert.equal(reply.status,"unknown");
+    assert.equal(vm.runInContext("tabs.size",context),0);
+});
+
+test("a tab listing that finishes after disconnect leaves the next pairing empty", async()=>{
+    const {context,chrome,port,rows}=fixture();
+    chrome.tabs.query=async()=>{
+        vm.runInContext("paired = {}",context);
+        return rows;
+    };
+    const reply=await context.perform({action:"list"},port);
+    assert.equal(reply.status,"unknown");
+    assert.equal(vm.runInContext("tabs.size",context),0);
 });

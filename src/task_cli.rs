@@ -303,6 +303,12 @@ pub(crate) async fn one_task(manager: &TaskManager, work: SubmitTask) -> Result<
             }
             return match status.state {
                 TaskState::Completed => print_result(manager, Some(id.as_str())),
+                TaskState::Partial => {
+                    print_result(manager, Some(id.as_str()))?;
+                    Err(Error::Setup(
+                        "Task partially completed. Check the verified steps.".into(),
+                    ))
+                }
                 TaskState::Cancelled => Err(Error::Cancelled),
                 TaskState::Failed => {
                     let failure = status.error.expect("failed task has an error");
@@ -1685,6 +1691,7 @@ fn show_event(
 fn print_terminal_state(id: &TaskId, state: TaskState) {
     let label = match state {
         TaskState::Completed => "Task completed.",
+        TaskState::Partial => "Task partially completed.",
         TaskState::Cancelled => "Task cancelled.",
         _ => "Task failed.",
     };

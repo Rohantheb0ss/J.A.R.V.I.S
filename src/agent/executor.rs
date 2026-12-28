@@ -155,6 +155,7 @@ pub(super) async fn run_task(
         .for_task(signal.clone())
         .with_reporter(reporter);
     let permissions = reporter.permission_scope().0;
+    let paired = registry.paired_mode();
     let memory = reporter
         .memory()
         .filter(|_| !permissions.browser_enabled() && !permissions.visual_enabled());
@@ -182,6 +183,9 @@ pub(super) async fn run_task(
         cancelled(&mut signal),
     )
     .await;
+    // A summary can describe a blocked task. Only the local workflow can
+    // confirm completion, even when the model's final text says otherwise.
+    let partial = paired && !registry.chrome_flow.lock().unwrap().completed;
     if !registry.is_goal()
         && let Some(memory) = memory
     {
@@ -200,6 +204,7 @@ pub(super) async fn run_task(
                 .iter()
                 .all(|(_, status)| *status == "verified");
         let status = match &report.result {
+            Ok(_) if partial => "Incomplete",
             Ok(_) => "Completed",
             Err(Stop::Cancelled) => "Cancelled",
             Err(_) => "Incomplete",
@@ -234,7 +239,11 @@ pub(super) async fn run_task(
     match report.result {
         Ok(answer) => {
             reporter.answer(&answer);
-            Outcome::Completed
+            if partial {
+                Outcome::Partial
+            } else {
+                Outcome::Completed
+            }
         }
         Err(Stop::Cancelled) => Outcome::Cancelled,
         Err(stop) => {

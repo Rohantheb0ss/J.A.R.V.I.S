@@ -61,10 +61,12 @@ function describeTab(tab, focused) {
         title:(tab.title || "").replace(/[\u0000-\u001f\u202a-\u202e\u2066-\u2069]/g," ").slice(0,90)};
 }
 
-async function listing() {
+async function listing(port) {
     const last = await chrome.windows.getLastFocused({windowTypes:["normal"]}).catch(()=>null);
+    if (paired !== port) return unknown;
     const focused = last?.id;
     const all = await chrome.tabs.query({windowType:"normal"});
+    if (paired !== port) return unknown;
     const rows = [];
     let partial = false;
     all.sort((a,b)=>Number(b.active && b.windowId===focused) - Number(a.active && a.windowId===focused));
@@ -106,15 +108,28 @@ async function target(row) {
     return tab;
 }
 
-async function afterNavigation(id, expected, previousRevision, port) {
+const searchPage = "https://www.google.com/search";
+async function afterNavigation(id, expected, previousRevision, port, query) {
     for (let attempt=0; attempt<50 && paired===port; attempt++) {
         await delay(140);
+        if (paired !== port) return unknown;
         const tab = await chrome.tabs.get(id).catch(()=>null);
         if (!tab || tab.incognito) return unknown;
         if (tab.status !== "complete" || tab.pendingUrl || tabs.get(id)?.revision === previousRevision) continue;
-        if (tab.url !== expected || !originOf(tab)) return {status:"redirect"};
+        if (!originOf(tab)) return {status:"redirect"};
+        if (query !== undefined) {
+            // Google can append its own parameters. Require the same endpoint
+            // and exactly the approved query. Keep query strings out of source.
+            const u = new URL(tab.url);
+            const terms = u.searchParams.getAll("q");
+            if (u.origin + u.pathname !== searchPage || terms.length !== 1 || terms[0] !== query || u.hash)
+                return {status:"redirect"};
+        } else if (tab.url !== expected) return {status:"redirect"};
         const focused = (await chrome.windows.getLastFocused({windowTypes:["normal"]})).id;
-        return verified({navigated:true, source:expected, tabState:describeTab(tab,focused)});
+        if (paired !== port) return unknown;
+        const tabState = describeTab(tab,focused);
+        return query === undefined ? verified({navigated:true, source:expected, tabState}) :
+            verified({navigated:true, source:searchPage, queryMatched:true, tabState});
     }
     return unknown;
 }
@@ -155,13 +170,21 @@ async function perform(request,port) {
         rating = {port, label:value, id:crypto.randomUUID(), until:Date.now()+120000};
         return verified({prepared:true});
     }
-    if (action === "list") return listing();
-    if (action === "open") {
-        if (!originOf({url:value}) || /[?#]/.test(value)) return restricted;
+    if (action === "list") return listing(port);
+    if (action === "open" || action === "search") {
+        let destination = value;
+        if (action === "search") {
+            if (typeof value !== "string" || !value.trim() || new TextEncoder().encode(value).length > 200 ||
+                secret.test(value) || /:\/\/|[@\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069]/.test(value) ||
+                request.target || request.control) return restricted;
+            const url = new URL(searchPage);
+            url.searchParams.set("q",value);
+            destination = url.href;
+        } else if (!originOf({url:value}) || /[?#]/.test(value)) return restricted;
         const normal = await chrome.windows.getLastFocused({windowTypes:["normal"]});
-        if (normal.incognito || paired !== port) return restricted;
-        const tab = await chrome.tabs.create({windowId:normal.id,url:value,active:true});
-        return afterNavigation(tab.id,new URL(value).href,-1,port);
+        if (!Number.isInteger(normal?.id) || normal.id < 0 || normal.incognito || paired !== port) return restricted;
+        const tab = await chrome.tabs.create({windowId:normal.id,url:destination,active:true});
+        return afterNavigation(tab.id,new URL(destination).href,-1,port,action === "search" ? value : undefined);
     }
     const tab = await target(request.target);
     if (!tab) return {status:"tab_stale"};

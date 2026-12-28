@@ -393,7 +393,7 @@ async fn execute(
                 if let Some(answer) = flow.finish(&done.answer, turns_left > 1 && calls_left > 0) {
                     return Ok(answer);
                 }
-                input.push(json!({"role":"developer","content":"Complete outstanding approved Chrome steps for the original request. If blocked, report partial results."}));
+                input.push(json!({"role":"developer","content":"Finish the outstanding Chrome objective. For new research or sites, search or open in a fresh tab even if no eligible active tab exists. Never substitute a different tab for a current-page request. If blocked, report partial results."}));
                 continue;
             }
             return if done.answer.trim().is_empty() {

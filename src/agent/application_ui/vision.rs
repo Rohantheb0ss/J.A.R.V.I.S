@@ -98,6 +98,8 @@ pub(super) fn sensitive_label(value: &str) -> bool {
             "cardholder",
             "cardexpir",
             "paymentdetails",
+            "paymentmethod",
+            "cardsecurity",
             "ccnumber",
             "cccsc",
             "cvv",
@@ -108,6 +110,15 @@ pub(super) fn sensitive_label(value: &str) -> bool {
 }
 
 pub(super) fn check_apps(target: &InspectionTarget) -> ToolResult<()> {
+    let mut affinity = 0;
+    let frame = target.frame().window()?;
+    if unsafe {
+        windows_sys::Win32::UI::WindowsAndMessaging::GetWindowDisplayAffinity(frame, &mut affinity)
+    } == 0
+        || affinity != 0
+    {
+        return Err(PRIVATE);
+    }
     for window in [target.frame(), target.content()?] {
         if window.app_name().is_none_or(|name| sensitive_app(&name)) {
             return Err(PRIVATE);

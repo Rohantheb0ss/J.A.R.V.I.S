@@ -65,7 +65,7 @@ enum Action {
         allow_ui_inspection: bool,
         #[arg(long, requires = "allow_ui_inspection")]
         allow_window_vision: bool,
-        /// Allow exact, locally confirmed native actions in the desktop overlay
+        /// Allow exact, locally confirmed native actions in main chat and the desktop overlay
         #[arg(long, requires = "allow_ui_inspection")]
         allow_ui_control: bool,
         #[arg(long)]

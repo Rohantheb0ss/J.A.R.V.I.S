@@ -309,6 +309,7 @@ impl Turn<'_> {
         let mut result = tokio::time::timeout(
             self.timeout,
             self.session.registry.blocking(Some(lease), move |cancel| {
+                vision::check_apps(&target)?;
                 let mut pending = refs.lock().unwrap().clone();
                 let result =
                     helper::tree(&target, args, grant, &mut pending, false, &cancel, deadline)?;
@@ -677,12 +678,12 @@ impl Reader<'_> {
         let name = if root || matches!(role, 50004 | 50030) {
             None
         } else {
-            label(self.probe(|| item.name())?)
+            label(self.probe(|| item.name())?)?
         };
         let automation_id = if root {
             None
         } else {
-            label(self.probe(|| item.automation_id())?)
+            label(self.probe(|| item.automation_id())?)?
         };
         let bounds = self.probe(|| item.bounds())?;
         let mut patterns = Vec::new();
@@ -724,13 +725,13 @@ impl Reader<'_> {
     }
 }
 
-fn label(value: String) -> Option<String> {
+fn label(value: String) -> ToolResult<Option<String>> {
     if value.trim().is_empty() {
-        None
-    } else if looks_sensitive(&value) {
-        Some("[withheld]".into())
+        Ok(None)
+    } else if vision::sensitive_label(&value) {
+        Err(vision::PRIVATE)
     } else {
-        Some(safe_text(&value).replace(['\n', '\t'], " "))
+        Ok(Some(safe_text(&value).replace(['\n', '\t'], " ")))
     }
 }
 
@@ -932,6 +933,11 @@ mod tests {
         let protected = client.window(password).unwrap();
         assert!(protected.password().unwrap());
         assert!(!reader().eligible(&protected).unwrap());
+        assert!(matches!(
+            vision::check_controls(&client, &reader(), &client.window(hwnd).unwrap()),
+            Err(ToolError::Unsupported(_))
+        ));
+        assert!(label("Enter your PIN".into()).is_err());
         let mut args: Args = arguments(r#"{"window_id":"window-1","max_nodes":64}"#).unwrap();
         let mut refs = References::default();
         let mut inspect = |args: &Args| {

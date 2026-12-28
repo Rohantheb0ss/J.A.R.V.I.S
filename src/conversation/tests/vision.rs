@@ -1,6 +1,161 @@
 use super::*;
 use crate::agent::visual::TEST_DESKTOP;
 
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn gui_desktop_is_requestable_only_on_main_turns_and_cannot_mix_with_tasks() {
+    let (manager, _worker) = TaskManager::new();
+    let broker = manager.permissions();
+    let actions = actions(&manager);
+    let mut session = Session::new(&Config::default());
+    session.allow_gui_ui();
+    assert!(!session.ui_enabled(broker));
+    assert!(broker.begin_gui_ui(true, false, Default::default()));
+    assert!(session.ui_enabled(broker));
+
+    let inspect = || {
+        let mut call = call(
+            "inspect",
+            "inspect_window",
+            json!({"window_id":"window-999"}),
+        );
+        call.namespace = Some(crate::chatgpt::NAMESPACE.into());
+        call
+    };
+    let mut model = fixture([
+        completion(
+            "",
+            vec![
+                inspect(),
+                call(
+                    "task",
+                    "submit_task",
+                    json!({"instruction":"Unrelated task"}),
+                ),
+            ],
+        ),
+        completion("private result", vec![]),
+    ]);
+    let mut history = History::new(4);
+    let request = |message| Request {
+        model: "gpt-6.2-sol",
+        effort: Some("medium"),
+        message,
+        direct_input: true,
+        limits: AgentLimits::default(),
+        skills: None,
+        web: None,
+        documents: None,
+        application_ui: session.application_ui.as_ref(),
+        google: None,
+    };
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::desktop::with_diagram_fixture(tx, async {
+        let answer = respond(
+            &mut model,
+            &actions,
+            request("Inspect the fixture"),
+            &mut history,
+            actions.begin_turn(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+        assert_eq!(answer.text, "private result");
+    })
+    .await;
+    let tools = &model.requests[0]["tools"];
+    let names = |namespace: &Value, name: &str| {
+        namespace["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|tool| tool["name"] == name)
+    };
+    for tool in [
+        "submit_task",
+        "list_tasks",
+        "propose_read_only_workflow",
+        "draw_explanation",
+    ] {
+        assert!(names(&tools[0], tool), "{tool}");
+    }
+    // The optimized desktop defers record-specific commands until a task exists.
+    assert!(!names(&tools[0], "replace_task"));
+    assert!(names(&tools[1], "inspect_window"));
+    assert!(!names(&tools[1], "interact_window"));
+    assert!(!names(&tools[1], "inspect_window_image"));
+    assert!(
+        model.requests[0]["instructions"]
+            .as_str()
+            .unwrap()
+            .contains("interact_window")
+    );
+    let routed = &model.requests[1];
+    assert_eq!(routed["tools"].as_array().unwrap().len(), 1);
+    assert!(names(&routed["tools"][0], "inspect_window"));
+    assert!(routed["input"].to_string().contains("permission_denied"));
+    assert!(manager.recent_tasks(1).is_empty());
+    assert!(
+        !json!(history.context().0)
+            .to_string()
+            .contains("private result")
+    );
+
+    // A task result cannot pivot to UI inspection, including a forged call
+    // after the Windows namespace has been removed.
+    let mut task = fixture([
+        completion("", vec![call("tasks", "list_tasks", json!({}))]),
+        completion("", vec![inspect()]),
+        completion("No tasks.", vec![]),
+    ]);
+    respond(
+        &mut task,
+        &actions,
+        request("List tasks"),
+        &mut history,
+        actions.begin_turn(),
+        |_| {},
+    )
+    .await
+    .unwrap();
+    assert_eq!(task.requests[1]["tools"].as_array().unwrap().len(), 1);
+    assert!(!names(&task.requests[1]["tools"][0], "inspect_window"));
+    assert!(
+        task.requests[2]["input"]
+            .to_string()
+            .contains("permission_denied")
+    );
+    assert!(json!(history.context().0).to_string().contains("No tasks."));
+    manager
+        .submit_task(crate::task::SubmitTask {
+            instruction: "Check memory".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let mut follow = fixture([completion("One task.", vec![])]);
+    let (tx, _rx) = tokio::sync::mpsc::unbounded_channel();
+    crate::desktop::with_diagram_fixture(tx, async {
+        respond(
+            &mut follow,
+            &actions,
+            request("Which task?"),
+            &mut history,
+            actions.begin_turn(),
+            |_| {},
+        )
+        .await
+        .unwrap();
+    })
+    .await;
+    assert!(names(&follow.requests[0]["tools"][0], "replace_task"));
+    broker.end_guidance(false);
+    assert!(!session.ui_enabled(broker));
+    assert!(broker.begin_guidance(false));
+    assert!(!session.ui_enabled(broker));
+    broker.end_guidance(false);
+}
+
 #[tokio::test]
 async fn desktop_limits_and_duplicate_ids_have_distinct_stops_without_dispatch() {
     for (rounds, calls, id, reason) in [

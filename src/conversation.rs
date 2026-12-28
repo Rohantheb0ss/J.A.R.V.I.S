@@ -30,6 +30,8 @@ pub(crate) struct Session {
     web: web::Web,
     documents: documents::Documents,
     application_ui: Option<application_ui::Session>,
+    #[cfg(feature = "desktop")]
+    gui_ui: bool,
     productivity: bool,
     #[cfg(feature = "desktop")]
     paired_workspace: Option<crate::permissions::Permissions>,
@@ -122,6 +124,19 @@ impl Session {
         self.application_ui = Some(session);
     }
 
+    #[cfg(feature = "desktop")]
+    pub(crate) fn allow_gui_ui(&mut self) {
+        self.allow_application_ui(crate::agent::WindowsAccess::Detailed, None);
+        self.gui_ui = true;
+    }
+
+    // Quick Ask shares the GUI session. Only a main-window request can have
+    // the broker's short-lived GUI route, even with an inspection grant.
+    #[cfg(feature = "desktop")]
+    fn ui_enabled(&self, permissions: &crate::permissions::Permissions) -> bool {
+        !self.gui_ui || permissions.gui_ui_active()
+    }
+
     pub(crate) fn clear_history(&mut self) {
         self.history = History::new(self.history.max_entries);
         self.documents.clear();
@@ -147,6 +162,8 @@ impl Session {
             web: web::Web::default(),
             documents: documents::Documents::default(),
             application_ui: None,
+            #[cfg(feature = "desktop")]
+            gui_ui: false,
             productivity: false,
             #[cfg(feature = "desktop")]
             paired_workspace: None,
@@ -298,6 +315,8 @@ impl Session {
         };
         validate_message(message)?;
         let turn = actions.begin_turn();
+        #[cfg(feature = "desktop")]
+        let ui_enabled = self.ui_enabled(actions.manager.permissions());
         if self.client.is_none() {
             self.client = Some(chatgpt::Client::new(config)?);
         }
@@ -338,11 +357,12 @@ impl Session {
                 result = session.models() => result?,
             };
             let selected = chatgpt::selection(&catalog, config.chatgpt.model.as_deref(), effort)?;
-            if let Some(ui) = &mut self.application_ui {
-                ui.image_input = selected.image_input;
-            }
             self.image_input = selected.image_input;
             self.model = Some(selected.model.clone());
+        }
+        // Guide may have selected this session's model before the first chat.
+        if let Some(ui) = &mut self.application_ui {
+            ui.image_input = self.image_input;
         }
         let selected = self.model.as_deref().expect("selected model");
         if !images.is_empty() {
@@ -388,6 +408,9 @@ impl Session {
             self.history.workflow_checkpoint = checkpoint;
         }
         let response = {
+            let application_ui = self.application_ui.as_ref();
+            #[cfg(feature = "desktop")]
+            let application_ui = application_ui.filter(|_| ui_enabled);
             let response = respond(
                 &mut session,
                 actions,
@@ -400,7 +423,7 @@ impl Session {
                     skills: Some(&config.skills),
                     web: Some(&self.web),
                     documents: Some(&self.documents),
-                    application_ui: self.application_ui.as_ref(),
+                    application_ui,
                     google,
                 },
                 &mut self.history,
@@ -509,9 +532,15 @@ async fn respond(
 
     validate_message(request.message)?;
     let scope = actions.capabilities();
+    let permissions = actions.manager.permissions();
+    let foreground_ui = request.direct_input && request.application_ui.is_some();
+    #[cfg(feature = "desktop")]
+    let dedicated_ui = foreground_ui && !permissions.gui_ui_active();
+    #[cfg(not(feature = "desktop"))]
+    let dedicated_ui = foreground_ui;
     let mut tools = tool_definitions(scope);
     #[cfg(feature = "desktop")]
-    let illustrate = request.direct_input && request.application_ui.is_none() && {
+    let illustrate = request.direct_input && !dedicated_ui && {
         if let Some(tool) = crate::desktop::diagram::definition() {
             tools[0]["tools"]
                 .as_array_mut()
@@ -523,7 +552,7 @@ async fn respond(
         }
     };
     #[cfg(feature = "desktop")]
-    let screen = request.direct_input && request.application_ui.is_none() && {
+    let screen = request.direct_input && !dedicated_ui && {
         if let Some(tool) = crate::desktop::screen::definition() {
             tools[0]["tools"]
                 .as_array_mut()
@@ -537,10 +566,9 @@ async fn respond(
     let mut instructions = scope.model_instructions();
     #[cfg(feature = "desktop")]
     if screen {
-        instructions.push_str(" Use open_window_assistant alone for live desktop help or action review, including Calculator walkthroughs even when Chrome is paired. It opens local review only. Never infer permission or claim completion.");
+        instructions.push_str(" Use open_window_assistant alone for a guided walkthrough, including when Chrome is paired. If direct Windows tools are available, use those for requested inspection or execution. It opens local review only. Never infer permission or claim completion.");
     }
     instructions.push_str("\nKeep task IDs internal.");
-    let permissions = actions.manager.permissions();
     let mut ui = request
         .application_ui
         .filter(|_| request.direct_input)
@@ -559,12 +587,11 @@ async fn respond(
     let mut desktop = desktop::Workflow::default();
     let mut reminded = false;
     let mut correction = None;
-    let foreground_ui = request.direct_input && request.application_ui.is_some();
     let checkpoint = request
         .direct_input
         .then(|| history.workflow_checkpoint.take())
         .flatten();
-    let planning = request.direct_input && !foreground_ui && !scope.browser && !scope.visual;
+    let planning = request.direct_input && !dedicated_ui && !scope.browser && !scope.visual;
     let detailed = scope.windows_access.detailed();
     if planning {
         tools[0]["tools"]
@@ -572,7 +599,7 @@ async fn respond(
             .expect("task tools")
             .push(proposal::definition(detailed, scope.runtime_files));
     }
-    if foreground_ui {
+    if dedicated_ui {
         // No conversational delegation is available in this mode. Do not
         // simultaneously ask the model to delegate every multistep request.
         instructions = format!(
@@ -593,8 +620,10 @@ async fn respond(
             .as_array_mut()
             .expect("tool namespaces")
             .push(ui.definitions());
-        instructions.push('\n');
-        instructions.push_str(&ui.guide());
+        if dedicated_ui {
+            instructions.push('\n');
+            instructions.push_str(&ui.guide());
+        }
     } else if foreground_ui {
         instructions.push_str("\nForeground window tools are currently unavailable while another task owns the local broker or the session is closed. Explain this for desktop requests. Background tasks cannot inspect application controls or capture their images.");
     }
@@ -759,7 +788,7 @@ async fn respond(
     let notebook = history
         .notebook
         .as_ref()
-        .filter(|_| request.direct_input && !scope.browser && !scope.visual && !foreground_ui);
+        .filter(|_| request.direct_input && !scope.browser && !scope.visual && !dedicated_ui);
     #[cfg(not(feature = "desktop"))]
     let notebook: Option<&([u8; 32], crate::memory::Memory)> = None;
     // A plain turn can never fit more history than this, even before JSON
@@ -857,6 +886,10 @@ async fn respond(
     let benchmark = crate::agent::benchmark_enabled();
     let mut pending_delivery = Vec::new();
     let base_len = instructions.len();
+    if !dedicated_ui && let Some(ui) = &ui {
+        instructions.push_str("\nFor app inspection or control, start with foreground Windows tools alone. Never delegate those requests. Use the separate Guide for showing where to click without acting. ");
+        instructions.push_str(&ui.guide());
+    }
     if planning {
         instructions.push_str(PLANNING_GUIDE);
     }
@@ -1228,6 +1261,20 @@ async fn respond(
                 .expect("task tools")
                 .retain(|tool| tool["name"] != proposal::TOOL);
         }
+        // The GUI has several independent routes. An unrelated task result or
+        // skill must not turn into a request for desktop access in a later round.
+        if round == 0
+            && !dedicated_ui
+            && ui.is_some()
+            && !done.calls.iter().any(application_ui::is_call)
+        {
+            ui = None;
+            instructions.truncate(base_len);
+            tools
+                .as_array_mut()
+                .expect("tool namespaces")
+                .retain(|namespace| namespace["name"] != crate::chatgpt::NAMESPACE);
+        }
         if done.calls.is_empty() {
             // At most one correction, only with room for an operation and report.
             // Do not replay a mutation or turn a premature answer into a new objective.
@@ -1303,6 +1350,7 @@ async fn respond(
                 answer.push_str(&desktop.steps.join("\n"));
             }
             if ui_only {
+                history.desktop_continuation = None;
                 history.keep_desktop(&desktop);
             } else if !google_only {
                 let entry = if document_only {
@@ -1537,6 +1585,14 @@ async fn respond(
         if ui_only && done.calls.iter().any(application_ui::is_action) {
             let text = if let [call] = done.calls.as_slice() {
                 let window = ui.as_mut().expect("Windows turn");
+                // Cancellation can drop this future during approval or inside
+                // a native call. A later explicit request must check the effect.
+                #[cfg(feature = "desktop")]
+                if !dedicated_ui && let Some(id) = window.bound_window() {
+                    let objective =
+                        desktop::original_objective(prior_desktop.as_ref(), id, request.message);
+                    history.desktop_continuation = Some(desktop.interrupted(objective, id));
+                }
                 match window.interact(call).await {
                     Ok(receipt) => receipt,
                     Err(reason)
@@ -1575,9 +1631,26 @@ async fn respond(
             };
             if application_ui::verified_action(&text) {
                 let window = ui.as_mut().expect("Windows turn");
+                // Record the verified readback before the next inspection can
+                // block or be interrupted. Only validated verbs reach progress.
+                if let Ok((op, remaining)) = application_ui::Turn::action_steps(&done.calls[0]) {
+                    desktop.verified(text.clone(), op, remaining);
+                    #[cfg(feature = "desktop")]
+                    if let Some(control) = permissions.gui_control() {
+                        control.progress(&desktop.progress());
+                        if let Some(id) = window.bound_window() {
+                            let objective = desktop::original_objective(
+                                prior_desktop.as_ref(),
+                                id,
+                                request.message,
+                            );
+                            history.desktop_continuation =
+                                Some(desktop.continuation(objective, id));
+                        }
+                    }
+                }
                 match window.inspect_after_action(&done.calls[0]).await {
-                    Ok((mut observation, op, remaining)) => {
-                        desktop.verified(text.clone(), op, remaining);
+                    Ok((mut observation, op, _)) => {
                         input.extend(done.items);
                         desktop.observe(&mut input, &done.calls[0].id, &mut observation, Some(op));
                         input.push(json!({"type":"function_call_output","call_id":done.calls[0].id,"output":json!({"verified_step":text,"fresh_inspection":observation}).to_string()}));
@@ -1585,11 +1658,6 @@ async fn respond(
                         continue;
                     }
                     Err(error) => {
-                        if let Ok((op, remaining)) =
-                            application_ui::Turn::action_steps(&done.calls[0])
-                        {
-                            desktop.verified(text.clone(), op, remaining);
-                        }
                         if let Some(id) = window.bound_window() {
                             history.desktop_continuation = Some(desktop.continuation(
                                 desktop::original_objective(
@@ -1773,7 +1841,7 @@ async fn respond(
                         .response()
                     }
                 }
-                Some("submit_task" | "replace_task") if foreground_ui => interaction::Fault(
+                Some("submit_task" | "replace_task") if dedicated_ui => interaction::Fault(
                     "foreground_desktop_required", "Use foreground tools for application work. Explicit independent tasks can use /task.",
                 ).response(),
                 #[cfg(feature="desktop")]
@@ -1851,7 +1919,7 @@ fn json_bytes(value: &impl serde::Serialize) -> usize {
         .len()
 }
 
-fn action_name(call: &chatgpt::FunctionCall) -> Option<&str> {
+pub(crate) fn action_name(call: &chatgpt::FunctionCall) -> Option<&str> {
     match call.namespace.as_deref() {
         Some(NAMESPACE) | None => Some(
             call.name

@@ -395,7 +395,7 @@ impl QuickFeed {
                 if self.finished || self.task.as_ref() != Some(id) {
                     return false;
                 }
-                self.finished = matches!(*state, "completed" | "cancelled" | "failed");
+                self.finished = matches!(*state, "completed" | "partial" | "cancelled" | "failed");
                 true
             }
             _ => false,
@@ -414,6 +414,23 @@ fn routed(label: &str, input: Input) -> Result<Input, String> {
         ("quick", Input::Cancel) => Ok(Input::Cancel),
         _ => Err("Unavailable in Quick Ask".into()),
     }
+}
+
+// Raw IPC avoids base64 expansion in the webview. Only an explicit main-window
+// action may submit a recording, never an assistant tool or Quick Ask.
+#[tauri::command]
+fn analyze_video(
+    window: WebviewWindow,
+    link: tauri::State<'_, Link>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<(), &'static str> {
+    let tauri::ipc::InvokeBody::Raw(body) = request.body() else {
+        return Err("Expected a video.");
+    };
+    let recording = video::Recording::parse(window.label(), body)?;
+    link.0
+        .try_send(Input::Video(recording))
+        .map_err(|_| "Assistant busy.")
 }
 
 #[tauri::command]
@@ -567,6 +584,7 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
         .setup(|app| Ok(quick::init(app)?))
         .invoke_handler(tauri::generate_handler![
             dispatch,
+            analyze_video,
             speech::dictate,
             speech::dictation_ready,
             speech::dictation_control,

@@ -490,6 +490,8 @@ struct PendingRequest {
     web: bool,
     google: bool,
     application_ui: bool,
+    #[cfg(feature = "desktop")]
+    ui_action: bool,
 }
 
 enum Foreground<'a> {
@@ -517,6 +519,8 @@ struct State {
     browser: bool,
     chrome: Option<Arc<crate::agent::browser::live::Connection>>,
     guiding: bool,
+    #[cfg(feature = "desktop")]
+    gui: Option<Arc<crate::desktop::takeover::Control>>,
     visual: bool,
     application_ui: bool,
     ui_control: bool,
@@ -557,7 +561,11 @@ pub(crate) struct ControlReview<'a>(&'a Permissions);
 impl Drop for ControlReview<'_> {
     fn drop(&mut self) {
         self.0.cancel_ui_turn();
-        self.0.state.lock().unwrap().ui_control = false;
+        let mut state = self.0.state.lock().unwrap();
+        state.ui_control = false;
+        if let Some(control) = state.gui.take() {
+            control.cancel();
+        }
     }
 }
 
@@ -576,6 +584,15 @@ pub(crate) struct Request {
 
 impl State {
     fn available(&self, capability: Capability) -> bool {
+        // A main-chat turn can request UI inspection independently of file access.
+        #[cfg(feature = "desktop")]
+        if capability == Capability::ApplicationUi && self.gui.is_some() && !self.guiding {
+            return !self.closed
+                && self.application_ui
+                && !self.web
+                && !self.browser
+                && !self.visual;
+        }
         // Keep the paired transport alive, but never combine its tools with a guide.
         if self.guiding {
             return self.enabled
@@ -857,7 +874,67 @@ impl Permissions {
     }
 
     #[cfg(feature = "desktop")]
+    pub(crate) fn begin_gui_ui(
+        &self,
+        control: bool,
+        vision: bool,
+        notify: Arc<tokio::sync::Notify>,
+    ) -> bool {
+        let mut state = self.state.lock().unwrap();
+        if state.closed
+            || state.active.is_some()
+            || state.pending.is_some()
+            || state.application_ui
+            || state.guiding
+            || state.browser
+            || state.visual
+            || state.mutations
+            || state.web
+        {
+            return false;
+        }
+        state.gui = Some(Arc::new(crate::desktop::takeover::Control::new(notify)));
+        state.application_ui = true;
+        state.ui_control = control;
+        state.window_vision = vision;
+        true
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn gui_ui_active(&self) -> bool {
+        let state = self.state.lock().unwrap();
+        state.gui.is_some() && !state.guiding
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn gui_control(&self) -> Option<Arc<crate::desktop::takeover::Control>> {
+        self.state.lock().unwrap().gui.clone()
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn desktop_pending(&self, code: u64) -> Option<bool> {
+        if !self.foreground_pending(code) {
+            return None;
+        }
+        let state = self.state.lock().unwrap();
+        let p = state.pending.as_ref()?;
+        (!state.guiding
+            && state.gui.is_some()
+            && state.available(Capability::ApplicationUi)
+            && state.owns(&TaskId::local_access())
+            && p.code == code
+            && p.application_ui
+            && (!p.ui_action || state.ui_control)
+            && p.lease.loss().is_none()
+            && p.dependencies.iter().all(|l| l.loss().is_none()))
+        .then_some(p.ui_action)
+    }
+
+    #[cfg(feature = "desktop")]
     pub(crate) fn guide_pending(&self, code: u64) -> bool {
+        if !self.foreground_pending(code) {
+            return false;
+        }
         let state = self.state.lock().unwrap();
         !state.closed
             && state.application_ui
@@ -866,6 +943,22 @@ impl Permissions {
                 .pending
                 .as_ref()
                 .is_some_and(|p| p.code == code && p.application_ui && p.lease.loss().is_none())
+    }
+
+    #[cfg(feature = "desktop")]
+    pub(crate) fn decide_guide(&self, code: u64, allow: bool) -> bool {
+        if !self.guide_pending(code) {
+            return false;
+        }
+        // A review has its own detector. Ordinary questions and crops never arm one.
+        if allow
+            && let Some(control) = self.gui_control()
+            && (!control.waiting() || !control.arm())
+        {
+            self.decide(code, false);
+            return false;
+        }
+        self.decide(code, allow)
     }
 
     #[cfg(feature = "desktop")]
@@ -896,6 +989,7 @@ impl Permissions {
         self.cancel_ui_turn();
         let mut state = self.state.lock().unwrap();
         state.guiding = false;
+        state.gui = None;
         state.ui_control = false;
         state.enabled = (state.browser || enabled) && !state.closed;
         state.application_ui = false;
@@ -928,6 +1022,9 @@ impl Permissions {
         {
             return None;
         }
+        state.gui = Some(Arc::new(crate::desktop::takeover::Control::new(
+            Default::default(),
+        )));
         state.ui_control = true;
         Some(ControlReview(self))
     }
@@ -1089,6 +1186,14 @@ impl Permissions {
                 web: matches!(scope, Foreground::Web),
                 google,
                 application_ui: matches!(scope, Foreground::Ui { .. }),
+                #[cfg(feature = "desktop")]
+                ui_action: matches!(
+                    scope,
+                    Foreground::Ui {
+                        purpose: UiPurpose::Control,
+                        ..
+                    }
+                ),
             });
             ActionConfirmation {
                 manager: self,
@@ -1468,6 +1573,8 @@ impl Permissions {
             web: false,
             google: false,
             application_ui: false,
+            #[cfg(feature = "desktop")]
+            ui_action: false,
         });
         Some(ActionConfirmation {
             manager: self,
@@ -1516,6 +1623,14 @@ impl Permissions {
     pub(crate) fn decide(&self, code: u64, allow: bool) -> bool {
         let state = self.state.lock().unwrap();
         state.pending.as_ref().is_some_and(|p| {
+            #[cfg(feature = "desktop")]
+            if allow
+                && p.ui_action
+                && let Some(gui) = &state.gui
+                && !gui.armed()
+            {
+                return false;
+            }
             p.code == code
                 && p.dependencies.iter().all(|lease| lease.loss().is_none())
                 && (!allow
@@ -1692,6 +1807,8 @@ impl Permissions {
             web: false,
             google: false,
             application_ui: proposal.capability == Capability::ApplicationUi,
+            #[cfg(feature = "desktop")]
+            ui_action: false,
         });
         if !local {
             state.requested.extend(keys);

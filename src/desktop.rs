@@ -7,9 +7,11 @@ mod guidance;
 mod notebook;
 pub(crate) mod screen;
 mod shell;
+pub(crate) mod takeover;
 #[cfg(test)]
 mod tests;
 mod timetable;
+mod video;
 use crate::{
     agent::{
         WindowsAccess, web,
@@ -30,6 +32,8 @@ use tokio::sync::{mpsc, watch};
 #[derive(Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case", deny_unknown_fields)]
 enum Input {
+    #[serde(skip_deserializing)]
+    Video(video::Recording),
     #[serde(skip_deserializing)]
     Dictate(Box<shell::speech::Request>),
     #[serde(skip_deserializing)]
@@ -153,6 +157,16 @@ enum Event {
     },
     Toolbox {
         data: serde_json::Value,
+    },
+    DesktopStatus {
+        state: &'static str,
+        message: String,
+    },
+    DesktopApproval {
+        id: String,
+        preview: String,
+        seconds: u64,
+        action: bool,
     },
     GuideApproval {
         id: String,
@@ -283,12 +297,34 @@ pub(crate) struct Access {
     pub productivity: bool,
 }
 impl Access {
+    fn desktop_status(self, view: &View, chrome: bool) {
+        let (state, message) = if !self.control || !self.inspection || !self.details {
+            (
+                "disabled",
+                "Launch with system details, UI inspection and UI control to request actions.",
+            )
+        } else if chrome {
+            (
+                "blocked",
+                "Disconnect Chrome in Settings or turn off Public web in Tools before requesting desktop control in main chat.",
+            )
+        } else {
+            (
+                "available",
+                "Inspection and each action require your approval.",
+            )
+        };
+        takeover::status(view, state, message);
+    }
     fn calendar(self) -> crate::google::CalendarStatus {
         crate::google::calendar_setup(self.google, self.google_writes)
     }
     fn chat(self, config: &Config, exa: Option<Arc<web::exa::Keys>>) -> conversation::Session {
         let mut session = conversation::Session::new(config);
         session.set_exa(exa);
+        if self.inspection && self.details {
+            session.allow_gui_ui();
+        }
         if self.productivity && self.google {
             session.allow_productivity();
         }
@@ -394,7 +430,7 @@ fn snapshot(manager: &TaskManager, id: &str, quick_candidate: bool) -> Option<Ev
             },
         })
         .collect();
-    let result = if status.state == TaskState::Completed {
+    let result = if status.state.has_result() {
         manager.get_task_result(Some(id)).ok().flatten().map(|r| {
             let (text, truncated) = crate::interaction::excerpt(&r.text);
             if truncated || r.truncated {
@@ -439,6 +475,44 @@ impl Dialog {
         }
         self.0.take().map(|(_, code)| code)
     }
+    fn decide(
+        &mut self,
+        id: &str,
+        allow: bool,
+        broker: &crate::permissions::Permissions,
+        view: &View,
+    ) -> bool {
+        let Some(code) = self.take(id) else {
+            return false;
+        };
+        let (Some(action), Some(control)) = (broker.desktop_pending(code), broker.gui_control())
+        else {
+            return broker.decide(code, allow);
+        };
+        if allow && action && !control.arm() {
+            broker.decide(code, false);
+            return false;
+        }
+        let accepted = broker.decide(code, allow);
+        if !accepted || !allow {
+            control.denied();
+            control.finish(view);
+        } else if action {
+            takeover::status(view, "executing", "Move the mouse to take control.");
+        } else {
+            takeover::status(
+                view,
+                if broker.ui_control_enabled() {
+                    "available"
+                } else {
+                    "disabled"
+                },
+                "Approved this read only. This grants no control.",
+            );
+        }
+        accepted
+    }
+
     fn present(
         &mut self,
         manager: &TaskManager,
@@ -451,6 +525,32 @@ impl Dialog {
         view(Event::Dismiss);
         let Some(n) = notice else { return };
         let broker = manager.permissions();
+        if let Some(action) = broker.desktop_pending(n.code) {
+            if let Some(control) = broker.gui_control()
+                && control.waiting()
+                && let Some(random) = crate::permissions::random::<16>()
+            {
+                let id = format!("{:032x}", u128::from_le_bytes(random));
+                let preview = match n.permission {
+                    Some(permission) => format!(
+                        "Inspect {} for this request? Visible accessibility data may be sent to ChatGPT. No screenshot or actions.",
+                        crate::terminal::safe_text(&permission.path.to_string_lossy())
+                    ),
+                    None => crate::terminal::safe_text(&n.summary).into_owned(),
+                };
+                self.0 = Some((id.clone(), n.code));
+                takeover::status(view, "awaiting", "Review the exact request below.");
+                view(Event::DesktopApproval {
+                    id,
+                    preview,
+                    seconds: n.valid_seconds,
+                    action,
+                });
+            } else {
+                broker.decide(n.code, false);
+            }
+            return;
+        }
         if broker.guide_pending(n.code) {
             if let Some(mode) = guide
                 && let Some(random) = crate::permissions::random::<16>()
@@ -536,6 +636,7 @@ fn progress(view: &View, progress: Progress) {
     activity(view, area, progress.to_string());
 }
 enum Foreground {
+    Video(video::Recording, Option<Arc<crate::voice::GeminiKey>>),
     Timetable(timetable::Request),
     ClearReview,
     Notebook(notebook::Command),
@@ -550,6 +651,7 @@ enum Foreground {
         Vec<String>,
         Option<crate::agent::application_ui::guidance::Anchor>,
         Option<bool>,
+        bool,
     ),
     Voice(Option<Arc<crate::voice::GeminiKey>>),
     ConnectGoogle(crate::google::DesktopConsent),
@@ -599,6 +701,7 @@ async fn serve(
         };
         let mut session = google.chat(&config, exa.clone());
         let (forget, mut forgotten) = watch::channel(0u64);
+        let interrupt = Arc::new(tokio::sync::Notify::new());
         let mut catalogue = crate::skills::desktop::Catalog::default();
         let mut toolbox = controls::Toolbox::new(config.notifications);
         let mut guide_ui = None;
@@ -665,6 +768,10 @@ async fn serve(
                         session = google.chat(&config, exa.clone());
                         chrome_context = None;
                         view(Event::ProfileChanged);
+                        google.desktop_status(
+                            &view,
+                            broker.browser_enabled() || broker.web_enabled(),
+                        );
                     } else {
                         view(Event::Error {
                             message: "Could not change profiles.",
@@ -685,6 +792,10 @@ async fn serve(
                         session = google.chat(&config, exa.clone());
                         chrome_context = None;
                         view(Event::ProfileChanged);
+                        google.desktop_status(
+                            &view,
+                            broker.browser_enabled() || broker.web_enabled(),
+                        );
                     } else {
                         view(Event::Error {
                             message: "ChatGPT sign-in cancelled or unsuccessful. Check your connection and try again.",
@@ -724,7 +835,16 @@ async fn serve(
                     .await;
                     broker.end_guidance(folders || google.google);
                     view(Event::GuideEnded);
-                } else if let Foreground::Prompt(text, images, previous, checkpoint) = message {
+                } else if let Foreground::Prompt(text, images, previous, checkpoint, main_chat) =
+                    message
+                {
+                    let gui = main_chat
+                        && checkpoint.is_none()
+                        && images.is_empty()
+                        && google.inspection
+                        && details
+                        && broker.begin_gui_ui(google.control, google.vision, interrupt.clone());
+                    let active_control = broker.gui_control();
                     // Keep regular conversation history intact and isolate each paired profile.
                     let session = if let Some(connection) = broker.chrome() {
                         let current = Arc::downgrade(&connection);
@@ -741,10 +861,15 @@ async fn serve(
                     };
                     session.arm_workflow_checkpoint(checkpoint);
                     let has_images = !images.is_empty();
-                    let result = if !has_images && google.inspection && details {
+                    let result = if !has_images
+                        && google.inspection
+                        && details
+                        && checkpoint.is_none()
+                        && !broker.web_enabled()
+                    {
                         let (answer, open) = screen::route(
                             previous,
-                            google.control,
+                            google.control && main_chat,
                             session.reply(&config, &actions, &text, true, &mut signal),
                         )
                         .await;
@@ -780,7 +905,19 @@ async fn serve(
                             }
                         }
                     };
+                    let interrupted = gui && {
+                        let control = active_control.expect("admitted GUI turn");
+                        control.finish(&view);
+                        broker.end_guidance(folders || google.google);
+                        if !google.control {
+                            google.desktop_status(&view, false);
+                        }
+                        control.interrupted()
+                    };
                     match result {
+                        _ if interrupted => view(Event::Error {
+                            message: "Desktop request stopped. Check the local receipt before continuing.",
+                        }),
                         Ok(answer) => {
                             let usage = answer.usage.desktop_summary();
                             activity(&view, "model", usage.clone());
@@ -800,6 +937,14 @@ async fn serve(
                         Err(_) => view(Event::Error {
                             message: "ChatGPT request failed. Check sign-in, model availability and network.",
                         }),
+                    }
+                } else if let Foreground::Video(recording, key) = message {
+                    match video::analyze(recording, key.as_deref(), &mut signal).await {
+                        Ok(text) => view(Event::Answer {
+                            text,
+                            usage: "Gemini 3.8 Flash · full video with available audio".into(),
+                        }),
+                        Err(message) => view(Event::Error { message }),
                     }
                 } else if let Foreground::Voice(key) = message {
                     let r = crate::voice::desktop(
@@ -830,6 +975,7 @@ async fn serve(
         });
         let controls = async {
             let mut dictation: Option<std::pin::Pin<Box<dyn Future<Output = ()>>>> = None;
+            let mut last_chrome = None;
             let mut speaking = false;
             let mut guiding = None;
             let mut quick_prior: Option<Option<crate::task::TaskId>> = None;
@@ -847,9 +993,20 @@ async fn serve(
                         && pairing.is_none()
                         && broker.chrome().is_none_or(|pipe| pipe.active())
                 });
+                let chrome = pairing.is_some() || broker.browser_enabled() || broker.web_enabled();
+                if last_chrome.replace(chrome).is_some_and(|old| old != chrome) {
+                    google.desktop_status(&view, chrome);
+                }
                 tokio::select! {
                     biased;
                     _=quit.changed()=>break,
+                    _=interrupt.notified()=>{
+                        if let Some(control)=broker.gui_control() && control.interrupted() {
+                            broker.cancel_ui_turn();
+                            control.report(&view,true);
+                            stop.send_modify(|v|*v+=1);
+                        }
+                    }
                     outcome=async{scheduled.as_mut().unwrap().await},if scheduled.is_some()=>{
                         scheduled=None;
                         busy=false;
@@ -902,6 +1059,9 @@ async fn serve(
                     }
                     Ok(())=notices.changed()=>{
                         let notice=notices.borrow_and_update().clone();
+                        if notice.is_none() && dialog.0.is_some() && let Some(control) = broker.gui_control() {
+                            control.denied();
+                        }
                         dialog.present(&manager,&view,notice,folders,guiding);
                         if let Some((_, code)) = dialog.0.as_ref() {
                             toolbox.notify(crate::notifications::Attention::Approval(*code));
@@ -927,7 +1087,7 @@ async fn serve(
                                             if steps.iter().any(|s|s.state=="planned"){label="paused";}
                                             else if steps.iter().any(|s|s.partial){label="partial";}
                                         }
-                                        if matches!(state,TaskState::Completed|TaskState::Failed|TaskState::Cancelled)
+                                        if state.terminal()
                                             && let Event::Task{steps,..}=&task {
                                             for step in steps.iter().filter(|s|s.state!="planned" && !s.historical) {
                                                 activity(&view,"tool",format!("{} · {}",step.tool,step.state));
@@ -935,7 +1095,7 @@ async fn serve(
                                         }
                                         view(task)
                                     }
-                                    let area=match state{TaskState::Completed=>"done",TaskState::Failed=>"error",TaskState::Queued=>"plan",_=>"worker"};
+                                    let area=match state{TaskState::Completed=>"done",TaskState::Partial|TaskState::Failed=>"error",TaskState::Queued=>"plan",_=>"worker"};
                                     activity(&view,area,format!("Task {label}"));
                                 }
                                 TaskEventKind::Progress(p)=>{
@@ -960,6 +1120,11 @@ async fn serve(
                             view(Event::PublicWeb{enabled:broker.web_enabled()});
                             if let Some(keys) = &exa {
                                 view(Event::Exa{status:keys.status(config.web.search_provider),message:None});
+                            }
+                            if let Some(control) = broker.gui_control() && control.armed() {
+                                takeover::status(&view,"executing","Move the mouse to take control.");
+                            } else {
+                                google.desktop_status(&view,chrome);
                             }
                             let saved = crate::voice::GeminiKey::saved();
                             let gemini_saved = matches!(saved, Ok(Some(_)));
@@ -1012,11 +1177,11 @@ async fn serve(
                         }
                         Some(Input::GuideDecision{id,allow})=>{
                             if guiding.is_some() && dialog.0.as_ref().is_some_and(|(_,code)|broker.guide_pending(*code))
-                                && let Some(code)=dialog.take(&id){broker.decide(code,allow);}
+                                && let Some(code)=dialog.take(&id){broker.decide_guide(code,allow);}
                         }
                         Some(Input::Decide{..}) if guiding.is_some()=>{}
                         Some(Input::Decide{id,allow})=>{
-                            let accepted=dialog.take(&id).is_some_and(|code|broker.decide(code,allow));
+                            let accepted=dialog.decide(&id,allow,broker,&view);
                             view(Event::Decision { id, accepted, allow });
                             activity(&view,"permission",match (accepted,allow){(false,_)=>"Stale decision rejected",(true,true)=>"Access approved",(true,false)=>"Access denied"});
                         }
@@ -1062,7 +1227,8 @@ async fn serve(
                             dictation=None;
                             if let Some((_,code))=dialog.0.take(){broker.decide(code,false);}
                             if !busy {let _=messages.try_send(Foreground::ClearReview);}
-                            if guiding.is_some() {broker.cancel_ui_turn();}
+                            if let Some(control) = broker.gui_control() {control.cancel();}
+                            if guiding.is_some() || broker.gui_ui_active() {broker.cancel_ui_turn();}
                             let cancelled_pairing = pairing.take().is_some();
                             if (cancelled_pairing || matches!(command,Some(Input::Revoke)))
                                 && !chrome::forget() {
@@ -1097,7 +1263,7 @@ async fn serve(
                             activity(&view,"checkpoint",status);
                         }
                         Some(Input::QuickAsk{..}) if dictation.is_some()=>view(Event::QuickRejected),
-                        Some(Input::Voice|Input::Ask{..}|Input::Workflow{..}|Input::System|Input::Folder{..}) if dictation.is_some()=>view(Event::Error{message:"Finish or cancel dictation first."}),
+                        Some(Input::Voice|Input::Video(_)|Input::Ask{..}|Input::Workflow{..}|Input::System|Input::Folder{..}) if dictation.is_some()=>view(Event::Error{message:"Finish or cancel dictation first."}),
                         Some(Input::QuickAsk{..}) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::QuickRejected),
                         Some(_) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::Error{message:"Finish or cancel Chrome pairing in Settings."}),
                         Some(Input::Voice|Input::Folder{..}) if broker.browser_enabled()=>view(Event::Error{message:"Disconnect Chrome in Settings to resume voice and folders."}),
@@ -1118,7 +1284,7 @@ async fn serve(
                             view(Event::Busy{active:busy});
                         }
                         Some(Input::Workflow{text,pause}) if !manager.has_active() && !text.trim().is_empty() && text.len()<=16384=>{
-                            busy=messages.try_send(Foreground::Prompt(text,Vec::new(),None,Some(pause))).is_ok();
+                            busy=messages.try_send(Foreground::Prompt(text,Vec::new(),None,Some(pause),false)).is_ok();
                             view(Event::Busy{active:busy});
                         }
                         Some(Input::CalendarReads{session}) if google.google_writes && !manager.has_active()=>{
@@ -1196,13 +1362,22 @@ async fn serve(
                             let _=actions.submit_workflow(&mut actions.begin_turn(),worker::demo());
                         }
                         Some(Input::Ask{ref text,ref images}) if (text.trim().is_empty()&&images.is_empty())||text.len()>16384=>view(Event::Error{message:"Enter a message up to 16 KiB or attach an image."}),
+                        Some(Input::Video(recording))=>{
+                            if manager.has_active() || messages.try_send(Foreground::Video(recording,gemini_key.clone())).is_err(){
+                                view(Event::Error{message:"Finish the current task before sharing a recording."});
+                                view(Event::Busy{active:false});
+                            }else{
+                                busy=true;
+                                view(Event::Busy{active:true});
+                            }
+                        }
                         Some(Input::Ask{..}|Input::QuickAsk{..}|Input::Voice)=>{
                             let mut quick=None;
                             let message=match command{
-                                Some(Input::Ask{text,images})=>Foreground::Prompt(text,images,None,None),
+                                Some(Input::Ask{text,images})=>{google.desktop_status(&view,chrome);Foreground::Prompt(text,images,None,None,true)}
                                 Some(Input::QuickAsk{text,previous})=>{
                                     quick=Some((text.clone(),latest()));
-                                    Foreground::Prompt(text,Vec::new(),previous,None)
+                                    Foreground::Prompt(text,Vec::new(),previous,None,false)
                                 }
                                 _=>Foreground::Voice(gemini_key.clone())
                             };
@@ -1231,6 +1406,10 @@ async fn serve(
                 }
             }
             drop(dictation);
+            if let Some(control) = broker.gui_control() {
+                control.cancel();
+                broker.cancel_ui_turn();
+            }
             manager.shutdown();
             toolbox.schedules.clear();
             if let Some(task) = scheduled {

@@ -604,6 +604,84 @@ mod agent_tests {
         assert_eq!(done.output_tokens, Some(5));
     }
 
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn detailed_model_stream_reaches_the_view_without_raising_other_tool_limits() {
+        let stages: Vec<_> = (0..4).map(|row| {
+            let parts: Vec<_> = (0..64).map(|i| json!({
+                "kind":"box","ink":"sky","text":"Radiator fins",
+                "xy":[i*3-96,row*20,0,0,0,0,1,18,12]
+            })).collect();
+            json!({"label":"Cooling","caption":"Closely spaced fins release heat.","marks":parts})
+        }).collect();
+        let args = json!({"layout":"model","title":"Radiator","steps":stages}).to_string();
+        assert!(args.len() > 16 * 1024);
+        let mut item = call_item("a", &args);
+        let mut out = Vec::new();
+        for (name, namespace) in [
+            ("calculate", "jarvis_local"),
+            ("draw_explanation", "jarvis_local"),
+            ("draw_explanation_extra", "jarvis_tasks"),
+        ] {
+            item["name"] = json!(name);
+            item["namespace"] = json!(namespace);
+            assert!(
+                agent_answer()
+                    .event(
+                        completed(json!([item])).to_string().as_bytes(),
+                        &mut out,
+                        None
+                    )
+                    .is_err()
+            );
+        }
+        item["name"] = json!("draw_explanation");
+        item["namespace"] = json!("jarvis_tasks");
+        let mut start = item.clone();
+        start["arguments"] = json!("");
+        let mut answer = agent_answer();
+        let (a, b) = args.split_at(16 * 1024);
+        for frame in [
+            json!({"type":"response.output_item.added","output_index":0,"item":start}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_a","delta":a}),
+            json!({"type":"response.function_call_arguments.delta","output_index":0,"item_id":"fc_a","delta":b}),
+            json!({"type":"response.function_call_arguments.done","output_index":0,"item_id":"fc_a","arguments":args}),
+            json!({"type":"response.output_item.done","output_index":0,"item":item}),
+        ] {
+            assert!(
+                answer
+                    .event(frame.to_string().as_bytes(), &mut out, None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        let result = answer
+            .event(
+                completed(json!([item])).to_string().as_bytes(),
+                &mut out,
+                None,
+            )
+            .unwrap()
+            .unwrap();
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        crate::desktop::with_diagram_fixture(tx, async {
+            assert!(crate::desktop::diagram::present(&result.calls[0].arguments).is_some());
+            let drawing = rx.try_recv().unwrap();
+            assert_eq!(drawing["steps"][3]["marks"][63]["xy"][0], 93.0);
+        })
+        .await;
+        item["arguments"] = json!("x".repeat(64 * 1024 + 1));
+        assert!(
+            agent_answer()
+                .event(
+                    completed(json!([item])).to_string().as_bytes(),
+                    &mut out,
+                    None
+                )
+                .is_err()
+        );
+    }
+
     #[test]
     fn malformed_wire_calls_and_terminal_mismatches_are_rejected() {
         let mut out = Vec::new();

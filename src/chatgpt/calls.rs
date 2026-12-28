@@ -15,6 +15,17 @@ pub(crate) struct FunctionCall {
     pub(crate) arguments: String,
 }
 
+impl FunctionCall {
+    fn argument_limit(&self) -> usize {
+        #[cfg(feature = "desktop")]
+        if crate::conversation::action_name(self) == Some(crate::desktop::diagram::TOOL) {
+            // Only the diagram validator can authorize the larger 3D layout.
+            return crate::desktop::diagram::MODEL_BYTES;
+        }
+        MAX_ARGUMENTS
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Calls {
     partial: BTreeMap<u64, Partial>,
@@ -53,22 +64,25 @@ impl Calls {
                     }
                     pending.fragment.clone_from(&call.arguments);
                 } else {
-                    pending.finish(&call.arguments)?;
+                    pending.finish(&call.arguments, call.argument_limit())?;
                 }
                 pending.announced = Some(call);
             }
             "response.function_call_arguments.delta" | "response.function_call_arguments.done" => {
                 let pending = self.part(event, &event["item_id"])?;
+                // Unidentified fragments retain the ordinary tool budget.
+                let limit = pending
+                    .announced
+                    .as_ref()
+                    .map_or(MAX_ARGUMENTS, FunctionCall::argument_limit);
                 if kind.ends_with(".delta") {
                     let delta = event["delta"].as_str().ok_or_else(invalid)?;
-                    if pending.arguments.is_some()
-                        || pending.fragment.len() + delta.len() > MAX_ARGUMENTS
-                    {
+                    if pending.arguments.is_some() || pending.fragment.len() + delta.len() > limit {
                         return Err(invalid());
                     }
                     pending.fragment.push_str(delta);
                 } else {
-                    pending.finish(event["arguments"].as_str().ok_or_else(invalid)?)?;
+                    pending.finish(event["arguments"].as_str().ok_or_else(invalid)?, limit)?;
                 }
             }
             _ => {}
@@ -132,8 +146,8 @@ impl Calls {
 }
 
 impl Partial {
-    fn finish(&mut self, arguments: &str) -> Result<()> {
-        if arguments.len() > MAX_ARGUMENTS
+    fn finish(&mut self, arguments: &str, limit: usize) -> Result<()> {
+        if arguments.len() > limit
             || !arguments.starts_with(&self.fragment)
             || self
                 .arguments
@@ -166,16 +180,18 @@ fn parse_call(item: &Value) -> Result<FunctionCall> {
         None | Some(Value::Null) => None,
         Some(value) => Some(identifier(value)?.into()),
     };
-    Ok(FunctionCall {
+    let mut call = FunctionCall {
         id: identifier(&item["call_id"])?.into(),
         name: identifier(&item["name"])?.into(),
         namespace,
-        arguments: item["arguments"]
-            .as_str()
-            .filter(|args| args.len() <= MAX_ARGUMENTS)
-            .ok_or_else(invalid)?
-            .into(),
-    })
+        arguments: String::new(),
+    };
+    call.arguments = item["arguments"]
+        .as_str()
+        .filter(|args| args.len() <= call.argument_limit())
+        .ok_or_else(invalid)?
+        .into();
+    Ok(call)
 }
 
 fn identifier(value: &Value) -> Result<&str> {

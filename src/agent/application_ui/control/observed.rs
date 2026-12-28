@@ -71,7 +71,11 @@ async fn check_sequence() {
             .is_err()
     );
     assert!(broker.review_control(&window, "wrong").is_none());
+    assert!(broker.gui_control().is_none());
     let review = broker.review_control(&window, &grant).unwrap();
+    assert!(!broker.gui_ui_active());
+    let protection = broker.gui_control().unwrap();
+    protection.simulate_input();
     assert!(
         session
             .control_observed(&broker, "wrong", &o, &action)
@@ -88,7 +92,11 @@ async fn check_sequence() {
     );
     o.nodes[row]["name"] = name;
     assert_eq!(fixture.counter(), 0);
+    drop(review);
     for (allow, blocked) in [(false, false), (true, true), (true, false)] {
+        let review = broker.review_control(&window, &grant).unwrap();
+        let protection = broker.gui_control().unwrap();
+        protection.simulate_input();
         let mut notices = broker.notices();
         let started = Instant::now();
         let (result, approved_at) = tokio::join!(
@@ -111,7 +119,15 @@ async fn check_sequence() {
                     // A modal dialog disables its owner after the preview was built.
                     unsafe { EnableWindow(hwnd, 0) };
                 }
-                assert!(broker.decide(notice.code, allow));
+                assert_eq!(broker.desktop_pending(notice.code), None);
+                assert!(
+                    !broker.decide(notice.code, true),
+                    "review cannot bypass takeover"
+                );
+                assert!(!broker.decide_guide(notice.code + 1, true));
+                assert!(broker.decide_guide(notice.code, allow));
+                assert!(!broker.guide_pending(notice.code));
+                assert!(!broker.decide_guide(notice.code, true));
                 Instant::now()
             }
         );
@@ -135,9 +151,13 @@ async fn check_sequence() {
             assert!(result.unwrap_err().contains("denied"));
             assert_eq!(fixture.counter(), 0);
         }
+        drop(review);
+        assert!(broker.gui_control().is_none());
+        assert!(!protection.dispatch(|| true));
     }
     assert_eq!(fixture.counter(), 2);
     // No repeated call from the stale, pre-dispatch observation.
+    let review = broker.review_control(&window, &grant).unwrap();
     assert!(
         session
             .control_observed(&broker, &grant, &o, &action)
@@ -145,6 +165,8 @@ async fn check_sequence() {
             .is_err()
     );
     drop(review);
+    assert!(broker.gui_control().is_none());
+    assert!(!protection.dispatch(|| true));
     assert!(!broker.ui_control_enabled());
     assert_eq!(broker.revoke(Some(&grant)).0, 1);
     assert!(broker.review_control(&window, &grant).is_none());

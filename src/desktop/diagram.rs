@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 pub(crate) const TOOL: &str = "draw_explanation";
+pub(crate) const MODEL_BYTES: usize = 64 * 1024;
+const MODEL_STAGE: usize = 64;
+const MODEL_TOTAL: usize = 256;
 
 #[derive(Clone, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -317,7 +320,7 @@ pub(crate) fn definition() -> Option<Value> {
     ];
     VIEW.try_with(|_| json!({
         "type":"function","name": TOOL,"strict": true,
-        "description":"When asked for a diagram, drawing, quiz, mind map, illustrated guide, 3D model or visual explanation, call alone to open a floating step-by-step illustration. For physical objects, anatomy, mechanisms or 3D requests use layout model. Design the specific subject from scratch in one shared frame. Build its distinctive silhouette, then layers of proportionate functional details. Prefer shaped surfaces to clusters of spheres. Reveal internals with partial shells. Otherwise use sketch for drawings. Use flow or cycle only for requested node charts. Plain text captions. No commands, secrets, live UI or actions.",
+        "description":"When asked for a diagram, drawing, quiz, mind map, illustrated guide, 3D model or visual explanation, call alone to open a floating step-by-step illustration. For physical objects, anatomy, mechanisms or 3D requests use layout model. Design the specific subject from scratch in one shared frame. Match the silhouette and proportions first. For detailed models add shaped surfaces, joints, openings and repeating features specific to the subject. Group pieces by part name. Keep simple subjects concise. Reveal internals with partial shells. Otherwise use sketch for drawings. Use flow or cycle only for requested node charts. Plain text captions. No commands, secrets, live UI or actions.",
         "parameters":{"type":"object","additionalProperties":false,"required":["title","layout","steps"],
             "properties":{
                 "title":{"type":"string","description":"Up to 64 characters"},
@@ -327,7 +330,7 @@ pub(crate) fn definition() -> Option<Value> {
                     "properties":{
                         "label":{"type":"string","description":"Stage name up to 25 characters"},
                         "caption":{"type":"string","description":"Explain the new details in up to 210 characters"},
-                        "marks":{"type":"array","description":"1-24 marks/stage, 80 total. flow/cycle empty. sketch: accumulate strokes on 660x300, origin top left. math: same plus one formula per stage. guide: each stage standalone sketch plus one target ellipse to click in the illustration. model: accumulate 3D parts, Y up, +Z toward viewer, coords -100..100, sizes 0.1..100. P=xyz, T=xyz then XYZ rotations in degrees (-360..360). Arrays flat. box [T,width,height,depth], ellipsoid [T,rx,ry,rz], ring in XY [T,radius,thicknessRadius], cylinder [P,P,startRadius,endRadius] (zero tip allowed), tube [radius,P,P,...] curved, lathe around local Y [T,sweepDegrees,radius,y,radius,y,...], extrude [T,depth,x,y,x,y,x,y,...] simple polygon centred in Z, loft [x,y,z,rx,ry,...] join 2-16 elliptical sections in increasing Z, mesh [P,P,P,...] independent triangles (max 16), sphere [P,r] r=1..60, rod [P,P]. Max 16 profile points. model: optionally animate each named group once, by adding one mark with identical text in same stage. H=[period seconds 0.8..60,phase degrees, pivot x,y,z]. spin [H,axis] axis 1=X 2=Y 3=Z; orbit [H,axis,initialCentreX,Y,Z] preserves orientation; slide [period,phase,dx,dy,dz]; pulse [H,amount 0.01..0.4]; piston & link [H,crankRadius,rodLength] for vertical slider-crank around Z, pose at top dead centre. All share clock. Editable math instead: 3 stages, first has ONLY right_triangle [a,b], circle_area [r], quadratic [a,b,c] or graph [m,b] for y=mx+b. Integer inputs -50..50, positive lengths, quadratic a nonzero. text empty, stages 2-3 marks empty. Local app calculates geometry and equations. quiz: label=topic, caption=question, 2-5 answers (one correct, rest choice), then a rationale mark (xy empty, text explains answer in 160 chars max). mindmap: label=branch, 1-5 leaf marks each.",
+                        "marks":{"type":"array","description":format!("model: 1-{MODEL_STAGE} marks/stage, {MODEL_TOTAL} total including motion, 64 KiB JSON. Other layouts: up to 24 marks/stage, 80 total. flow/cycle empty. sketch: accumulate strokes on 660x300, origin top left. math: same plus one formula per stage. guide: each stage standalone sketch plus one target ellipse to click in the illustration. model: accumulate 3D parts, Y up, +Z toward viewer, coords -100..100, sizes 0.1..100. P=xyz, T=xyz then XYZ rotations in degrees (-360..360). Arrays flat. box [T,width,height,depth], ellipsoid [T,rx,ry,rz], ring in XY [T,radius,thicknessRadius], cylinder [P,P,startRadius,endRadius] (zero tip allowed), tube [radius,P,P,...] curved, lathe around local Y [T,sweepDegrees,radius,y,radius,y,...], extrude [T,depth,x,y,x,y,x,y,...] simple polygon centred in Z, loft [x,y,z,rx,ry,...] join 2-16 elliptical sections in increasing Z, mesh [P,P,P,...] independent triangles (max 16), sphere [P,r] r=1..60, rod [P,P]. Max 16 profile points. model: optionally animate each named group once, by adding one mark with identical text in same stage. H=[period seconds 0.8..60,phase degrees, pivot x,y,z]. spin [H,axis] axis 1=X 2=Y 3=Z; orbit [H,axis,initialCentreX,Y,Z] preserves orientation; slide [period,phase,dx,dy,dz]; pulse [H,amount 0.01..0.4]; piston & link [H,crankRadius,rodLength] for vertical slider-crank around Z, pose at top dead centre. All share clock. Editable math instead: 3 stages, first has ONLY right_triangle [a,b], circle_area [r], quadratic [a,b,c] or graph [m,b] for y=mx+b. Integer inputs -50..50, positive lengths, quadratic a nonzero. text empty, stages 2-3 marks empty. Local app calculates geometry and equations. quiz: label=topic, caption=question, 2-5 answers (one correct, rest choice), then a rationale mark (xy empty, text explains answer in 160 chars max). mindmap: label=branch, 1-5 leaf marks each."),
                             "items":{"type":"object","additionalProperties":false,"required":["kind","ink","xy","text"],"properties":{
                                 "kind":{"type":"string","enum":kinds},
                                 "ink":{"type":"string","enum":["chalk","sky","mint","amber","coral","iris"]},
@@ -408,7 +411,11 @@ impl Diagram {
     }
 
     pub(crate) fn valid(&self) -> bool {
-        if self.steps.iter().map(|s| s.marks.len()).sum::<usize>() > 80 {
+        let (per_stage, total) = match self.layout {
+            Layout::Model => (MODEL_STAGE, MODEL_TOTAL),
+            _ => (24, 80),
+        };
+        if self.steps.iter().map(|s| s.marks.len()).sum::<usize>() > total {
             return false;
         }
         let exercise = matches!(self.layout, Layout::Math)
@@ -420,7 +427,7 @@ impl Diagram {
             && self.steps.iter().all(|s| {
                 plain(&s.label, 25)
                     && plain(&s.caption, 210)
-                    && s.marks.len() <= 24
+                    && s.marks.len() <= per_stage
                     && (exercise || self.valid_marks(&s.marks))
             })
     }
@@ -428,11 +435,12 @@ impl Diagram {
 
 pub(crate) fn present(arguments: &str) -> Option<String> {
     use std::fmt::Write;
-    if arguments.len() > 16 * 1024 {
+    if arguments.len() > MODEL_BYTES {
         return None;
     }
     let diagram: Diagram = serde_json::from_str(arguments).ok()?;
-    if !diagram.valid() {
+    if (arguments.len() > 16 * 1024 && !matches!(diagram.layout, Layout::Model)) || !diagram.valid()
+    {
         return None;
     }
     let mut text = diagram.title.clone();
@@ -622,6 +630,41 @@ mod tests {
         assert!(!check(
             json!({"kind":"label","ink":"chalk","xy":[1,1],"text":"only labels"})
         ));
+    }
+
+    #[tokio::test]
+    async fn only_models_have_a_larger_stage_and_payload_budget() {
+        let mut model: Diagram =
+            serde_json::from_str(include_str!("../../desktop/src/jet-engine.json")).unwrap();
+        let part = model.steps[0].marks[0].clone();
+        model.steps[0].marks = vec![part.clone(); 64];
+        model.steps = vec![model.steps[0].clone(); 4];
+        assert!(model.valid());
+        model.steps.push(Part {
+            marks: vec![part.clone()],
+            ..model.steps[0].clone()
+        });
+        assert!(!model.valid());
+        model.steps.truncate(2);
+        model.steps[0].marks.push(part);
+        assert!(!model.valid());
+
+        let sketch = include_str!("../../desktop/src/water-cycle.json");
+        let mut drawing: Diagram = serde_json::from_str(sketch).unwrap();
+        let stroke = drawing.steps[0].marks[0].clone();
+        for stage in &mut drawing.steps {
+            stage.marks.resize(20, stroke.clone());
+        }
+        assert!(drawing.valid());
+        drawing.steps[0].marks.push(stroke);
+        assert!(!drawing.valid());
+        VIEW.scope(
+            std::sync::Arc::new(|_| panic!("oversized drawing dispatched")),
+            async {
+                assert!(present(&format!("{sketch:16385}")).is_none());
+            },
+        )
+        .await;
     }
 
     #[tokio::test]

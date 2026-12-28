@@ -353,10 +353,10 @@ impl Drop for GeminiKey {
 }
 
 #[cfg(feature = "desktop")]
-fn desktop_credentials<'a>(
+pub(crate) fn desktop_key<'a>(
     session_key: Option<&'a GeminiKey>,
     stored: &'a mut Option<GeminiKey>,
-) -> Result<(&'a str, String)> {
+) -> Result<&'a str> {
     let key = match session_key {
         Some(key) => key,
         None => stored.insert(
@@ -369,6 +369,15 @@ fn desktop_credentials<'a>(
             "Gemini Live needs an API key. Open Settings → Gemini Live to save one.",
         ));
     }
+    Ok(key.0.trim())
+}
+
+#[cfg(feature = "desktop")]
+fn desktop_credentials<'a>(
+    session_key: Option<&'a GeminiKey>,
+    stored: &'a mut Option<GeminiKey>,
+) -> Result<(&'a str, String)> {
+    let key = desktop_key(session_key, stored)?;
     let model = std::env::var("GEMINI_LIVE_MODEL").unwrap_or_else(|_| DEFAULT_MODEL.into());
     let model = model.strip_prefix("models/").unwrap_or(&model);
     if model.is_empty()
@@ -380,7 +389,7 @@ fn desktop_credentials<'a>(
             "The GEMINI_LIVE_MODEL setting is invalid. Check the Gemini Live model ID.".into(),
         ));
     }
-    Ok((key.0.trim(), model.to_owned()))
+    Ok((key, model.to_owned()))
 }
 
 #[cfg(feature = "desktop")]

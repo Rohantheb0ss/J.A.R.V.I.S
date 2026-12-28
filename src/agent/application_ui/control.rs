@@ -127,6 +127,12 @@ impl Action {
         let invoke = matches!(self.action, Operation::Invoke);
         if self.value.as_ref().is_some_and(|v| {
             !printable(v)
+                || v.chars().filter(|c| c.is_numeric()).count() >= 12
+                || (v
+                    .trim()
+                    .chars()
+                    .all(|c| c.is_numeric() || matches!(c, ' ' | '-'))
+                    && v.chars().filter(|c| c.is_numeric()).count() >= 4)
                 || v.split(|c: char| !c.is_numeric() && !matches!(c, ' ' | '-'))
                     .any(|part| part.chars().filter(|c| c.is_numeric()).count() >= 6)
         }) {
@@ -204,6 +210,8 @@ struct Plan {
     target: InspectionTarget,
     action: Action,
     check: Preflight,
+    #[cfg(feature = "desktop")]
+    protection: Option<Arc<crate::desktop::takeover::Control>>,
 }
 
 // No broker tickets, alias grants, proposed text or expected answers in IPC.
@@ -444,14 +452,21 @@ impl Turn<'_> {
                 .map(resolve)
                 .collect::<ToolResult<_>>()?;
             let display = action.verify_element_id.as_ref().map(resolve).transpose()?;
+            let reviewed = observed.is_some();
+            #[cfg(feature = "desktop")]
+            let protection = self.permissions.gui_control();
+            #[cfg(feature = "desktop")]
+            let reviewed = reviewed || protection.is_some();
             Plan {
+                #[cfg(feature = "desktop")]
+                protection,
                 target,
                 check: Preflight {
                     root,
                     operation: action.action,
                     controls,
                     display,
-                    empty_edit: observed.is_some() && matches!(action.action, Operation::SetValue),
+                    empty_edit: reviewed && matches!(action.action, Operation::SetValue),
                 },
                 action,
             }
@@ -493,10 +508,28 @@ impl Turn<'_> {
         self.check()?;
         // Retain the broker ticket until the worker returns. Dropping it (including on
         // cancellation) revokes the worker lease. The ticket depends on the window grant.
+        #[cfg(feature = "desktop")]
+        let operation = plan.action.action.name();
+        #[cfg(feature = "desktop")]
+        if let Some(control) = &plan.protection {
+            let proposed = &plan.action.remaining_actions;
+            let extra = if proposed.is_empty() {
+                String::new()
+            } else {
+                format!(
+                    " Later: {} ({} proposed).",
+                    proposed[0].name(),
+                    proposed.len()
+                )
+            };
+            control.progress(&format!("Requested {operation}.{extra}"));
+        }
         let count = plan.check.controls.len();
-        let gui = observed.is_some();
+        #[cfg(feature = "desktop")]
+        let protection = plan.protection.clone();
         let progress = Arc::new(Mutex::new(sequence::Progress::default()));
         let worker = progress.clone();
+        let gui = observed.is_some();
         let result = tokio::time::timeout(
             timeout,
             registry.blocking(Some(approval.lease.clone()), move |cancel| {
@@ -506,18 +539,26 @@ impl Turn<'_> {
                     Instant::now() + timeout,
                     |client, reader| {
                         let receipt = plan.run(client, &reader, &review, &worker)?;
-                        Ok(if gui {
+                        let verified = verified_action(&receipt);
+                        let receipt = if gui {
                             plan.action.gui_receipt(receipt)
                         } else {
                             receipt
-                        })
+                        };
+                        Ok((receipt, verified))
                     },
                 )
             }),
         )
         .await;
         let reason = match result {
-            Ok(Ok(receipt)) if self.check().is_ok() => return Ok(receipt),
+            Ok(Ok((receipt, _verified))) if self.check().is_ok() => {
+                #[cfg(feature = "desktop")]
+                if _verified && let Some(control) = protection {
+                    control.verified(operation);
+                }
+                return Ok(receipt);
+            }
             Ok(Ok(_)) => "access withdrawn",
             Ok(Err(ToolError::Unsupported(reason))) => reason,
             Ok(Err(error)) => error.code(),
@@ -581,6 +622,7 @@ impl Preflight {
     ) -> ToolResult<Review> {
         ready(target, reader)?;
         vision::check_apps(target)?;
+        self.check_surface(client, reader)?;
         let controls = self
             .controls
             .iter()
@@ -645,6 +687,7 @@ fn ready(target: &InspectionTarget, reader: &Reader<'_>) -> ToolResult<()> {
 
 impl Plan {
     fn ready(&self, reader: &Reader<'_>) -> ToolResult<()> {
+        vision::check_apps(&self.target)?;
         ready(&self.target, reader)
     }
 
@@ -765,8 +808,21 @@ impl Plan {
                 return Err(ToolError::StaleTarget);
             }
             self.ready(reader)?;
-            if !progress.lock().unwrap().begin() {
-                return Err(ToolError::Cancelled);
+            {
+                // Serialize the dispatch counter with timeout retirement. The
+                // input receiver must still be healthy at each native command.
+                let mut progress = progress.lock().unwrap();
+                #[cfg(feature = "desktop")]
+                if let Some(control) = &self.protection
+                    && !control.dispatch(|| {
+                        checkpoint(reader.cancel, reader.deadline).is_ok() && !progress.stopped()
+                    })
+                {
+                    return Err(ToolError::Revoked);
+                }
+                if !progress.begin() {
+                    return Err(ToolError::Cancelled);
+                }
             }
             match action {
                 Operation::Focus => item.command(3)?,

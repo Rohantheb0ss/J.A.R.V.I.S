@@ -824,10 +824,29 @@ impl Interaction {
         let _review = broker
             .review_control(&self.window, &self.grant)
             .ok_or(EXPIRED)?;
-        let message = ctx
-            .ui
-            .control_observed(broker, &self.grant, &o, call)
-            .await?;
+        let protection = broker.gui_control().ok_or(EXPIRED)?;
+        // The guide yields to this review only. A stop drops the ticket,
+        // then waits for any synchronous operation already in progress.
+        let result = tokio::select! {
+            biased;
+            _ = protection.wait_for_stop() => {
+                broker.cancel_ui_turn();
+                Err("Action interrupted. Check the window before another request.".into())
+            },
+            result = ctx.ui.control_observed(broker, &self.grant, &o, call) => result,
+        };
+        ctx.ui.wait_for_idle().await;
+        if result
+            .as_ref()
+            .is_ok_and(|receipt| receipt.starts_with("Partial workflow. Verified "))
+        {
+            protection.progress(&format!("Remaining: {}.", tail.join(", ")));
+        }
+        let _ = VIEW.try_with(|view| protection.finish(view));
+        if protection.interrupted() {
+            return Err("Action interrupted. Check the window before another request.".into());
+        }
+        let message = result?;
         // No automatic follow-up, even if the provider claimed other steps remain.
         self.continuation.update(op, tail, &message);
         self.prior.clear();

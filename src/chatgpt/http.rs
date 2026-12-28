@@ -26,6 +26,8 @@ pub(crate) enum Endpoint {
     Models,
     Responses,
     Google(crate::google::Endpoint),
+    #[cfg(feature = "desktop")]
+    GeminiVideo,
 }
 
 impl Endpoint {
@@ -38,6 +40,8 @@ impl Endpoint {
             Self::Models => ("api.openai.com", "/v1/models"),
             Self::Responses => ("api.openai.com", "/v1/responses"),
             Self::Google(endpoint) => endpoint.location(),
+            #[cfg(feature = "desktop")]
+            Self::GeminiVideo => ("generativelanguage.googleapis.com", "/v1beta/interactions"),
         }
     }
 }
@@ -154,14 +158,20 @@ async fn request_at(
         }
         _ => None,
     };
-    let post = matches!(
-        endpoint,
-        Endpoint::Token
-            | Endpoint::Revoke
-            | Endpoint::Responses
-            | Endpoint::Google(Google::Token | Google::Revoke | Google::FreeBusy)
-    );
-    let content_type = if write.is_some()
+    #[cfg(feature = "desktop")]
+    let video = matches!(endpoint, Endpoint::GeminiVideo);
+    #[cfg(not(feature = "desktop"))]
+    let video = false;
+    let post = video
+        || matches!(
+            endpoint,
+            Endpoint::Token
+                | Endpoint::Revoke
+                | Endpoint::Responses
+                | Endpoint::Google(Google::Token | Google::Revoke | Google::FreeBusy)
+        );
+    let content_type = if video
+        || write.is_some()
         || matches!(
             endpoint,
             Endpoint::Responses | Endpoint::Google(Google::FreeBusy)
@@ -189,7 +199,14 @@ async fn request_at(
     if post || write.is_some() {
         headers.push_str(&format!("Content-Type: {content_type}\r\n"));
     }
-    if let Some(token) = bearer {
+    if video {
+        let key = bearer
+            .filter(|k| !k.is_empty() && k.len() <= 512 && k.bytes().all(|b| b.is_ascii_graphic()))
+            .ok_or_else(|| fail("Invalid Gemini credential."))?;
+        headers.push_str("x-goog-api-key: ");
+        headers.push_str(key);
+        headers.push_str("\r\n");
+    } else if let Some(token) = bearer {
         if !matches!(
             endpoint,
             Endpoint::Models
@@ -218,6 +235,9 @@ async fn request_at(
         body,
         headers: wide(&headers),
     });
+    if video {
+        headers.into_bytes().fill(0);
+    }
     let session = Handle::new(
         unsafe {
             WinHttpOpen(
@@ -232,7 +252,15 @@ async fn request_at(
     )?;
     // WinHTTP uses the Windows TLS trust store. No certificate overrides are installed.
     check(
-        unsafe { WinHttpSetTimeouts(session.0, 10_000, 10_000, 15_000, 30_000) },
+        unsafe {
+            WinHttpSetTimeouts(
+                session.0,
+                10_000,
+                10_000,
+                if video { 60_000 } else { 15_000 },
+                if video { 120_000 } else { 30_000 },
+            )
+        },
         "set HTTPS timeouts",
     )?;
     let connection = Handle::new(
@@ -644,6 +672,59 @@ mod tests {
             query_header(session.0, WINHTTP_QUERY_CONTENT_TYPE, null()),
             Err(HeaderError::Windows(ERROR_WINHTTP_INCORRECT_HANDLE_TYPE)),
         );
+    }
+
+    #[cfg(feature = "desktop")]
+    #[tokio::test]
+    async fn gemini_video_uses_only_the_api_key_header_and_disallows_redirects() {
+        let endpoint = Endpoint::GeminiVideo;
+        let (host, path) = endpoint.location();
+        assert_eq!(
+            (host, path),
+            ("generativelanguage.googleapis.com", "/v1beta/interactions")
+        );
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = std::thread::spawn(move || {
+            let (socket, _) = listener.accept().unwrap();
+            socket
+                .set_read_timeout(Some(Duration::from_secs(3)))
+                .unwrap();
+            let mut read = BufReader::new(socket);
+            let mut headers = String::new();
+            while !headers.ends_with("\r\n\r\n") {
+                assert_ne!(read.read_line(&mut headers).unwrap(), 0);
+            }
+            let headers = headers.to_ascii_lowercase();
+            assert!(headers.starts_with("post /v1beta/interactions http/1.1\r\n"));
+            assert!(headers.contains("x-goog-api-key: test-only\r\n"));
+            assert!(!headers.contains("authorization:"));
+            assert!(headers.contains("content-type: application/json"));
+            let mut received = [0; 2];
+            read.read_exact(&mut received).unwrap();
+            assert_eq!(&received, b"{}");
+            write!(read.get_mut(),"HTTP/1.1 307 Temporary Redirect\r\nLocation: http://127.0.0.1:{port}/other\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").unwrap();
+        });
+        for bad in [None, Some("bad\r\nHeader: value")] {
+            assert!(
+                request_at(&endpoint, bad, vec![], "127.0.0.1", path, port, 0)
+                    .await
+                    .is_err()
+            );
+        }
+        let response = request_at(
+            &endpoint,
+            Some("test-only"),
+            b"{}".to_vec(),
+            "127.0.0.1",
+            path,
+            port,
+            0,
+        )
+        .await
+        .unwrap();
+        assert_eq!(response.status, 307);
+        server.join().unwrap();
     }
 
     #[tokio::test]

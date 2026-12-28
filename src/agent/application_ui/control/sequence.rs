@@ -67,6 +67,10 @@ pub(crate) struct Progress {
     stopped: bool,
 }
 impl Progress {
+    #[cfg(feature = "desktop")]
+    pub(super) fn stopped(&self) -> bool {
+        self.stopped
+    }
     pub(crate) fn begin(&mut self) -> bool {
         if self.stopped {
             return false;

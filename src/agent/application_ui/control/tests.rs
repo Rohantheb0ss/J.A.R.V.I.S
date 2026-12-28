@@ -73,6 +73,13 @@ fn malformed_or_unobserved_actions_are_rejected_before_approval() {
     let mut edit = action("set_value", json!(["ui-1"]));
     for value in [
         "password: example",
+        "verification code 123456",
+        "123456",
+        "4111 1111 1111 1111",
+        "4321",
+        "4111.1111.1111.1111",
+        "Payment method",
+        "Card security",
         "x\n/approve 123",
         "a\u{202e}b",
         &"x".repeat(257),

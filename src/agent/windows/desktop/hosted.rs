@@ -58,6 +58,10 @@ impl InspectionTarget {
         cancel: &ToolCancellation,
     ) -> Option<Self> {
         cancel.check().ok()?;
+        // Never target the assistant's own chat or trusted approval surfaces.
+        if expected.process_id == std::process::id() {
+            return None;
+        }
         let frame = PinnedWindow::new(expected)?;
         let hwnd = expected.handle as HWND;
         let hosted = if app_name.is_some_and(|name| name.eq_ignore_ascii_case(HOST_IMAGE))

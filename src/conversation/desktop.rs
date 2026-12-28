@@ -55,6 +55,18 @@ impl Workflow {
         }
     }
 
+    #[cfg(feature = "desktop")]
+    pub fn progress(&self) -> String {
+        match self.pending.len() {
+            0 => String::new(),
+            1..=4 => format!("Remaining: {}.", self.pending.join(", ")),
+            n => format!(
+                "Remaining: {n} proposed actions. Next: {}.",
+                self.pending[0]
+            ),
+        }
+    }
+
     pub fn unfinished(&self) -> bool {
         !self.pending.is_empty()
     }
@@ -62,6 +74,15 @@ impl Workflow {
     pub fn continuation(&self, objective: &str, window: &str) -> Value {
         json!({"original_user_objective":objective,"window_id":window,"verified_steps":self.operations,
             "outstanding_actions":self.pending})
+    }
+
+    #[cfg(feature = "desktop")]
+    pub fn interrupted(&self, objective: &str, window: &str) -> Value {
+        let mut record = self.continuation(objective, window);
+        record["last_attempt"] = json!(
+            "Interrupted. An action may have occurred. Do not resume automatically. Reinspect on a fresh request and never replay uncertain actions."
+        );
+        record
     }
 
     pub fn partial(&self, mut text: String) -> String {
@@ -182,6 +203,31 @@ mod tests {
             json!(["toggle", "scroll_down", "scroll_down"])
         );
         assert!(!record.to_string().contains("private label"));
+    }
+
+    #[cfg(feature = "desktop")]
+    #[test]
+    fn gui_progress_uses_only_outstanding_verbs() {
+        let mut state = Workflow::default();
+        state.verified(
+            "private label".into(),
+            "expand",
+            vec!["select", "scroll_down"],
+        );
+        assert_eq!(state.progress(), "Remaining: select, scroll_down.");
+        let stopped = state.interrupted("Sort", "window-1");
+        assert_eq!(stopped["verified_steps"], json!(["expand"]));
+        assert!(
+            stopped["last_attempt"]
+                .as_str()
+                .unwrap()
+                .contains("never replay")
+        );
+        assert!(!stopped.to_string().contains("private label"));
+        state.verified("private label".into(), "select", vec!["scroll_down"]);
+        assert_eq!(state.progress(), "Remaining: scroll_down.");
+        state.verified("private label".into(), "scroll_down", vec![]);
+        assert!(state.progress().is_empty());
     }
 
     #[test]

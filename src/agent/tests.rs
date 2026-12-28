@@ -1202,7 +1202,21 @@ async fn paired_chrome_task_uses_scoped_reads_exact_confirmation_and_bounded_con
             );
             let (permissions, _) = reporter.permission_scope();
             assert!(!registry.chrome_flow.lock().unwrap().withdrawn());
-            permissions.revoke(None);
+            let report = run(
+                &mut mock([turn(vec![], "Stale private answer")]),
+                self::job(&registry, AgentLimits::default()),
+                &mut Vec::new(),
+                |event| {
+                    if matches!(event, Event::ModelTurn(_)) {
+                        permissions.revoke(None);
+                    }
+                },
+                std::future::pending(),
+            )
+            .await;
+            let withheld = report.result.unwrap();
+            assert!(withheld.contains("Evidence withheld"));
+            assert!(!withheld.contains("Stale private answer"));
             assert!(registry.chrome_flow.lock().unwrap().withdrawn());
             assert!(matches!(
                 registry

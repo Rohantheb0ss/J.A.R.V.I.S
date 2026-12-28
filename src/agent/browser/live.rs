@@ -496,6 +496,9 @@ impl Workflow {
             // Opening a results page only proves navigation. Require the same
             // tab revision to be read even if the model omitted that step.
             if data["source"] == "https://www.google.com/search"
+                && ["headings", "text", "tables", "elements"]
+                    .iter()
+                    .any(|field| data[*field].as_array().is_some_and(|rows| !rows.is_empty()))
                 && self
                     .unread_searches
                     .get(id)

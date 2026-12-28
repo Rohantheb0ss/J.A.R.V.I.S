@@ -102,7 +102,18 @@ fn chrome_new_tab_search_is_scoped_and_requires_a_matching_receipt() {
             .contains("read results on t3")
     );
     assert!(!flow.completed);
+    let mut page = json!({"status":"verified","result":{"source":"https://www.google.com/search","document":"empty","revision":1,"elements":[],"text":[],"headings":[],"tables":[]}});
+    flow.observe(&read, &page).unwrap();
+    assert!(
+        flow.finish("Done", false)
+            .unwrap()
+            .contains("read results on t3")
+    );
+    assert!(!flow.completed);
     flow.tabs.get_mut("t3").unwrap()["revision"] = json!(2);
+    page["result"]["text"] = json!(["Unrelated results"]);
+    flow.observe(&read, &page).unwrap();
+    assert!(!flow.completed);
     flow.observe(&read,&json!({"status":"verified","result":{"source":"https://www.google.com/search","document":"changed","revision":1,"elements":[]}})).unwrap();
     assert!(
         flow.finish("Done", false)

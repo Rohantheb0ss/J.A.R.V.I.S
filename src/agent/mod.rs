@@ -387,6 +387,13 @@ async fn execute(
             progress.usage.output = progress.usage.output.saturating_add(output);
         }
         check_cancel()?;
+        // A page lease can expire or be revoked while the provider is replying.
+        if job.registry.paired_mode() {
+            let flow = job.registry.chrome_flow.lock().unwrap();
+            if flow.withdrawn() {
+                return Ok(flow.partial("Chrome permission withdrawn. Evidence withheld."));
+            }
+        }
         if done.calls.is_empty() {
             if job.registry.paired_mode() && !done.answer.trim().is_empty() {
                 let mut flow = job.registry.chrome_flow.lock().unwrap();

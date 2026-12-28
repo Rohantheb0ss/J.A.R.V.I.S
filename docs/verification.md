@@ -1,5 +1,72 @@
 # Verification status
 
+## Combined desktop • 28 December 2026
+
+[Source accounting and walkthrough](combined-desktop.md) for the local integration. Earlier entries below are source-specific records. Windows x64 MSVC, Rust 1.100.1, Node 24.14.1, locked offline dependencies, three Cargo jobs, debug symbols and incremental builds off. One shared target. Frontend built first.
+
+| Final check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Default Rust | 488 (483 unit + 5 integration) | 0 | 35 |
+| Desktop Rust | 613 (608 unit + 5 integration) | 0 | 35 |
+| Focused desktop, Chrome and takeover | 12 | 0 | 0 |
+| Vitest | 199 in 16 files | 0 | 0 |
+| Node paired session / Ratings | 12 / 5 | 0 | 0 |
+
+Overlapping configurations and nested crash subprocess results are counted separately, never added to the top-level counts. Both all-target Clippy runs with warnings denied, Rust formatting, both locked builds, TypeScript, Vite and compiled GUI help passed. Existing directive and chunk-size warnings remain. No dependency changes.
+
+The full Rust suites ran single-threaded in a byte-verified disposable source mirror outside the protected worktree path. Six default fixtures initially failed because their empty local target directory was missing. Only that directory was added. The desktop test for task replacement now asserts deferral on an empty desktop and availability after submission. Focused Rust, formatting, lint, builds, extension and frontend checks ran in the combined checkout. After the Rust mirror was made a presentation-only adjustment removed a duplicate Tasks orb and aligned Home. The final frontend tests, built UI review and native compilation include that adjustment. The staged 34,731,008-byte executable matched the desktop build by SHA-256. Its embedded asset names and Cargo dependency file matched the final App JS, entry point and CSS. The shared Cargo target measured 2,148,934,664 logical bytes including reused artifacts.
+
+Independent review led to regressions for empty Chrome reads, revocation during a response and cancelling video preparation before IPC. The local preview cancel button is replaced by runtime cancellation once submission starts. The desktop approval identifies the correct scope, focuses Deny and restores focus. One streaming renderer handles the original jump-to-latest assertion. Task postconditions, authorization and target identity checks remain native.
+
+Local samples, not authenticated benchmarks
+
+- Isolated headless Edge with mock Tauri events and local assets at 1132 × 780 and Settings at 810 × 660. A short orb click focused Command. Fourteen characters arrived intact in 454 ms with 22 ms requested delay per character. One renderer counter sample was 57.5 fps during simulated thinking. No idle FPS or hardware GPU conclusion. Tasks displayed one orb and a Markdown table.
+- Five synthetic silent 480 × 270 WebM drops of 10,286 bytes each, then Discard. Forced-GC JS heap was 3,950,704 bytes initially, 4,354,920 after the first discard and 4,951,516 after the fifth. Only the ready command reached mock IPC. This short sample includes warm-up and excludes native video buffers. Longer-run retention remains unmeasured.
+- Twelve synthetic Windows input notifications took 94–218 µs from queue post to pump exit. The test process went from 320 to 322 handles after the series. Simulated stop to next dispatch rejection took 0.5–4.3 µs. These do not measure human input latency.
+- Mocked paired Chrome took six turns, 29,724 serialized request bytes and 13 ms tool time including simulated approvals. No live token or latency claims.
+
+Still pending owner acceptance on real devices and accounts. In particular, verify Chrome extension 1.1.0 on Aether, physical interruption in Calculator, real Gemini audio, actual provider responses, Calendar decisions, and chosen export destinations. No user prompts, microphone recordings, real approvals, media uploads or Google writes were used in the automated checks.
+
+## Full recording and audio review · 27 December 2026
+
+The experimental desktop can send the original recording to Gemini 3.8 Flash after explicit confirmation. The earlier three-frame ChatGPT mode remains separately selectable. Both are tool-free and neither grants permission to act on recorded instructions.
+
+- The frontend suite passed 133 tests. TypeScript and Vite passed with existing motion directive and large lazy 3D chunk warnings. New tests exercise the UTF-8 packet and file limit, setup when the key is missing, prompt submission without consent, isolated frame sending and cancellation on a profile change.
+- Playwright used isolated Edge, the app CSP and mock Tauri commands. A synthetic 40,165-byte WebM with Opus went through the picker. A 45,649-byte H.264 MP4 with AAC went through drag and drop. Each complete file matched its input byte for byte at the mock boundary. There was one call per confirmation and none before it. Checked the small 680 × 540 layout. No owner's recording or provider account was used.
+- Rust tests verify raw input and window restrictions, complete inline base64 round trip, static 2 fps with audio, no interaction storage or tools, incomplete response rejection, cancellation and API key isolation with redirect refusal against loopback.
+- Rust formatting, desktop all-target Clippy with warnings denied, the offline locked Windows build and GUI help passed. The serial desktop suite passed 592 unit tests and 5 integration tests with 0 failures and 35 ignored in the hash-checked disposable checkout.
+- Pending live check: use a short disposable recording with a visible change and a spoken detail absent from the screen. Ask “What changed on screen, what did I say, and when?” Confirm the full Gemini action and check both answers. The automated checks do not verify key eligibility, quota or authenticated interpretation.
+
+## Phase 15G · Experimental desktop media · 27 December 2026
+
+- In `experiment/ui-skills`, Vitest passed 129 tests in 11 files. TypeScript and Vite passed with existing Framer Motion directive and lazy 3D chunk size warnings. Rust formatting, offline locked desktop Clippy across all targets with warnings denied, the Windows desktop build and `gui --help` passed. The offline serial desktop suite in a hash-checked disposable copy outside protected paths passed 592 tests (587 unit and 5 integration), 0 failed and 35 ignored.
+- Playwright in isolated Edge used the built frontend with the app CSP and simulated desktop IPC. A local piston lesson produced PNG, WebM and three-stage JSON downloads. Cancel then record worked. Reopening the JSON reached the expected diagram command. Reattaching WebM produced three distinct previews. No request was sent until Send. Removing the middle sample left two timestamped JPEGs in the mock request. A synthetic H.264 MP4 produced three distinct previews and Discard cleared them with zero sends.
+- In the rebuilt Windows app, Settings exposed the model opener. The offline piston example prepared a six-second WebM and offered Save. File downloads were exercised in isolated Edge. Native Windows save destination, saved file reopening and authenticated interpretation of selected video frames remain for owner acceptance.
+- To repeat, open Settings → Visual lessons → 3D models → Slider-crank, advance to the last step, and select Export while playing. Save a clip and the model JSON. Reopen the JSON through Visual lessons. Drop the clip in the main chat, review and exclude one frame, then optionally ask which visible parts moved. Only sampled stills are shared on Send. No audio or continuous video analysis.
+
+## GUI desktop control and physical takeover · 27 December 2026
+
+Local experiment on `codex/gui-desktop-takeover` based on `eafca10`. Windows x64 MSVC, Rust 1.100.1, offline locked dependencies, one Rust test thread, incremental and development debuginfo disabled. One reusable target with three build jobs. Built the app from the feature checkout. Both routine suites used a hash-checked source copy outside protected `.codex` paths. The in-tree focused run rejected eight path-sensitive fixtures, including trusted folders and skill storage. No path exclusions or assertions were relaxed.
+
+| Check | Passed | Failed | Ignored |
+| --- | ---: | ---: | ---: |
+| Default Rust suite (465 unit and 5 integration) | 470 | 0 | 35 |
+| Desktop Rust suite (539 unit and 5 integration) | 544 | 0 | 35 |
+| Focused desktop, UI Automation, permission and cancellation filter | 135 | 0 | 2 |
+| Takeover subset | 8 | 0 | 0 |
+| Frontend (including four desktop control checks) | 85 | 0 | 0 |
+| Chrome session / ratings | 8 / 5 | 0 | 0 |
+
+These suites overlap. Formatting, both all-target Clippy configurations with warnings denied, default and desktop builds, TypeScript, Vite, and the executable's `gui --help` passed. Vite reported existing directive and bundle size warnings. Initial fixture failures included stale references and a missing rendered image during a period with no foreground window. After the desktop became available, the owned tests passed. An intermittent missing menu inspection also poisoned the shared fixture lock in three subsequent tests. Reproduction in the default build showed a timeout after verified expansion. Temporary stage timings in the disposable copy measured 2,035–2,239 ms for a raw password search and 2,147–2,210 ms for a separate control sweep with the native dropdown open, before the requested read. Replacing duplicate scans on reads alone exposed another timeout at scroll. Metadata now rejects sensitive labels inside its existing traversal. Commands screen the bounded visible tree for password controls and sensitive labels before review and each dispatch, independently of model-selected limits. They also check target ancestry and identity. Screenshots still require the independent raw password search before and after capture. Budgets and assertions were preserved.
+
+**What was exercised.** Mocked model turns test the callable catalogue, isolation after routing and refusal to mix desktop and delegated work. The GUI integration test uses the actual Rust dialog, deserialized decision, application UI broker, disposable native window, two button invocations and final display readback. This fixture uses two direct tool calls (inspection and the button sequence) and zero model calls. Decisions and physical interruption are simulated. Tests cover rejection of bypasses, duplicate or mismatched decisions, held inputs, before-dispatch and in-flight interruption, registration loss, fresh scope after pause, denial, expiry, revocation, cancellation and retirement. The monitor registration test checks Windows registration and restoration. The pump test posts synthetic notifications to a private thread queue. Neither injects keystrokes or moves the pointer.
+
+**Measurements.** Run `cargo test --locked --features desktop takeover -- --test-threads=1 --nocapture` with `JARVIS_BENCHMARK=1`. From 12 synthetic iterations, stop entry to latched was 0.4–1.8 µs, to refusal of a new dispatch 0.6–2.2 µs, and to join of a deliberately blocked thread released by the test 41.6–103.8 µs. Posting a synthetic input notification to pump exit took 312–745 µs over 12 samples. The latter includes scheduling and teardown. None measures real input delivery or a blocking COM call.
+
+In three pairs of 500 ms idle intervals the isolated test process recorded no CPU time increment at the Windows counter resolution. Working set went from 36,855,808 to 36,872,192 bytes (+16 KiB per pair), with one additional pump thread and 327 to 332 handles while armed. In the subsequent 12-cycle synthetic notification run, handles went from 327 to 332 on first arm, then 334 while armed and 329 after final teardown. No detector threads remained. The two additional process handles were not attributed. This short run does not establish long-term resource behavior.
+
+**Pending owner checks.** Follow [desktop control and takeover](guidance.md#desktop-control-and-takeover). Test mouse movement, buttons, wheel and keyboard separately, including immediately after approval. Check that cancellation preserves any already verified step. Live GUI Calculator model rounds, tool calls, latency, hardware input timing and behavior on the owner's applications remain unmeasured. Earlier CLI acceptance is separate. No authenticated inference, real account changes, input injection or live desktop-control workflow was used for automated verification.
+
 ## App-wide cinematic polish · experimental Windows build
 
 Expressive orb follow-up. The 9 focused canvas and SVG tests passed. The full frontend suite passed 175 tests across 15 files, 0 failed and 0 skipped. TypeScript, Vite, Rust formatting and the locked offline desktop build passed. A synthetic browser fixture checked the rendered gaze, press and smile. At 1180×770 and 710×585, all 12 clicks varied the route, stayed inside the workspace, focused the prompt and met its outline with a maximum measured gap of 0 CSS pixels. Reduced motion skipped the trail. No Rust changes or live inference for this refinement.

@@ -1,5 +1,16 @@
 # Desktop guidance and interactive learning
 
+## Desktop control and takeover
+
+Start a desktop build with `gui --allow-system-details --allow-ui-inspection --allow-ui-control`. Optional `--allow-window-vision` enables separate requests for capture and transmission. Check **Settings → Desktop control**. For main-chat control, disconnect paired Chrome, finish any pending pairing and turn off Public web. Guide and Circle remain available with paired Chrome. Guide’s separate Review action still requires exact local approval. Their highlights and observed state changes do not prove who clicked or authorize action.
+
+1. Open Calculator in Standard mode and clear it. In the main J.A.R.V.I.S. chat, ask “Use Calculator to calculate 172 times 48 and verify the result.” Check the window, process and bounds. Allow inspection only for that window. Review the button order and expected display. Approve only a matching request. Release the button or key and keep input still. Verify 8,256 independently.
+2. Ask “Clear Calculator and verify zero.” Deny the action and confirm the display stays unchanged. Repeat and approve if correct. Verify zero. For a text check use a disposable, blank, unsaved Notepad window and a short non-sensitive sentence. Value replaces the entire supported field. Never enter secrets or payment data.
+3. Request another sequence. After approving it, move the mouse, scroll, click or press **Esc** (any key works). Also try **Stop**. Look for a pause or cancellation, review verified work and any uncertain command. A fast sequence can finish before the input arrives. Nothing resumes when you stop moving. Check the actual window before giving a fresh instruction. **Revoke** cancels work and withdraws runtime access.
+4. Reopen Guide and ask where to click. It should only show directions. Quick Ask and Gemini Live cannot execute these GUI actions.
+
+Native patterns support invoke, replacement text, focus, selection, toggle, expand/collapse and scrolling on compatible controls. Isolated popups, owner-drawn widgets, locked or remote desktops, protected, elevated or sensitive windows and an unavailable input monitor can prevent execution. Approve each change locally. No mouse or keyboard injection, unattended operation or automatic retry is provided. Broader CLI desktop management and test-fixture modes remain separate.
+
 ## How the pieces fit
 
 The drawing and learning features already existed in the uncommitted Quick Ask checkout, including an ink board, manually placed practice targets, attachment crop, Three.js viewer, math text, local quizzes and maps. They had no authenticated cross-app walkthrough. The initial inspection found 35 modified tracked files and additional untracked work. The main checkout was left alone.

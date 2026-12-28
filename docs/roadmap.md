@@ -1,5 +1,9 @@
 # Development roadmap
 
+The local [combined desktop experiment](combined-desktop.md) brings these changes together on the optimization baseline for Windows acceptance. Keep all four source branches until explicit retirement approval. No main integration or release is implied.
+
+The isolated [GUI desktop control experiment](guidance.md#desktop-control-and-takeover) extends 11B's existing UI Automation actions to main chat with exact confirmation and physical takeover. Owner acceptance of the GUI and real-device interruption is pending. No global input injection or automatic resume is planned in this milestone.
+
 **App-wide interaction trial.** The same worktree now includes controlled feedback for Quick Ask, messages, verified tasks, guided learning, timetable review and Settings. Offline examples are in Settings → Appearance → Preview interactions. Native hotkey, voice and external integration acceptance remain separate from synthetic checks.
 
 **Isolated cinematic orb trial.** Home interaction, voice levels and simulated Settings previews are local to `experiment/cinematic-orb`. Owner evaluation of motion, live Gemini timing and integrated graphics cost is pending. This trial does not change the main release or the permissions roadmap.
@@ -92,12 +96,13 @@ Phase 6 uses a serialized worker, workflow revisions and independent unattended 
 
 See [verification](verification.md#phases-15a15c). Automated self-editing, unattended desktop execution and recovery of mutations remain outside these milestones.
 
-## Desktop milestones 15D–15F
+## Desktop milestones 15D–15G
 
 | Milestone | Local implementation | Owner checks pending |
 | --- | --- | --- |
 | 15D | Bounded earlier reply excerpts, task-aware tool discovery, content-free request metrics | Real provider follow-ups, task selection, actual token and quality comparison |
 | 15E | Find a control, compare approved window observations, state-aware guidance | Changed layouts, highlighting and fresh action review on a real application |
 | 15F | Local schedule drafts, exact approval, pause, session runner with Chrome connected, inbox and last result | Disposable reminder and Windows notification delivery |
+| 15G | Opt-in full recording and audio review in Gemini, selected-frame ChatGPT vision and 3D exports | Check timestamped speech and scene changes on a disposable recording, then reopen saved files in Windows |
 
-Earlier 15A–15C live checks remain deferred. Multimedia and external service integrations remain separate proposals.
+Earlier 15A–15C live checks remain deferred. Phase 15H has been dropped from the roadmap.

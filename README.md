@@ -1,5 +1,18 @@
 # J.A.R.V.I.S.
 
+**Local combined desktop experiment.** Open the [integration matrix and Windows walkthrough](docs/combined-desktop.md) for the staged launch, tested combinations and browser mode boundaries. Existing examples below also cover older standalone builds.
+
+### Recording review and 3D exports (experimental desktop)
+
+Attach one MP4 or WebM (up to three minutes) in the main chat. The preview is local. Type an optional question and choose how to share it.
+
+- **Send video + audio to Gemini** sends the complete file up to 64 MiB, including audio and embedded metadata, to Google with your question. Use Settings → Gemini Live to configure a Google AI Studio key. This separate Gemini 3.8 Flash request may incur API charges. It requests two visual samples per second across the recording and the available audio. Very short visual events can be missed. [Google's video processing guide](https://ai.google.dev/gemini-api/docs/video-understanding) describes how sampling works.
+- **Frames only** lets you review up to three stills and remove any private ones. The ordinary Send button shares only the selected JPEGs, timestamps and question with ChatGPT. This option works up to 128 MiB. Removing a frame disables full-file sharing for that draft. Discard clears the attachment.
+
+The main conversation keeps its selected model. Full-video reviews are standalone and cannot trigger tools. Attach a clip again for a new video question.
+
+In a 3D explanation, choose **Export**, choose a format and click **Save**. PNG captures the current canvas. WebM records six silent seconds while playback is running. Model JSON preserves all stages for **Settings → Visual lessons → Open saved 3D model**. These are local downloads. Keep the viewer visible while recording.
+
 ### Cinematic glass orb experiment
 
 On Home, move toward the glass face, then click it or press Enter or Space to focus the prompt. The light follows the prompt outline. Settings → Appearance → Preview orb plays simulated states offline. Select Done to return. Reduced motion keeps the controls and static state cues.
@@ -46,6 +59,8 @@ cargo build --locked --features desktop --target-dir target/phase13f
 $desktop = & .\desktop\stage-windows.ps1 -Executable .\target\phase13f\debug\jarvis.exe
 & $desktop gui --allow-system-details --allow-folder-metadata
 ```
+
+For [native desktop control](docs/guidance.md#desktop-control-and-takeover), add `--allow-system-details --allow-ui-inspection --allow-ui-control` to `gui`. Window vision is optional and has separate capture and transmission confirmations. With Chrome disconnected, ask in the main chat, “Use Calculator to calculate 172 times 48 and verify the result.” Check the exact window and action before approving. Once execution starts, move the mouse or press any key to stop further commands. Check the receipt before making a fresh request.
 
 Run `gui` alone for basic access. Analyze system uses the first flag. Work with files requires both flags and a separate task-specific local approval. Both cards run locally. Use the existing CLI provider setup for authenticated chat. For Gemini Live, enter the Google AI Studio API key under **Settings → Gemini Live**. **Save securely** stores it with Windows DPAPI for the current Windows user under `%LOCALAPPDATA%\Jarvis\gemini`. **Forget saved key** removes the local record. **Use for session** keeps the key in memory until exit. The GUI uses an explicit session key first, followed by the saved key and then `GEMINI_API_KEY`. The CLI still uses its environment variable. Click the microphone, wait for Ready, then use Talk and Finish. A Google Workspace connection does not supply the Gemini key. See [desktop checks](docs/verification.md#phase-14-desktop-preview) for acceptance and limitations.
 
@@ -190,6 +205,10 @@ Choose **Open Public web** and then **Enable public web** in Tools. Disconnect C
 **CLI.** Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environment. Set `[web].search_provider` to `"exa"` or `"brave"` and run `& $jarvis assistant --allow-web`. Ask for a public topic and review the exact query before approving. The selected provider receives the query. See [search provider terms](docs/distribution.md#web-search).
 
 ### Pair an existing Chrome session
+
+**Search or open from New Tab.** With paired Chrome extension 1.1.0, ask “Search Chrome for this week's technology news and open one article after verifying its date.” For a known destination, ask “Open https://example.org/ in a new tab and verify the heading.” Neither needs the contents of the current tab. Aether, Chrome pages and other extension pages remain excluded. Review the exact Google search terms or public HTTPS URL before opening. Reading the new page requires tab and origin access. Google receives approved searches in the connected normal Chrome profile.
+
+To upgrade, open `chrome://extensions` and check **J.A.R.V.I.S. paired Chrome**. Use Reload if it was loaded from this checkout's updated `chrome-extension` directory. For an older checkout, load this directory with **Load unpacked**. Verify version **1.1.0** and pair again after changing the extension. The Ratings helper is separate and unchanged. A blocked or unfinished Chrome task is marked **partial** with verified and outstanding steps. Check the actual page before starting another request.
 
 For Phase 12.2, see the [consolidated desktop, storage and Chrome acceptance procedure](docs/verification.md#phase-122-owner-acceptance) for the new executable and registration command.
 

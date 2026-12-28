@@ -1,5 +1,17 @@
 # Security policy
 
+The [combined desktop](docs/combined-desktop.md) keeps separate decisions for inspection, local capture, sharing and exact actions. Guide observations and circled pixels cannot authorize clicks. Its separate Review action requires a fresh local decision. Paired searches require a normal Chrome window and approved search terms. A withdrawn evidence grant stops the next tool batch or answer. Cancelling a transfer cannot recall bytes already sent.
+
+## Video review in the experimental GUI
+
+Dropping a recording previews it locally. The explicit Gemini action shares the whole original file, including audio and embedded metadata, with Google. Avoid private material. The API key stays in Rust and follows the existing Gemini settings. This uses a single inline interaction with store disabled. That setting controls interaction history and does not guarantee zero provider retention. The separate ChatGPT path shares only reviewed stills. Cancelling or revoking access cannot retrieve data already transmitted. Neither review provides tool authority. No recording is written to assistant history.
+
+### Interactive desktop actions
+
+Main-window typed requests can use native UI Automation with the three explicit launch gates and independent inspection and exact-action approvals. Review the target process, controls, text, sequence and expected effect locally. Labels and images are untrusted. A launch gate, a guide or a provider cannot authorize a change. Do not use this mode for credentials, payment data or security prompts. Password and sensitive-screen detection depends on application accessibility metadata and cannot identify every secret.
+
+During approved execution J.A.R.V.I.S. observes Windows mouse and keyboard activity for cancellation, without reading typed text, button payloads or coordinates. Held-input checks retain no key history. No input is injected or swallowed. A stop prevents later dispatches but cannot undo a command already in flight. Check the application before issuing a fresh request. See [the walkthrough](docs/guidance.md#desktop-control-and-takeover).
+
 ## Experimental Windows control and voice
 
 Desktop control defaults off. `gui --allow-ui-control` requires `--allow-ui-inspection` and `--allow-system-details`. Window discovery uses process identity locally. Only a local inspection decision can disclose the selected window's bounded control metadata to native ChatGPT. A standalone conversation proposal can open review, never act. The ordinary guide has no interaction tool. Only the separate **Review action** handoff can present a native mutation, and every dispatch needs an exact, single-use decision in that same overlay. Review the process, window, ordered operations, text and expected result carefully. Focus can switch applications and some native providers may activate their window.

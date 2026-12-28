@@ -113,6 +113,24 @@ test("ratings handoff is popup-only, one-use, expires and never touches a tab",a
     assert.equal(get(),null);
     assert.deepEqual(calls,[]);
 });
+test("new_tab verifies a normal active tab without reading its URL, title or page", async()=>{
+    const {context,port,chrome,calls}=fixture();
+    const request={action:"new_tab",value:null};
+    for (const extra of [{value:"https://example.org/"},{target:{}},{control:{}}]) {
+        assert.equal((await context.perform({...request,...extra},port)).status,"restricted");
+    }
+    assert.equal(calls.length,0);
+    const reply=await context.perform(request,port);
+    assert.equal(reply.status,"verified");
+    assert.deepEqual(JSON.parse(JSON.stringify(reply.result)),{created:true,active:true});
+    assert.deepEqual(JSON.parse(JSON.stringify(calls)),[{windowId:10,active:true}]);
+    chrome.tabs.get=async id=>({id,windowId:10,active:false});
+    assert.equal((await context.perform(request,port)).status,"uncertain");
+    chrome.windows.getLastFocused=async()=>({id:10,incognito:true});
+    assert.equal((await context.perform(request,port)).status,"restricted");
+    assert.equal(calls.length,2);
+});
+
 test("Aether is private but search and open can start without a usable active tab", async()=>{
     const {context,rows,chrome,calls,port}=fixture();
     rows[0].url="chrome-extension://example/newtab.html";
@@ -267,4 +285,58 @@ test("a tab listing that finishes after disconnect leaves the next pairing empty
     const reply=await context.perform({action:"list"},port);
     assert.equal(reply.status,"unknown");
     assert.equal(vm.runInContext("tabs.size",context),0);
+});
+
+test("physical Chrome probes read only the focused pinned document; links need exact readback",async()=>{
+    const {context,rows,chrome,port,calls}=fixture();
+    const [target]=(await context.perform({action:"list"},port)).result.tabs;
+    const probe={target,document:"doc1",action:"pointer_probe"};
+    assert.equal((await context.perform(probe,port)).status,"verified");
+    assert.equal(calls.length,1);
+    assert.deepEqual(Array.from(calls[0].documentIds),["doc1"]);
+    rows[0].active=false;
+    assert.equal((await context.perform(probe,port)).status,"stale");
+    rows[0].active=true;
+    chrome.windows.get=async()=>({focused:false});
+    assert.equal((await context.perform(probe,port)).status,"stale");
+    chrome.windows.get=async()=>({focused:true});
+    const receipt={...probe,action:"pointer_result",control:{kind:"link",href:"https://example.org/destination"}};
+    rows[0].url="https://example.org/unexpected";
+    context.changed(1,{url:rows[0].url});
+    assert.notEqual((await context.perform(receipt,port)).status,"verified");
+    rows[0].url=receipt.control.href;
+    assert.equal((await context.perform(receipt,port)).result.navigated,true);
+    assert.equal(calls.length,1);
+    assert.equal((await context.perform(probe,port)).status,"tab_stale");
+});
+
+test("physical click checks visibility, zoom, occlusion, revision and a real state change without DOM input",()=>{
+    const control={kind:"checkbox",ref:"r",checked:false,disabled:false,label:"Details"};
+    const el={type:"checkbox",checked:false,isConnected:true,click(){assert.fail("extension click");},
+        getClientRects:()=>[1],checkVisibility:()=>true,getAttribute:k=>k==="aria-label"?"Details":null,
+        matches:s=>s==="input[type=checkbox],input[type=radio]",closest:s=>s.startsWith("a[href]")?el:null,
+        getBoundingClientRect:()=>({left:20,right:40,top:50,bottom:70})};
+    const state={revision:7,nodes:new Map([["r",el]])};
+    const scope=vm.createContext({__jarvisPairedPage:state,URL,location:new URL("https://example.org/"),
+        document:{querySelector:()=>null,elementFromPoint:()=>el},visualViewport:{scale:1},
+        innerWidth:400,innerHeight:300,devicePixelRatio:1.25});
+    vm.runInContext(load("page.js")+"\nself=top=globalThis;",scope);
+    const ask=(action="pointer_probe",value="true")=>scope.inspectPage({action,control,revision:7,value});
+    assert.equal(ask("pointer_probe","false").status,"restricted");
+    scope.visualViewport.scale=2;
+    assert.equal(ask().status,"restricted");
+    scope.visualViewport.scale=1;
+    scope.document.elementFromPoint=()=>null;
+    assert.equal(ask().status,"stale");
+    scope.document.elementFromPoint=()=>el;
+    assert.deepEqual(Array.from(ask().result.viewport),[38,75,500,375]);
+    assert.equal(ask("pointer_result").status,"unknown");
+    assert.equal(ask().status,"verified");
+    assert.equal(el.checked,false);
+    state.nodes.clear();
+    state.revision++;
+    assert.equal(ask().status,"stale");
+    el.checked=true;
+    assert.equal(ask("pointer_result").result.matched,true);
+    assert.equal(ask("pointer_result").status,"stale");
 });

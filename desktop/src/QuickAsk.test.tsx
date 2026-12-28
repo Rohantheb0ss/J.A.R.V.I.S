@@ -167,3 +167,54 @@ it("retains partial task evidence through an approval handoff and never decides 
   expect(document.querySelector(".quick-response .run-state")?.textContent).toContain("Partial coverage");
   expect(document.querySelector(".quick-status button")).toBeNull();
 });
+
+const motion = () => bridge.invoke.mock.calls.filter(([cmd,arg]) =>
+  cmd==="quick_control" && arg.command.action==="motion").at(-1)?.[1].command.mode;
+
+it("trails only with an empty, active prompt and stops on dismissal",async()=>{
+  await open();
+  expect(motion()).toBe("follow");
+  expect(bridge.handlers.has("quick-gaze")).toBe(true);
+  const type=(value:string)=>act(()=>{
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value")!.set!.call(input(),value);
+    input().dispatchEvent(new Event("input",{bubbles:true}));
+  });
+  type("keep still");
+  expect(motion()).toBe("eyes");
+  type("");
+  expect(motion()).toBe("follow");
+  act(()=>window.dispatchEvent(new Event("blur")));
+  expect(motion()).toBe("off");
+  act(()=>window.dispatchEvent(new Event("focus")));
+  expect(motion()).toBe("follow");
+  emit("assistant",{kind:"answer",text:"Reading"});
+  expect(motion()).toBe("eyes");
+  emit("quick-side",false);
+  expect(document.querySelector("main")?.dataset.above).toBe("false");
+  expect(document.activeElement).toBe(input());
+  escape();
+  expect(motion()).toBe("off");
+  emit("quick-visible",null);
+  act(()=>window.dispatchEvent(new Event("focus")));
+  expect(motion()).toBe("off");
+});
+
+it("keeps the native shortcut still with reduced motion",async()=>{
+  vi.stubGlobal("matchMedia",()=>({matches:true}));
+  await open();
+  expect(motion()).not.toBe("follow");
+  expect(motion()).not.toBe("eyes");
+  expect(document.activeElement).toBe(input());
+});
+
+it("offers final chart exports without dispatching a new Quick Ask request",async()=>{
+  const fixture="```chart\n"+JSON.stringify({title:"Run",type:"bar",labels:["A","B"],series:[{name:"East",values:[1,2]}]})+"\n```";
+  await open();
+  emit("assistant",{kind:"delta",text:fixture});
+  expect(document.querySelector(".data-chart")).toBeNull();
+  emit("assistant",{kind:"answer",text:fixture});
+  bridge.invoke.mockClear();
+  act(()=>document.querySelector<HTMLButtonElement>(".chart-tools button[aria-expanded]")!.click());
+  expect(document.querySelector(".chart-choices")?.textContent).toContain("Save chart as PNG");
+  expect(bridge.invoke).not.toHaveBeenCalled();
+});

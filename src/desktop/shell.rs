@@ -692,6 +692,14 @@ pub(super) fn start(config: Config, access: Access) -> tauri::Result<()> {
                     pilot::dismiss(&ink);
                 }
             }
+            Event::ChromeApproval { .. } if owner.load(Ordering::Acquire) != 0 => {
+                // Pilot never receives a Chrome approval ticket. Surface the usual trusted dialog.
+                if let Some(main) = handle.get_webview_window("main") {
+                    let _ = main.unminimize();
+                    let _ = main.show();
+                    let _ = main.set_focus();
+                }
+            }
             Event::GuideOwner(hwnd) => {
                 owner.store(*hwnd, Ordering::Release);
                 return;

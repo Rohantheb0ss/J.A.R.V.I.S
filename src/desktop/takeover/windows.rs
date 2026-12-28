@@ -1,5 +1,5 @@
 //! A single temporary Raw Input sink. Monitor notifications only, never the
-//! keyboard/mouse payload. UI Automation synthesizes no input to exempt.
+//! keyboard/mouse payload. Never exempt input during Pilot mouse actions.
 use super::Latch;
 use std::{
     os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle},

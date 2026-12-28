@@ -21,13 +21,13 @@ export type ToolData = {
 type Props = {
   data?: ToolData;
   busy: boolean;
-  paired?:boolean;
+  pairing?:boolean;
   productivity?:boolean;
   children?:React.ReactNode;
   request: (request: Record<string, unknown>) => void;
 };
 
-export function Toolbox({ data, busy, request, paired, productivity, children }: Props) {
+export function Toolbox({ data, busy, request, pairing, productivity, children }: Props) {
   const [path, setPath] = useState("");
   const [search, setSearch] = useState("");
   const [page, setPage] = useState(0);
@@ -79,7 +79,7 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
           </div>
         ))}
         <h3 id="checkpoint">Worker checkpoint</h3>
-        {checkpoint?.resumable && <p>{paired?"Disconnect Chrome to resume. ":""}Review the saved plan and verified count before resuming. Completed observations stay historical. Pending reads require current access.</p>}
+        {checkpoint?.resumable && <p>{pairing?"Finish pairing to resume. ":""}Review the saved plan and verified count before resuming. Completed observations stay historical. Pending reads require current access.</p>}
         {checkpoint?.plan && typeof checkpoint.plan==="object" && <p>{Object.values(checkpoint.plan).flat().filter(v=>typeof v==="string").map(v=>v.replaceAll("_"," ")).join(" → ")}</p>}
         <p>{checkpoint?.state.replaceAll("_", " ") ?? "No saved checkpoint"}
           {checkpoint?.id && <> · {checkpoint.verified_steps} of {checkpoint.total_steps} steps verified</>}
@@ -89,7 +89,7 @@ export function Toolbox({ data, busy, request, paired, productivity, children }:
             <input value={path} onChange={e => setPath(e.target.value)} placeholder="Original folder path" aria-label="Original folder path" />
           )}
           <div className="skill-actions">
-            {checkpoint.resumable && <button disabled={busy || paired || (needsFolder && !path.trim())}
+            {checkpoint.resumable && <button disabled={busy || pairing || (needsFolder && !path.trim())}
               onClick={() => request({ action: "resume", id: checkpoint.id, path: needsFolder ? path : "" })}>
               Resume
             </button>}

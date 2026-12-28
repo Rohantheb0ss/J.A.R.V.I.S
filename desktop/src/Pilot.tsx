@@ -1,13 +1,14 @@
 import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { ArrowUp, Camera, Check, ChevronDown, Eye, GripHorizontal, Monitor, MousePointer2, Play, SkipForward, Square, X } from "lucide-react";
+import { ArrowUp, Check, ChevronDown, GripHorizontal, Monitor, Play, SkipForward, Square, X } from "lucide-react";
 import { Dictation, type DictationHandle, type DictationStage } from "./Dictation";
 import { GlassOrb } from "./GlassOrb";
 import { OrbControl } from "./OrbControl";
 import { ReleaseApproval } from "./ReleaseApproval";
 import { useOverlayDisplay } from "./lib/display";
 import "./Pilot.css";
+import { PilotReply } from "./Markdown";
 
 type History = {
   revision: number;
@@ -30,6 +31,7 @@ type Info = {
   shortcut: string;
   emergency: string;
   control: boolean;
+  chrome?: boolean;
   inspection: boolean;
   vision:boolean;
   history: History | null;
@@ -40,8 +42,8 @@ type Candidate={kind:"pilot_candidate";id:number;label:string|null};
 type Notice = Review | Candidate | { kind:"guide_ended" | "dismiss" | "pilot_paused" }
   | { kind:"pilot_direction"; degrees:number }
   | { kind:"desktop_status"; state:string; message:string };
-type Command = {action:"ask"; act:boolean; text:string} | {action:"tick" | "skip" | "capture"} |
-  {action:"explain";text:string} | {action:"slide";index:number};
+type Command = {action:"ask"; text:string} | {action:"tick" | "skip"} | {action:"slide";index:number};
+type Route = "guide" | "act" | "mouse" | "locate" | "explain";
 
 function Details({history, emergency}: {history:History|null; emergency?:string}) {
   return <section className="pilot-details" aria-label="Session details">
@@ -56,7 +58,7 @@ function Details({history, emergency}: {history:History|null; emergency?:string}
       <p>{history.budget} requests left in this session</p>
     </>}
     <b>Permissions</b>
-    <p>Read controls only after approval. Each action needs a separate confirmation. Visual guide needs a separate local capture and a separate decision to send the preview.</p>
+    <p>Read controls only after approval. Each action needs a separate confirmation. A visual request needs separate approvals to capture and share the image.</p>
     <p>{emergency ? "Stop with "+emergency : "Stop shortcut unavailable. Use Stop or check Settings."}</p>
   </section>;
 }
@@ -65,12 +67,13 @@ export function Pilot() {
   const {theme,reduced}=useOverlayDisplay();
   const [info,setInfo]=useState<Info>();
   const [act,setAct]=useState(false);
+  const [mouse,setMouse]=useState(false);
   const [choosing,choose]=useState(false);
   const [candidate,offer]=useState<Candidate>();
   const [partial,setPartial]=useState("");
   const [visual,setVisual]=useState(false);
   const [zoom,setZoom]=useState(false);
-  const [stepKind,setStepKind]=useState<Command["action"]>();
+  const [stepKind,setStepKind]=useState<"capture"|"explain">();
   const [details,expand]=useState(false);
   const [draft,renderDraft]=useState("");
   const draftText=useRef("");
@@ -92,13 +95,14 @@ export function Pilot() {
   const generation=useRef(0), active=useRef<Command | null>(null);
   const deciding=useRef(""), stoppingNow=useRef(false);
   const intent=useRef(0), admitted=useRef(false);
+  const selecting=useRef(false), hasRun=useRef(false);
   const retiring=useRef<Promise<Info|undefined> | null>(null);
   const history=info?.history??null;
   const preview=reply?.preview;
   const page=reply?.page;
   const watching=!!reply?.watching && !paused;
-  const available=!!info?.target && info.inspection && (!act || (info.control && !history?.uncertain));
-  const resume=available && !visual && !choosing && !history?.handoff && !history?.stale_tail && history?.act===act && history.latest && !history.finished && history.budget>0 &&
+  const available=!!info?.target && info.inspection;
+  const resume=available && !(act && info?.chrome) && !visual && !choosing && !history?.handoff && !history?.stale_tail && history?.act===act && history.latest && !history.finished && history.budget>0 &&
     !history.uncertain && !(act && history.incomplete>0) && !busy && !stopping && !watching && (paused || !!history.pending.length);
   const verified=act && reply?.finished && history?.finished && !!history.verified.length && !history.uncertain && !history.pending.length;
   const blocked=!!review || stopping || busy || watching || choosing;
@@ -125,6 +129,8 @@ export function Pilot() {
   function invalidate(voice=false) {
     generation.current++;
     active.current=null;
+    selecting.current=false;
+    hasRun.current=false;
     if(!voice)mic.current?.cancel();
     choose(false);
     offer(undefined);
@@ -138,17 +144,17 @@ export function Pilot() {
     point(undefined);
     setPaused(true);
   }
-  function stop(nextMode?:boolean, reason="Paused. Review the app before continuing.", voice=false) {
+  function stop(reason="Paused. Review the app before continuing.", voice=false) {
     intent.current++;
     if(!voice)mic.current?.cancel();
     if(retiring.current)return retiring.current;
-    const waiting=retire(nextMode,reason,voice);
+    const waiting=retire(reason,voice);
     retiring.current=waiting;
     void waiting.then(()=>{if(retiring.current===waiting)retiring.current=null;});
     return waiting;
   }
 
-  async function retire(nextMode:boolean|undefined,reason:string,voice:boolean) {
+  async function retire(reason:string,voice:boolean) {
     stoppingNow.current=true;
     const pending=admitted.current?null:active.current;
     const priorIntent=intent.current;
@@ -160,11 +166,10 @@ export function Pilot() {
     try {
       await invoke("pilot_stop");
       if (!mounted.current || generation.current!==version) return;
-      if (nextMode!==undefined) setAct(nextMode);
       const fresh=await refresh(version);
       if(fresh){
         status(reason);
-        // Until the inspection is granted Rust keeps this request out of context.
+        // Keep the draft editable until admitted to the actual workflow.
         if(pending?.action==="ask" && pending.text && !draftText.current &&
             (pending.text!==fresh.history?.latest || fresh.history.handoff) && intent.current===priorIntent){
           setDraft(pending.text);
@@ -183,7 +188,7 @@ export function Pilot() {
     intent.current++;
     if(choosing)return false;
     if(steering || active.current || visual || retiring.current){
-      return !!(await stop(undefined,"Paused for your correction. Review the draft before sending.",true));
+      return !!(await stop("Paused for your correction. Review the draft before sending.",true));
     }
     return true;
   }
@@ -191,7 +196,7 @@ export function Pilot() {
   async function pick(id?:number){
     if(!info || stoppingNow.current)return;
     mic.current?.cancel();
-    const pause=id===undefined?stop(undefined,""):info;
+    const pause=id===undefined?stop(""):info;
     const original=intent.current;
     const fresh=await pause;
     if(!fresh || !mounted.current || original!==intent.current)return;
@@ -203,9 +208,11 @@ export function Pilot() {
       choose(id===undefined);
       offer(undefined);
       if(id!==undefined){
+        setMouse(false);
+        setAct(false);
         setInfo(undefined);
         await refresh(version);
-        if(version===generation.current)status("Window selected. Ask for the next step to request inspection.");
+        if(version===generation.current)status("Window selected. What would you like me to do?");
       }
     }catch(e){
       if(mounted.current && generation.current===version)fail(typeof e==="string"?e:"Could not change windows. Press Stop and try again.");
@@ -241,20 +248,20 @@ export function Pilot() {
         setReview(undefined);
         break;
       case "guide_approval":
-        if (!active.current || event.id===deciding.current || (event.action && !act)) return;
+        if (!active.current || selecting.current || event.id===deciding.current || (event.action && !act)) return;
         mic.current?.cancel();
         if(event.action)admitted.current=true;
         setReview(event);
         break;
       case "pilot_direction":
-        if (active.current && act && Number.isFinite(event.degrees)) point(event.degrees);
+        if (active.current && !selecting.current && act && Number.isFinite(event.degrees)) point(event.degrees);
         break;
       case "desktop_status":
-        if (!active.current || !act) return;
+        if (!active.current || selecting.current || !act) return;
         admitted.current=true;
         setActing(event.state==="executing");
         status(event.message);
-        if (event.state==="paused") void stop(undefined,"Paused — you took control. "+event.message);
+        if (event.state==="paused") void stop("Paused — you took control. "+event.message);
         break;
     }
   });
@@ -289,42 +296,83 @@ export function Pilot() {
   async function request(command:Command) {
     if (!available || !info || active.current || stoppingNow.current || review || stage || choosing || document.hidden) return;
     let current=info;
-    if(command.action==="capture" || (visual && command.action==="ask")){
-      const waiting=stop(undefined,"");
+    // Release the old inspection, image and decisions before changing methods.
+    if(command.action==="ask" && command.text && hasRun.current){
+      const waiting=stop("");
       const original=intent.current;
       const fresh=await waiting;
       if(!fresh || original!==intent.current || !mounted.current || document.hidden)return;
       current=fresh;
     }
     const version=++generation.current;
+    const live=()=>mounted.current && generation.current===version;
+    const send=(payload:Command | {action:"ask";act:boolean;text:string} | {action:"capture"} | {action:Route;text:string})=>invoke<Reply>("pilot_request",{command:payload,epoch:current.epoch});
     active.current=command;
     admitted.current=false;
+    let image=visual;
     if(command.action!=="tick") {
-      setStepKind(command.action);
-      if(command.action==="capture")setVisual(true);
+      setStepKind(undefined);
       setBusy(true);
       setPaused(false);
       fail("");
-      status(command.action==="skip" ? "Checking the next control…" : "Requesting "+(act?"action review":"guidance")+"…");
-      if(command.action==="capture") status("Checking the selected window for a local preview…");
-      if(command.action==="explain") status("Checking the preview before requesting transmission…");
-      if(command.action==="ask" || command.action==="explain") {
-        setReply(undefined);
-        setDraft("");
-      }
+      status(command.action==="ask"?"Understanding your request…":"Checking the next step…");
     }
     try {
-      const next=await invoke<Reply>("pilot_request",{command,epoch:current.epoch});
-      if(!mounted.current || generation.current!==version) return;
+      let next:Reply;
+      if(command.action==="ask"){
+        const text=command.text;
+        setReply(undefined);
+        setDraft("");
+        let route:Route=mouse?"mouse":act?"act":"guide";
+        if(text){
+          selecting.current=true;
+          const choice=await invoke<{route:Route}>("pilot_request",{command:{action:"route",text},epoch:current.epoch});
+          if(!live())return;
+          if(document.hidden){await stop();return;}
+          selecting.current=false;
+          route=choice.route;
+          if(!["guide","act","mouse","locate","explain"].includes(route))throw "Pilot couldn't choose safely. Please rephrase.";
+        }
+        image=route==="locate" || route==="explain";
+        const action=route==="act" || route==="mouse";
+        const pointer=route==="mouse";
+        if(action && current.history?.uncertain)throw "Check the previous outcome before reopening Pilot for a new action.";
+        if(action && !current.control)throw "Desktop control is disabled. Ask for instructions instead.";
+        if(image && !current.vision)throw "Window vision is disabled. Enable it at launch to review an image.";
+        setVisual(image);
+        setAct(action);
+        setMouse(pointer);
+        hasRun.current=true;
+        if(image){
+          setStepKind("capture");
+          status("Requesting a local preview…");
+          const frame=await send({action:"capture"});
+          if(!live())return;
+          if(document.hidden){await stop();return;}
+          if(!frame.preview)throw "No image available. Nothing was sent.";
+          setReply(frame);
+          setStepKind("explain");
+          status("Review the image before sharing it.");
+          // This asks Rust to present the transmission decision. Only the user can approve.
+          next=await send({action:route,text});
+        }else{
+          status(pointer && current.chrome?"Checking Chrome. I’ll ask before moving the real mouse.":action && current.chrome?"Using the paired extension. Review permissions in the main J.A.R.V.I.S. window.":
+            pointer?"Checking for a safe mouse target…":action?"Preparing action review…":"Requesting guidance…");
+          next=await send(pointer?{action:"mouse",text}:{action:"ask",act:action,text});
+        }
+      }else{
+        next=await send(command);
+      }
+      if(!live()) return;
       if(next.pilot) setInfo(current=>current && {...current,history:next.pilot!});
       setReply(next);
       status(next.message);
     } catch(reason) {
       if(!mounted.current || generation.current!==version) return;
       setReply(undefined);
-      if(command.action==="ask" || command.action==="explain") setDraft(command.text);
-      if(command.action==="capture"||visual){
-        await stop(undefined,"");
+      if(command.action==="ask") setDraft(command.text);
+      if(image){
+        await stop("");
         if(mounted.current)fail(typeof reason==="string"?reason:"Visual guide stopped. The image was discarded.");
         return;
       }
@@ -334,6 +382,7 @@ export function Pilot() {
     } finally {
       if(mounted.current && generation.current===version) {
         active.current=null;
+        selecting.current=false;
         setBusy(false);
         setActing(false);
         point(undefined);
@@ -343,14 +392,14 @@ export function Pilot() {
   }
   useEffect(()=>{
     if(!preview)return;
-    const expire=window.setTimeout(()=>void stop(undefined,"Preview expired. Request a new one to continue."),90_000);
+    const expire=window.setTimeout(()=>void stop("Preview expired. Request a new one to continue."),90_000);
     return ()=>window.clearTimeout(expire);
   },[preview]);
 
   const tick=useEffectEvent(()=>{ if (!document.hidden) void request({action:"tick"}); });
   const hide=useEffectEvent(()=>{ if (document.hidden) void stop(); });
   useEffect(()=>{
-    if(!watching && !visual && !choosing) return;
+    if(!watching && !visual && !choosing && !busy) return;
     const timer=watching && !act && !busy ? window.setInterval(tick,650) : undefined;
     document.addEventListener("visibilitychange",hide);
     return ()=>{
@@ -363,16 +412,12 @@ export function Pilot() {
     if(!review || !active.current || deciding.current===review.id || stoppingNow.current) return;
     const version=generation.current;
     deciding.current=review.id;
+    if(preview)setReply(undefined);
     setReview(undefined);
     status(allow?"Checking your decision…":"Declining request…");
     void invoke("guide_decide",{id:review.id,allow}).catch(()=>{
       if (version===generation.current) void stop();
     });
-  }
-  function changeMode(value:boolean) {
-    if(value===act || stoppingNow.current) return;
-    if(active.current || history || watching || paused || visual || choosing) void stop(value);
-    else {setAct(value);setReply(undefined);status("");fail("");}
   }
   function panel(mode:string) {
     void invoke("ink_board",{mode}).catch(()=>fail("Could not move the panel. Try dragging the header."));
@@ -381,11 +426,11 @@ export function Pilot() {
     (acting?"executing":busy?"thinking":paused?"cancelled":"idle");
   const label=review?"Waiting for approval":stage==="listening"?"Listening":stage==="processing"?"Transcribing":
     stopping?"Pausing":stage==="connecting"?"Connecting":error?"Blocked":choosing?"Choosing":preview?"Review image":acting?"Acting":busy?"Thinking":
-    history?.uncertain?"Check outcome":paused?"Paused":watching?"Guiding":verified?"Verified":act?"Review required":"Read only";
+    history?.uncertain?"Check outcome":paused?"Paused":watching?"Guiding":verified?"Verified":"Ready";
   const help=!info?"Checking availability…":!info.inspection?"Enable system details and UI inspection at launch.":
     !info.target?info.shortcut?"Choose a window, then use "+info.shortcut+" over the app you want.":"Set a Pilot shortcut in Settings.":
-    act?"Describe the action. Review the exact control and effect before approving.":
-    info.vision?"Ask about a control, or use the camera for a chart or a missing control. I’ll ask before capturing or sending an image.":"Ask about this window. I’ll point out the controls and let you take each step.";
+    "Tell me what you want to do. I’ll ask before inspecting, sharing an image or taking action.";
+  const picture=preview&&<button type="button" className="pilot-preview" aria-label="Enlarge local preview" aria-pressed={zoom} onClick={()=>setZoom(!zoom)}><img alt="Local window preview" src={preview}/></button>;
   return <main className="pilot" data-theme={theme} data-liquid="true" data-reduced={reduced}
     data-phase={phase} data-review={!!review} aria-label="Pilot">
     <header onMouseDown={e=>{
@@ -414,15 +459,6 @@ export function Pilot() {
       <button type="button" aria-label="Close Pilot" title="Close Pilot (Esc)" onClick={close}><X/></button>
     </header>
     <div className="pilot-tools">
-      <div role="group" aria-label="Pilot mode">
-        <button aria-pressed={!act} disabled={!!stage||stopping} onClick={()=>changeMode(false)}><Eye/>Guide</button>
-        <button aria-pressed={act} disabled={!info?.control||!!stage||stopping} onClick={()=>changeMode(true)}
-          title={info?.control?"Review supported actions":"Act needs --allow-ui-control at launch"}><MousePointer2/>Act</button>
-      </div>
-      {!act && info?.vision && <button className="pilot-camera" aria-label="Visual guide"
-        title="Visual guide · Review a local image of this window before sharing it with ChatGPT"
-        disabled={!available || steering || choosing || stopping || !!stage || !!preview}
-        onClick={()=>void request({action:"capture"})}><Camera/></button>}
       <span role="status">{label}</span>
       <button aria-label={details?"Hide details":"Show details"} title="Session details" aria-expanded={details}
         onClick={()=>{expand(!details);panel(details?"compact":"expand");}}><ChevronDown/></button>
@@ -434,19 +470,20 @@ export function Pilot() {
           (candidate?"Unavailable. ":"")+"Focus the exact window, then press "+info?.shortcut+". No inspection yet."}</p>
         {error&&<p role="alert">{error}</p>}
       </div>:review?<div role="alertdialog" aria-labelledby="pilot-review" aria-describedby="pilot-preview">
-        <strong id="pilot-review">{review.action?"Confirm exact action":stepKind==="explain"?"Review image transmission":stepKind==="capture"?"Review local access":"Allow read-only inspection?"}</strong>
+        <strong id="pilot-review">{review.action?(mouse?"Confirm mouse move and click":"Confirm exact action"):mouse && info?.chrome?"Allow Chrome access for this session?":stepKind==="explain"?"Review image transmission":stepKind==="capture"?"Review local access":"Allow read-only inspection?"}</strong>
+        {picture}
         <p id="pilot-preview">{review.preview}</p>
       </div>:<>
-        {preview&&<button type="button" className="pilot-preview" aria-label="Enlarge local preview" aria-pressed={zoom} onClick={()=>setZoom(!zoom)}><img alt="Local window preview" src={preview}/></button>}
+        {picture}
         {partial&&<p className="pilot-partial"><b>Draft · </b>{partial}</p>}
         {!!reply?.step&&<strong>{reply.step}</strong>}
         {!!reply?.equation&&<p>{reply.equation}</p>}
         {error&&<p role="alert">{error}</p>}
-        {!error&&!partial&&<p aria-live="polite">{message||help}</p>}
+        {!error&&!partial&&(message && message===reply?.message?<PilotReply text={message}/>:<p aria-live="polite">{message||help}</p>)}
         {paused && !!history?.verified.length && !details && <p className="pilot-recent">{history.verified.at(-1)}</p>}
         {!details && !!history?.pending.length && <p>{history.stale_tail?"Earlier plan":"Remaining"} · {history.pending.join(" · ")}</p>}
         {act&&history&&history.incomplete>0&&!history.uncertain&&<p className="pilot-warning">Only part of the sequence was verified. Check the app and enter a revised request.</p>}
-        {history?.uncertain&&<p className="pilot-warning">Check the outcome in Guide. Reopen Pilot before acting.</p>}
+        {history?.uncertain&&<p className="pilot-warning">Check the outcome in the app. Reopen Pilot before acting.</p>}
         {info&&!info.emergency&&!details&&<p className="pilot-warning">Stop shortcut unavailable. Use Stop or check Settings.</p>}
         {details&&<Details history={history} emergency={info?.emergency}/>}
       </>}
@@ -456,23 +493,22 @@ export function Pilot() {
       {candidate?.label && <button className="primary" onClick={()=>void pick(candidate.id)}>Use window</button>}
     </div>:review?<div className="pilot-decide">
       <button autoFocus onClick={()=>decide(false)}>Deny</button>
-      <ReleaseApproval key={review.id} label="Approve once" approve={()=>decide(true)}/>
+      <ReleaseApproval key={review.id} label={mouse && review.action?"Approve click":mouse && info?.chrome?"Approve for session":"Approve once"} approve={()=>decide(true)}/>
     </div>:<>
       <div className="pilot-actions">
-        {preview?<><small>Local · approve before sending</small><button onClick={()=>void stop(undefined,"Preview discarded.")}>Discard</button></>:
-          page?<><button disabled={page[0]===0||busy} onClick={()=>void request({action:"slide",index:page[0]-1})}>Previous</button>
+        {page?<><button disabled={page[0]===0||busy} onClick={()=>void request({action:"slide",index:page[0]-1})}>Previous</button>
           <small>Estimate · {page[0]+1} / {page[1]}</small>
           <button disabled={page[0]+1===page[1]||busy} onClick={()=>void request({action:"slide",index:page[0]+1})}>Next</button></>:
-          <small>{stage?"Gemini Live · review before sending":busy||watching?"Hold the orb to interrupt":"Hold the orb to dictate"}</small>}
+          <small>{stage?"Gemini Live · review before sending":busy||watching?"Hold the orb to interrupt":"Sends your prompt to ChatGPT"}</small>}
         {watching&&!page&&<button disabled={busy} onClick={()=>void request({action:"skip"})}><SkipForward/>Skip</button>}
-        {!!resume&&!draft.trim()&&!stage&&<button onClick={()=>void request({action:"ask",act,text:""})}><Play/>Resume</button>}
+        {!!resume&&!draft.trim()&&!stage&&<button onClick={()=>void request({action:"ask",text:""})}><Play/>Resume</button>}
       </div>
     </>}
       <form hidden={choosing} onSubmit={e=>{
         e.preventDefault();
-        if(!blocked && !composing.current && draft.trim()) void request(preview?{action:"explain",text:draft.trim()}:{action:"ask",act,text:draft.trim()});
+        if(!blocked && !composing.current && draft.trim()) void request({action:"ask",text:draft.trim()});
       }}>
-        <input aria-label="Pilot prompt" placeholder={preview?"Ask about this image…":paused?"Revise your request…":act?"What should I do?":"What do you need?"}
+        <input aria-label="Pilot prompt" placeholder={paused?"Revise your request…":"What should I do?"}
           ref={input} autoFocus autoComplete="off" maxLength={1600} value={draft}
           onCompositionStart={()=>{composing.current=true;}} onCompositionEnd={()=>{composing.current=false;}}
           onChange={e=>{
@@ -489,7 +525,7 @@ export function Pilot() {
           else setDraft(next);
         }}/>
         <button type="submit" className="primary" aria-label="Send to Pilot"
-          title={preview?"Review sending the image to ChatGPT":act?"Request action review":"Ask for guidance"}
+          title="Send your prompt to ChatGPT"
           disabled={!available||blocked||!!stage||!draft.trim()}><ArrowUp/></button>
       </form>
   </main>;

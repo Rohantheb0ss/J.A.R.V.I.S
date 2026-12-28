@@ -225,3 +225,24 @@ async fn owned_visual() {
         .await;
     broker.end_guidance(false);
 }
+
+#[test]
+fn pilot_find_requires_one_unambiguous_read_only_pointer() {
+    let page = |kind: &str| {
+        let mut mark: diagram::Mark =
+            serde_json::from_value(json!({"kind":kind,"ink":"mint","xy":[0,0,150,100]})).unwrap();
+        assert!(mark.map_to_crop());
+        Page {
+            step: "Find".into(),
+            caption: "Here".into(),
+            equation: String::new(),
+            marks: vec![mark],
+        }
+    };
+    assert!(visual::single_target(&[page("arrow")]).is_ok());
+    assert!(visual::single_target(&[page("line")]).is_err());
+    assert!(visual::single_target(&[page("arrow"), page("arrow")]).is_err());
+    assert!(
+        serde_json::from_value::<Command>(json!({"action":"pilot_find","text":"find"})).is_err()
+    );
+}

@@ -416,3 +416,41 @@ async fn owned_controls() {
             .any(|row| row["name"] == "Second card")
     );
 }
+
+#[cfg(feature = "desktop")]
+#[test]
+fn pilot_fresh_path_preserves_runtime_and_bounds_and_rejects_ambiguity() {
+    let mut entry = Location {
+        path: vec![1],
+        runtime: vec![42],
+    };
+    let mut refs = References::default();
+    let candidate = Element {
+        window: "window-1".into(),
+        grant: "grant".into(),
+        path: vec![3],
+        runtime: vec![42],
+    };
+    let nodes = [json!({"name":"Open","element_id":"ui-1","enabled":true,"bounds":[1,2,3,4]})];
+    let rect = Some(&[1, 2, 3, 4]);
+    refs.remember(
+        "ui-1".into(),
+        Element {
+            runtime: vec![49],
+            ..candidate.clone()
+        },
+    );
+    assert!(entry.refresh_path(&refs, &nodes, rect).is_err());
+    refs.elements.clear();
+    refs.remember("ui-1".into(), candidate.clone());
+    assert!(
+        entry
+            .refresh_path(&refs, &nodes, Some(&[2, 2, 3, 4]))
+            .is_err()
+    );
+    assert_eq!(entry.path, vec![1]);
+    entry.refresh_path(&refs, &nodes, rect).unwrap();
+    assert_eq!(entry.path, vec![3]);
+    refs.remember("ui-2".into(), candidate);
+    assert!(entry.refresh_path(&refs, &nodes, rect).is_err());
+}

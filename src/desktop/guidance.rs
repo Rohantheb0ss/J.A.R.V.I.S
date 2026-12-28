@@ -11,7 +11,7 @@ use tokio::sync::oneshot;
 
 mod pilot;
 mod visual;
-pub(super) use pilot::PilotTurn;
+pub(super) use pilot::{PilotTurn, run_chrome, run_route};
 
 #[cfg(test)]
 mod selection_tests;
@@ -166,6 +166,8 @@ struct Walk {
 #[derive(Default, Serialize)]
 pub(super) struct Update {
     #[serde(skip_serializing_if = "Option::is_none")]
+    route: Option<pilot::Route>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub(super) pilot: Option<Value>,
     pub(super) message: String,
     control: bool,
@@ -184,6 +186,11 @@ pub(super) struct Update {
     pending: Vec<&'static str>,
     pub(super) watching: bool,
     preview: Option<String>,
+}
+impl Update {
+    pub(super) fn mouse_route(&self) -> bool {
+        self.route == Some(pilot::Route::Mouse)
+    }
 }
 fn plain(s: &str, max: usize) -> bool {
     !s.trim().is_empty()
@@ -356,6 +363,10 @@ pub(super) enum Command {
     },
     #[serde(skip)]
     PilotCapture,
+    #[serde(skip)]
+    PilotFind {
+        text: String,
+    },
     Ask {
         text: String,
         image: bool,
@@ -396,6 +407,7 @@ impl Mode {
             | Command::Skip => self == Self::Controls,
             Command::Crop { .. }
             | Command::PilotCapture
+            | Command::PilotFind { .. }
             | Command::Ask { image: true, .. }
             | Command::Slide { .. } => self == Self::Crop,
             Command::Tick | Command::Discard => true,
@@ -812,6 +824,11 @@ impl Interaction {
             "partial":o.truncated,"controls":summary(&o)});
         if let Some(run) = &self.pilot {
             data["pilot"] = run.turn.context();
+            if run.turn.mouse {
+                data["input_method"] = json!(
+                    "Pilot Mouse. Propose one toggle checkbox, select list item/tab/radio or invoke button with an exact display check. Rust handles the pointer. No coordinates or other actions."
+                );
+            }
         }
         let broker = ctx.broker;
         let response = ctx
@@ -862,7 +879,9 @@ impl Interaction {
             // Recheck after installing the review, so a Stop racing setup
             // either invalidates this generation or latches this exact control.
             run.check(self.hwnd)?;
-            if !protection.bind_pilot(run.anchor.clone(), run.panel) {
+            if !protection.bind_pilot(run.anchor.clone(), run.panel)
+                || (run.turn.mouse && !protection.request_pointer())
+            {
                 return Err(CHANGED.into());
             }
             Some(run.mark(&o, call)?)
@@ -963,6 +982,15 @@ impl Interaction {
         let Context {
             ui, broker, config, ..
         } = *ctx;
+        let locating = if let Command::PilotFind { text } = cmd {
+            if self.pilot.is_none() {
+                return Err(EXPIRED.into());
+            }
+            cmd = Command::Ask { text, image: true };
+            true
+        } else {
+            false
+        };
         if let Some(run) = &self.pilot {
             run.check(self.hwnd)?;
             run.turn.authorize(&cmd)?;
@@ -1067,7 +1095,7 @@ impl Interaction {
             self.baseline = ControlView::observe(&o);
         }
         let message = match cmd {
-            Command::Discard => unreachable!(),
+            Command::Discard | Command::PilotFind { .. } => unreachable!(),
             Command::Changes | Command::Locate { .. } if self.selected.is_some() => {
                 return Err("Use Guide this app to explore the whole window.".into());
             }
@@ -1213,7 +1241,11 @@ impl Interaction {
                 };
                 let selected = selected_id(self.selected.as_ref(), &o)?;
                 let mut data = if pixels.is_some() {
-                    json!({"question":text})
+                    if locating {
+                        json!({"question":text,"locate_visible_control":true})
+                    } else {
+                        json!({"question":text})
+                    }
                 } else {
                     json!({"question":text,"prior":self.prior,"original_question":self.objective,"guide_progress":progress,"selected":selected,"controls":summary(&o),"partial":o.truncated})
                 };
@@ -1271,6 +1303,9 @@ impl Interaction {
                         });
                     }
                     let book = Illustration::parse(&response, site)?;
+                    if locating {
+                        visual::single_target(&book.steps)?;
+                    }
                     let fresh = ui
                         .guide_inspect(broker, self.hwnd, Some(&self.window))
                         .await?;

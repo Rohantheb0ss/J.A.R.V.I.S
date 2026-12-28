@@ -8,6 +8,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 
 #[cfg(all(test, feature = "desktop"))]
 mod observed;
+#[cfg(feature = "desktop")]
+pub(in crate::agent) mod pointer;
 mod sequence;
 #[cfg(test)]
 mod tests;
@@ -318,7 +320,7 @@ impl Identity {
     }
 }
 
-#[derive(Serialize, Deserialize)]
+#[derive(PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub(super) struct Review {
     controls: Vec<Identity>,
@@ -574,11 +576,28 @@ impl Turn<'_> {
             }
             plan.action.require_pilot_readback()?;
         }
+        #[cfg(feature = "desktop")]
+        let reviewed_grant = grant.clone();
         let (plan, review, preview) = tokio::time::timeout(
             timeout,
             registry.blocking(Some(lease), move |cancel| {
                 let deadline = Instant::now() + timeout;
-                let review = helper::review(&plan.target, &plan.check, &cancel, deadline)?;
+                let first = helper::review(&plan.target, &plan.check, &cancel, deadline);
+                #[cfg(feature = "desktop")]
+                let (plan, review) = match first {
+                    Err(ToolError::StaleTarget)
+                        if plan.protection.as_deref().and_then(|c| c.pilot()).is_some() =>
+                    {
+                        let mut refreshed = plan;
+                        refreshed.refresh_paths(&reviewed_grant, &cancel, deadline)?;
+                        let review =
+                            helper::review(&refreshed.target, &refreshed.check, &cancel, deadline)?;
+                        (refreshed, review)
+                    }
+                    other => (plan, other?),
+                };
+                #[cfg(not(feature = "desktop"))]
+                let review = first?;
                 let preview = plan.preview(&review)?;
                 checkpoint(&cancel, deadline)?;
                 Ok((plan, review, preview))
@@ -793,7 +812,79 @@ fn ready(target: &InspectionTarget, reader: &Reader<'_>) -> ToolResult<()> {
     checkpoint(reader.cancel, reader.deadline)
 }
 
+#[cfg(feature = "desktop")]
+impl Location {
+    // A reordered tree may move a control to a different child index. A
+    // similar label or a replacement with a different runtime ID is unsafe.
+    fn refresh_path(
+        &mut self,
+        refs: &References,
+        nodes: &[Value],
+        bounds: Option<&[i32; 4]>,
+    ) -> ToolResult<()> {
+        let mut matches = refs
+            .elements
+            .iter()
+            .filter(|(_, entry)| entry.runtime == self.runtime);
+        let (id, entry) = matches.next().ok_or(ToolError::StaleTarget)?;
+        let node = nodes
+            .iter()
+            .find(|n| n["element_id"] == *id)
+            .ok_or(ToolError::StaleTarget)?;
+        if matches.next().is_some()
+            || entry.path.is_empty()
+            || node["enabled"] != true
+            || bounds.is_some_and(|rect| node["bounds"] != json!(rect))
+        {
+            return Err(ToolError::StaleTarget);
+        }
+        self.path.clone_from(&entry.path);
+        Ok(())
+    }
+}
+
 impl Plan {
+    #[cfg(feature = "desktop")]
+    fn refresh_paths(
+        &mut self,
+        grant: &str,
+        cancel: &ToolCancellation,
+        deadline: Instant,
+    ) -> ToolResult<()> {
+        checkpoint(cancel, deadline)?;
+        vision::check_apps(&self.target)?;
+        let window_id = self.action.window_id.clone();
+        let mut refs = References::default();
+        refs.root(&window_id, grant, self.check.root.clone())?;
+        let args = Args {
+            window_id,
+            element_id: None,
+            max_depth: Some(MAX_DEPTH),
+            max_nodes: Some(MAX_NODES),
+            max_bytes: Some(MAX_BYTES),
+        };
+        let tree = helper::tree(
+            &self.target,
+            args,
+            grant.to_owned(),
+            &mut refs,
+            true,
+            cancel,
+            deadline,
+        )?;
+        if tree["truncated"] != false || self.pilot_bounds.len() != self.check.controls.len() {
+            return Err(ToolError::StaleTarget);
+        }
+        let nodes = tree["nodes"].as_array().ok_or(ToolError::StaleTarget)?;
+        for (control, rect) in self.check.controls.iter_mut().zip(&self.pilot_bounds) {
+            control.refresh_path(&refs, nodes, Some(rect))?;
+        }
+        if let Some(display) = &mut self.check.display {
+            display.refresh_path(&refs, nodes, None)?;
+        }
+        Ok(())
+    }
+
     fn ready(&self, reader: &Reader<'_>) -> ToolResult<()> {
         vision::check_apps(&self.target)?;
         ready(&self.target, reader)?;
@@ -828,6 +919,14 @@ impl Plan {
                 ));
             }
             preview.push_str("\nReturn focus from Pilot to this window before acting.");
+            if self.protection.as_ref().is_some_and(|c| c.pointer()) {
+                let point = pointer::approved_center(
+                    self.action.action,
+                    &review.controls,
+                    &self.pilot_bounds,
+                )?;
+                write!(preview,"\nMove the real mouse to the reviewed center ({}, {}) and left-click once. Stop or move the mouse to interrupt.",point.x,point.y).unwrap();
+            }
         }
         for (i, identity) in review.controls.iter().enumerate() {
             if self.check.controls.len() > 1 && identity.role != 50000 {
@@ -985,6 +1084,39 @@ impl Plan {
                 return Err(ToolError::StaleTarget);
             }
             self.ready(reader)?;
+            #[cfg(feature = "desktop")]
+            let click = if let Some(control) = self.protection.as_deref().filter(|c| c.pointer()) {
+                let point = pointer::approved_center(action, &review.controls, &self.pilot_bounds)?;
+                let frame = self.target.capture_frame(reader.cancel)?;
+                let hit = || {
+                    let object = reader.probe(|| client.point(point))?;
+                    let b = reader.probe(|| object.bounds())?;
+                    if reader.probe(|| object.runtime_id())? != entry.runtime
+                        || [b.left, b.top, b.right, b.bottom] != self.pilot_bounds[index]
+                        || !reader.eligible(&object)?
+                        || self.check.prepare(reader, &object)?.0 != *approved
+                    {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    Ok(())
+                };
+                hit()?;
+                if !control.armed() {
+                    return Err(ToolError::Revoked);
+                }
+                self.ready(reader)?;
+                pointer::move_to(frame, point)?;
+                // Hover can move controls, open popups, or invalidate a reviewed result.
+                self.check.check_surface(client, reader)?;
+                if self.check.read(&self.target, client, reader)? != *review {
+                    return Err(ToolError::StaleTarget);
+                }
+                hit()?;
+                self.ready(reader)?;
+                Some((frame, point))
+            } else {
+                None
+            };
             {
                 // Serialize the dispatch counter with timeout retirement. The
                 // input receiver must still be healthy at each native command.
@@ -992,7 +1124,9 @@ impl Plan {
                 #[cfg(feature = "desktop")]
                 if let Some(control) = &self.protection
                     && !control.dispatch(|| {
-                        checkpoint(reader.cancel, reader.deadline).is_ok() && !progress.stopped()
+                        checkpoint(reader.cancel, reader.deadline).is_ok()
+                            && !progress.stopped()
+                            && click.is_none_or(|(frame, point)| pointer::on_target(frame, point))
                     })
                 {
                     return Err(ToolError::Revoked);
@@ -1002,6 +1136,8 @@ impl Plan {
                 }
             }
             match action {
+                #[cfg(feature = "desktop")]
+                _ if click.is_some() => pointer::click()?,
                 Operation::Focus => item.command(3)?,
                 Operation::SetValue => pattern
                     .unwrap()

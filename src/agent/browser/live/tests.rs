@@ -72,6 +72,35 @@ fn populated() -> Workflow {
 }
 
 #[test]
+fn chrome_default_new_tab_needs_exact_confirmation_and_private_readback() {
+    let mut flow = Workflow::default();
+    let mut op = args("new_tab");
+    assert!(op.validate().is_err());
+    op.tab = None;
+    op.value = Some("https://example.org/".into());
+    assert!(op.validate().is_err());
+    op.value = None;
+    op.validate().unwrap();
+    assert!(op.exact());
+    assert!(preview(&flow.command(&op).unwrap()).contains("one default New Tab"));
+    for result in [
+        json!({"created":true}),
+        json!({"active":true,"created":true,"source":"private"}),
+    ] {
+        assert!(
+            flow.observe(&op, &json!({"status":"verified","result":result}))
+                .is_err()
+        );
+    }
+    flow.observe(
+        &op,
+        &json!({"status":"verified","result":{"created":true,"active":true}}),
+    )
+    .unwrap();
+    assert!(flow.tabs.is_empty() && flow.pages.is_empty());
+}
+
+#[test]
 fn chrome_new_tab_search_is_scoped_and_requires_a_matching_receipt() {
     let mut flow = Workflow::default();
     let mut search = args("search");

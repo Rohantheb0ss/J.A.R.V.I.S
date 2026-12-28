@@ -309,6 +309,8 @@ pub(crate) enum TaskContext {
     Worker(crate::agent::worker::Plan),
     #[cfg(windows)]
     PairedVoice(u64),
+    #[cfg(all(windows, feature = "desktop"))]
+    PilotPointer(std::sync::Weak<crate::desktop::takeover::Control>),
 }
 
 impl TaskContext {
@@ -324,6 +326,8 @@ impl TaskContext {
             Self::Worker(_) => "Explicit local worker plan".into(),
             #[cfg(windows)]
             Self::PairedVoice(_) => "Isolated read-only voice task".into(),
+            #[cfg(all(windows, feature = "desktop"))]
+            Self::PilotPointer(_) => "One reviewed physical click in paired Chrome".into(),
         }
     }
 }
@@ -574,6 +578,10 @@ impl TaskManager {
         ) {
             return Err(RequestError::InvalidContext);
         }
+        #[cfg(feature = "desktop")]
+        if matches!(work.context, TaskContext::PilotPointer(_)) {
+            return Err(RequestError::InvalidContext);
+        }
         work.instruction = instruction;
         #[cfg(windows)]
         {
@@ -602,6 +610,24 @@ impl TaskManager {
             (TaskContext::NativeFiles(_), TaskProvider::ChatGpt) => {}
             #[cfg(windows)]
             (TaskContext::Automation(_), TaskProvider::ChatGpt) => {}
+            #[cfg(windows)]
+            #[cfg(feature = "desktop")]
+            (TaskContext::PilotPointer(pointer), TaskProvider::ChatGpt)
+                if replaces.is_none()
+                    && !work.desktop.enabled()
+                    && !work.permanent_deletion
+                    && work.windows_access == crate::agent::WindowsAccess::Basic
+                    && pointer.upgrade().is_some_and(|p| {
+                        p.pointer()
+                            && p.pilot().is_some_and(|(a, panel)| {
+                                a.is_chrome() == Some(true) && a.active_for_pilot(*panel)
+                            })
+                    })
+                    && self
+                        .shared
+                        .permissions
+                        .chrome()
+                        .is_some_and(|c| c.connected()) => {}
             #[cfg(windows)]
             (TaskContext::PairedVoice(_), TaskProvider::ChatGpt)
                 if work.windows_access == crate::agent::WindowsAccess::Basic
@@ -1077,6 +1103,18 @@ impl Reporter {
     #[cfg(windows)]
     pub(crate) fn memory(&self) -> Option<&crate::memory::Memory> {
         self.shared.memory.get()
+    }
+
+    #[cfg(windows)]
+    #[cfg(feature = "desktop")]
+    pub(crate) fn pilot_pointer(
+        &self,
+    ) -> Option<std::sync::Weak<crate::desktop::takeover::Control>> {
+        let state = self.shared.state.lock().unwrap();
+        match &find(&state, Some(self.id.as_str())).ok()?.work.context {
+            TaskContext::PilotPointer(p) => Some(p.clone()),
+            _ => None,
+        }
     }
 
     #[cfg(windows)]

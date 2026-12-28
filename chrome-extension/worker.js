@@ -83,7 +83,7 @@ async function listing(port) {
     const active = activeCandidates.length === 1 ? rows.find(row=>row.focused && row.active) : null;
     return verified({
         tabs:rows, partial, activeTab:active?.tab ?? null,
-        chromeWindowFocused:last?.focused ?? null,
+        chromeWindowFocused:last?.incognito ? false : last?.focused ?? null,
         activeScope:"last_focused_normal_chrome_window",
         activeStatus:active ? "identified" :
             activeCandidates.length === 1 ? "excluded" :
@@ -171,6 +171,17 @@ async function perform(request,port) {
         return verified({prepared:true});
     }
     if (action === "list") return listing(port);
+    if (action === "new_tab") {
+        // Leave the user's New Tab page (including overrides) entirely private.
+        if (value !== null || request.target != null || request.control != null) return restricted;
+        const normal = await chrome.windows.getLastFocused({windowTypes:["normal"]});
+        if (!Number.isInteger(normal?.id) || normal.id < 0 || normal.incognito || paired !== port) return restricted;
+        const tab = await chrome.tabs.create({windowId:normal.id,active:true});
+        if (paired !== port || !Number.isInteger(tab?.id)) return {status:"uncertain"};
+        const current = await chrome.tabs.get(tab.id).catch(()=>null);
+        return paired === port && current?.id === tab.id && current.windowId === normal.id &&
+            !current.incognito && current.active === true ? verified({created:true,active:true}) : {status:"uncertain"};
+    }
     if (action === "open" || action === "search") {
         let destination = value;
         if (action === "search") {
@@ -186,8 +197,20 @@ async function perform(request,port) {
         const tab = await chrome.tabs.create({windowId:normal.id,url:destination,active:true});
         return afterNavigation(tab.id,new URL(destination).href,-1,port,action === "search" ? value : undefined);
     }
+    // A physical link click replaces the original document. Inspect only its
+    // pinned tab and the approved destination. Never invoke a second click.
+    if (action==="pointer_result" && request.control?.kind==="link") {
+        const entry = [...tabs].find(([,t])=>t.tab===request.target?.tab);
+        if (!entry || windows.get(entry[1].windowId)!==request.target.window) return unknown;
+        const receipt = await afterNavigation(entry[0],request.control.href,request.target.revision,port);
+        const row = receipt.result?.tabState;
+        return row?.active && row.focused && row.tab===request.target.tab && row.window===request.target.window &&
+            (await chrome.windows.get(entry[1].windowId)).focused && paired===port ? receipt : unknown;
+    }
     const tab = await target(request.target);
     if (!tab) return {status:"tab_stale"};
+    if ((action==="pointer_probe" || action==="pointer_result") &&
+        (!tab.active || tab.pendingUrl || !(await chrome.windows.get(tab.windowId)).focused)) return stale;
     if (paired !== port) return restricted;
     if (action === "focus") {
         await chrome.tabs.update(tab.id,{active:true});
@@ -242,6 +265,11 @@ async function perform(request,port) {
     }
     if (result?.status !== "verified" || !await target(request.target) || paired !== port)
         return result?.status==="stale" || result?.status==="restricted" ? result : unknown;
+    if (action==="pointer_probe" || action==="pointer_result") {
+        const current = await target(request.target);
+        return current?.active && !current.pendingUrl && (await chrome.windows.get(current.windowId)).focused &&
+            paired===port ? result : unknown;
+    }
     if (action==="close" && result.result.ready) {
         await chrome.tabs.remove(tab.id);
         return (await chrome.tabs.query({windowType:"normal"})).some(t=>t.id===tab.id) ? unknown : verified({closed:true});

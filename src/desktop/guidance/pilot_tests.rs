@@ -208,7 +208,7 @@ async fn owned_workflow() {
     let stop_during_model = active.clone();
     let model = move |bytes: &[u8]| {
         let mut requests = requests.borrow_mut();
-        requests.push(bytes.len());
+        let len = bytes.len();
         let request: Value = serde_json::from_slice(bytes).unwrap();
         assert!(!request.to_string().contains("Declined private draft"));
         assert_eq!(request["model"], "fixture-model");
@@ -218,7 +218,7 @@ async fn owned_workflow() {
         assert_eq!(input.as_array().unwrap().len(), 1);
         assert_eq!(input[0]["type"], "input_text");
         let data: Value = serde_json::from_str(input[0]["text"].as_str().unwrap()).unwrap();
-        assert_eq!(data["pilot"]["user_requests"][0], "How can I practice?");
+
         let tools = request["tools"].as_array().unwrap();
         assert_eq!(tools.len(), 1);
         let mut response = Completion {
@@ -229,6 +229,23 @@ async fn owned_workflow() {
             items: vec![],
             calls: vec![],
         };
+        if tools[0]["name"] == "pilot_intent" {
+            assert_eq!(
+                data,
+                json!({"request":"Show me the practice button","previous_request":null})
+            );
+            assert_eq!(tools[0]["strict"], true);
+            assert!(!request.to_string().contains("private fixture label"));
+            response.calls.push(FunctionCall {
+                id: "route1".into(),
+                name: "pilot_intent".into(),
+                namespace: None,
+                arguments: json!({"route":"guide"}).to_string(),
+            });
+            return response;
+        }
+        requests.push(len);
+        assert_eq!(data["pilot"]["user_requests"][0], "How can I practice?");
         if requests.len() == 1 {
             assert_eq!(tools[0]["name"], "indicate");
             response.answer = "Use the practice button.".into();
@@ -253,7 +270,38 @@ async fn owned_workflow() {
     };
     let server = VIEW.scope(view.clone(), serve(config, access, rx, quit, view));
     let client = async {
-        let mut turn = PilotTurn::default();
+        let mut turn = PilotTurn::default().begin(99, false);
+        turn.routing = true;
+        turn.bind(1, "private fixture label".into(), false);
+        let (queue, input) = mpsc::channel(1);
+        let (reply, answer) = oneshot::channel();
+        queue
+            .try_send(Request(
+                Command::Ask {
+                    text: "Show me the practice button".into(),
+                    image: false,
+                },
+                reply,
+            ))
+            .unwrap();
+        let (_cancel, stop) = watch::channel(false);
+        let (retire, mut retired) = watch::channel(());
+        let routing = Start {
+            pilot: Some(turn.clone()),
+            anchor: anchor.clone(),
+            mode: Mode::Controls,
+            hwnd: anchor.current().unwrap(),
+            ink: 0,
+            input,
+            stop,
+        };
+        tx.send(Input::Guide((routing, Some(retire))))
+            .await
+            .unwrap();
+        assert_eq!(answer.await.unwrap().unwrap().route, Some(Route::Guide));
+        assert!(retired.changed().await.is_err());
+        assert_eq!(turn.snapshot()["objective"], "");
+        assert_eq!(turn.snapshot()["budget"], MAX_TURNS);
         for (revision, act) in [false, false, true].into_iter().enumerate() {
             turn = turn.begin(revision as u64 + 1, act);
             *active.borrow_mut() = turn.clone();
@@ -433,4 +481,177 @@ fn pilot_three_modes_share_budget_without_sharing_approval_or_picture() {
     assert_eq!(visual.snapshot()["verified"].as_array().unwrap().len(), 2);
     visual.cancel();
     assert!(visual.visual_request("later").is_err());
+}
+
+#[test]
+fn pilot_chrome_never_carries_desktop_context_or_replays_an_old_objective() {
+    let mut turn = PilotTurn::default().begin(1, true);
+    turn.request("previous private info", &mut Continuation::default())
+        .unwrap();
+    assert!(turn.browser_request("new tab".into()).is_err());
+    turn.chrome = true;
+    assert!(turn.attach(&Permissions::default()).is_err());
+    assert!(turn.browser_request(String::new()).is_err());
+    let job = turn.browser_request("Open a blank tab".into()).unwrap();
+    assert!(!job.instruction.contains("private info"));
+    assert!(job.instruction.contains("new_tab"));
+    assert!(matches!(job.context, crate::task::TaskContext::None));
+    assert!(!job.desktop.enabled());
+    assert!(job.windows_access == crate::agent::WindowsAccess::Basic);
+    turn.mouse = true;
+    assert!(turn.browser_request("click".into()).is_err());
+    let input = Arc::new(crate::desktop::takeover::Control::new(Default::default()));
+    turn.chrome_pointer = Some(input.clone());
+    let job = turn
+        .browser_request("Use my mouse to open a tab".into())
+        .unwrap();
+    assert!(
+        matches!(job.context,crate::task::TaskContext::PilotPointer(ref p) if p.ptr_eq(&Arc::downgrade(&input)))
+    );
+    assert!(!job.desktop.enabled() && !job.instruction.contains("previous private info"));
+    assert!(crate::task::TaskManager::new().0.submit_task(job).is_err());
+    turn.mouse = false;
+    assert!(turn.browser_request("click".into()).is_err());
+    turn.cancel();
+    assert!(turn.stopped());
+    assert!(turn.browser_request("go".into()).is_err());
+}
+
+#[tokio::test]
+async fn pilot_chrome_emergency_cancels_its_queue_entry_without_revoking_the_pairing() {
+    use crate::{agent::browser::live::Connection, task::TaskState};
+    let (manager, _worker) = TaskManager::new();
+    let mut turn = PilotTurn::default().begin(1, true);
+    turn.chrome = true;
+    let (stop, mut paused) = watch::channel(false);
+    let (_cancel, mut signal) = watch::channel(0);
+    let (pipe, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    assert!(manager.permissions().attach_chrome(pipe));
+    let mut events = manager.subscribe();
+    let id = manager
+        .submit_task(turn.browser_request("Open a new tab".into()).unwrap())
+        .unwrap();
+    let request = wait_for_browser(&manager, &id, &mut events, &mut paused, &mut signal);
+    let interrupt = async {
+        assert_eq!(
+            manager.get_task_status(None).unwrap().state,
+            TaskState::Queued
+        );
+        turn.cancel();
+        stop.send_replace(true);
+    };
+    let (result, ()) = tokio::join!(biased;request,interrupt);
+    assert!(result.is_err());
+    assert_eq!(
+        manager.get_task_status(None).unwrap().state,
+        TaskState::Cancelled
+    );
+    assert!(manager.permissions().chrome().unwrap().active());
+}
+
+#[tokio::test]
+async fn pilot_chrome_only_reports_new_tab_from_an_exact_verified_receipt() {
+    use crate::task::{
+        Progress, SubmitTask, TaskEvent, TaskEventKind, TaskId, TaskProvider, TaskState,
+    };
+    let (manager, _worker) = TaskManager::new();
+    let id = manager
+        .submit_task(SubmitTask {
+            instruction: "Open a tab".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (_stop, mut paused) = watch::channel(false);
+    let (_cancel, mut signal) = watch::channel(0);
+    for state in ["dispatch", "verified", "update_required"] {
+        let (tx, mut rx) = tokio::sync::broadcast::channel(4);
+        let send = |id, kind| {
+            tx.send(TaskEvent {
+                id,
+                provider: TaskProvider::ChatGpt,
+                kind,
+            })
+            .unwrap()
+        };
+        let receipt = |state| {
+            TaskEventKind::Progress(Progress::Chrome {
+                operation: "new_tab",
+                state,
+                tab: None,
+                bytes: None,
+            })
+        };
+        send(TaskId::local_access(), receipt("verified"));
+        send(id.clone(), receipt(state));
+        send(id.clone(), TaskEventKind::State(TaskState::Completed));
+        let result = wait_for_browser(&manager, &id, &mut rx, &mut paused, &mut signal).await;
+        if state == "update_required" {
+            assert!(result.unwrap_err().contains("1.2.0"));
+        } else {
+            assert_eq!(
+                result.unwrap().contains("opened and activated"),
+                state == "verified"
+            );
+        }
+    }
+}
+
+#[test]
+fn pilot_intent_is_one_strict_non_executable_choice() {
+    let choice = |args: &str| crate::chatgpt::FunctionCall {
+        id: "c".into(),
+        name: "pilot_intent".into(),
+        namespace: None,
+        arguments: args.into(),
+    };
+    for (name, route) in [
+        ("act", Route::Act),
+        ("mouse", Route::Mouse),
+        ("guide", Route::Guide),
+        ("locate", Route::Locate),
+        ("explain", Route::Explain),
+    ] {
+        assert_eq!(
+            read_route(&[choice(&json!({"route":name}).to_string())]).unwrap(),
+            route
+        );
+    }
+    for args in [
+        r#"{"route":"act","allow":true}"#,
+        r#"{"route":"clarify"}"#,
+        r#"{"route":"shell"}"#,
+        r#"{"route":"guide","route":"act"}"#,
+        "invalid",
+    ] {
+        assert!(read_route(&[choice(args)]).is_err());
+    }
+    let guide = r#"{"route":"guide"}"#;
+    assert!(read_route(&[]).is_err());
+    assert!(read_route(&[choice(guide), choice(guide)]).is_err());
+    let mut wrong = choice(guide);
+    wrong.name = "interact_window".into();
+    assert!(read_route(&[wrong]).is_err());
+}
+
+#[test]
+fn pilot_intent_only_uses_admitted_same_target_text_and_honors_stop() {
+    let mut turn = PilotTurn::default().begin(1, false);
+    turn.bind(1, "private".into(), false);
+    turn.request("Show practice", &mut Continuation::default())
+        .unwrap();
+    let mut next = turn.begin(2, false);
+    next.routing = true;
+    assert_eq!(
+        next.routing_input("How?").unwrap(),
+        json!({"request":"How?","previous_request":"Show practice"})
+    );
+    assert!(next.routing_input("").is_err());
+    next.bind(2, "another".into(), false);
+    assert_eq!(
+        next.routing_input("Help").unwrap()["previous_request"],
+        Value::Null
+    );
+    next.cancel();
+    assert!(next.routing_input("late").is_err());
 }

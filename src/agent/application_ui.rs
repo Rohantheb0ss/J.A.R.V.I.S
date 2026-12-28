@@ -7,6 +7,8 @@ pub(crate) mod guidance;
 pub(crate) use control::STALE_ACTION;
 #[cfg(feature = "desktop")]
 pub(crate) use control::bind_pilot_number;
+#[cfg(feature = "desktop")]
+pub(in crate::agent) use control::pointer;
 mod vision;
 use super::{
     WindowsAccess,

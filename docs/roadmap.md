@@ -2,6 +2,8 @@
 
 ## Local Pilot experiment
 
+Pilot now accepts one prompt for guidance, reviewed desktop actions, single-control mouse clicks, image explanations and paired Chrome actions. Explicit Chrome mouse requests use one guarded Windows click. Extension 1.3.0 adds read-only webpage targeting and readback. The model suggests a route and Rust keeps approvals independent. Live owner checks remain pending.
+
 Pilot now supports interrupting work to dictate a reviewed correction, switching one approved window at a time, a verified Calculator-to-empty-editor handoff and single-image visual guidance. See the [walkthrough](guidance.md#pilot-on-windows) and [verification](verification.md#pilot-mode). Live microphone, real app patterns, physical takeover, mixed monitors and authenticated visual answers still need owner checks. Continuous streaming, unreviewed voice actions, pixel-driven control and unattended switching remain outside scope.
 
 The local [combined desktop experiment](combined-desktop.md) brings these changes together on the optimization baseline for Windows acceptance. Paired Gemini 4 Live delegation supports locally reviewed read-only reasoning and basic readings. Live voice acceptance with Chrome connected is pending. Keep all four source branches until explicit retirement approval. No main integration or release is implied.
@@ -94,7 +96,7 @@ Phase 6 uses a serialized worker, workflow revisions and independent unattended 
 
 | Milestone | Implemented locally | Acceptance still needed |
 | --- | --- | --- |
-| 15A | Capability readiness, approved public web and productivity routes, searchable recent tasks, profile-bound notebook and optional recall in chat and Quick Ask | Live recall, provider selection and opt-out with disposable notes |
+| 15A | Capability readiness, isolated Public web and productivity, searchable tasks and profile-bound notebook recall with Chrome connected in Pilot | Live recall, provider selection and opt-out with disposable notes |
 | 15B | Reviewed task-to-skill drafts, edits and one-revision restore with separate enablement | Live discovery of a reviewed procedure |
 | 15C | Mixed read-only plans, visible checklists, opt-in desktop recovery and reviewed guide continuation | Authenticated mixed plan and a real multi-step guide with a changed control |
 

@@ -736,12 +736,13 @@ impl Permissions {
     }
 
     pub(crate) fn web_enabled(&self) -> bool {
-        self.web_epoch().is_some()
+        let state = self.state.lock().unwrap();
+        state.web && !state.closed
     }
 
     pub(crate) fn web_epoch(&self) -> Option<u64> {
         let state = self.state.lock().unwrap();
-        (state.web && !state.closed).then_some(state.web_epoch)
+        (state.web && self.foreground_available(&state)).then_some(state.web_epoch)
     }
 
     pub(crate) fn enable_google(&self) {
@@ -774,7 +775,12 @@ impl Permissions {
     }
 
     fn google_available(&self, state: &State) -> bool {
-        if !state.google || state.closed {
+        state.google && self.foreground_available(state)
+    }
+
+    // Isolated foreground requests stay bound to the original paired connection.
+    fn foreground_available(&self, state: &State) -> bool {
+        if state.closed {
             return false;
         }
         match &self.workspace_peer {
@@ -817,7 +823,7 @@ impl Permissions {
             && (state.closed
                 || state.active.is_some()
                 || state.pending.is_some()
-                || state.browser
+                || (state.browser && !state.chrome.as_ref().is_some_and(|pipe| pipe.active()))
                 || state.application_ui
                 || state.visual
                 || state.mutations
@@ -828,7 +834,7 @@ impl Permissions {
         if state.web != enabled {
             state.web_epoch = state.web_epoch.wrapping_add(1);
             state.web = enabled;
-            state.enabled = (enabled || keep_enabled) && !state.closed;
+            state.enabled = (enabled || keep_enabled || state.browser) && !state.closed;
         }
         true
     }
@@ -1183,7 +1189,7 @@ impl Permissions {
             let mut state = self.state.lock().unwrap();
             let mut dependencies = Vec::new();
             let enabled = match scope {
-                Foreground::Web => state.web,
+                Foreground::Web => state.web && self.foreground_available(&state),
                 Foreground::Google => self.google_available(&state),
                 Foreground::Ui {
                     window,
@@ -1445,6 +1451,8 @@ impl Permissions {
         }
         state.chrome = None;
         state.browser = false;
+        state.web = false;
+        state.web_epoch = state.web_epoch.wrapping_add(1);
         state.enabled = enabled;
         true
     }

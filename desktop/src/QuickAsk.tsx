@@ -3,7 +3,7 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { ArrowUp, ChevronDown, Maximize2, Square, X, ShieldCheck, AudioLines, Ellipsis, MessageCircle } from "lucide-react";
 import { displayOptions } from "./lib/display";
-import { GlassOrb } from "./GlassOrb";
+import { GlassOrb, type OrbGaze } from "./GlassOrb";
 import { ResponseMarkdown } from "./Markdown";
 import type { Update } from "./App";
 import { TaskProgress } from "./Continuity";
@@ -114,7 +114,8 @@ export function CommandRim() {
   </span>;
 }
 
-function QuickBar({phase, reduced, submit, children}: {
+function QuickBar({phase, reduced, submit, children, gaze}: {
+  gaze?: OrbGaze;
   phase: string;
   reduced: boolean;
   submit?: () => void;
@@ -122,7 +123,7 @@ function QuickBar({phase, reduced, submit, children}: {
 }) {
   const Shell = submit ? "form" : "div";
   return <div className="quick-bar">
-    <div className="quick-orb"><GlassOrb phase={phase} reduced={reduced} quiet /></div>
+    <div className="quick-orb"><GlassOrb phase={phase} reduced={reduced} quiet gaze={gaze} /></div>
     <Shell className="command" data-reduced={reduced} onSubmit={(event:SyntheticEvent)=>{event.preventDefault();submit?.();}}>
       <CommandRim/>
       {children}
@@ -194,6 +195,7 @@ export function QuickAsk() {
   const [stage,setStage]=useState<DictationStage>();
   const dictating=!!stage;
   const exit=useQuickExit();
+  const gaze=useRef<OrbGaze["current"]>(null);
   const [voiceScope,setVoiceScope]=useState(0);
   const field=useRef<HTMLInputElement>(null);
   const reply=useRef<HTMLDivElement>(null);
@@ -230,6 +232,8 @@ export function QuickAsk() {
         if(payload===null) {setVoiceScope(n=>n+1);setPosition(undefined); return;}
         setPosition({above:payload,...displayOptions()});
       }),
+      listen<[number,number]>("quick-gaze",({payload:[x,y]})=>gaze.current?.(x,y),{target:"quick"}),
+      listen<boolean>("quick-side",({payload:above})=>setPosition(p=>p && {...p,above}),{target:"quick"}),
       listen("quick-close",()=>nativeClose()),
       listen<Update>("assistant",({payload:e})=>{
         switch(e.kind){
@@ -296,6 +300,44 @@ export function QuickAsk() {
       handlers.forEach(listener=>void listener.then(off=>off()));
     };
   },[]);
+  const shown=!!position && !exit.closing;
+  const follow=!draft && !dictating && !panel && !running;
+  useEffect(()=>{
+    if(!shown)return;
+    const media=window.matchMedia?.("(prefers-reduced-motion: reduce)");
+    const refresh=()=>setPosition(p=>p && {...p,...displayOptions()});
+    window.addEventListener("storage",refresh);
+    media?.addEventListener?.("change",refresh);
+    return ()=>{
+      window.removeEventListener("storage",refresh);
+      media?.removeEventListener?.("change",refresh);
+    };
+  },[shown]);
+  useEffect(()=>{
+    if(!shown || position?.reduced)return;
+    let held=false;
+    const motion=(mode:"follow"|"eyes"|"off")=>void quickControl("motion",{mode}).catch(()=>{});
+    const stop=()=>{held=false;motion("off");};
+    const resume=()=>motion(document.hidden?"off":follow&&!held?"follow":"eyes");
+    const down=()=>{held=true;resume();};
+    const up=()=>{held=false;resume();};
+    window.addEventListener("blur",stop);
+    window.addEventListener("focus",resume);
+    window.addEventListener("pointerdown",down);
+    window.addEventListener("pointerup",up);
+    window.addEventListener("pointercancel",up);
+    document.addEventListener("visibilitychange",resume);
+    resume();
+    return ()=>{
+      window.removeEventListener("blur",stop);
+      window.removeEventListener("focus",resume);
+      window.removeEventListener("pointerdown",down);
+      window.removeEventListener("pointerup",up);
+      window.removeEventListener("pointercancel",up);
+      document.removeEventListener("visibilitychange",resume);
+      stop();
+    };
+  },[shown,position?.reduced,follow]);
   useLayoutEffect(()=>{
     if(position && !dictating && document.activeElement===document.body) field.current?.focus({preventScroll:true});
   },[position,dictating]);
@@ -325,7 +367,7 @@ export function QuickAsk() {
   const phase=stage==="processing" ? "thinking" : stage ?? (busy||running ? "thinking" : "idle");
   return <main className="quick-ask" data-above={above} data-theme={theme} data-liquid="true"
     data-reduced={reduced} data-closing={exit.closing} inert={exit.closing}>
-    <QuickBar phase={phase} reduced={reduced} submit={submit}>
+    <QuickBar phase={phase} reduced={reduced} submit={submit} gaze={gaze}>
         <input ref={field} disabled={dictating} value={draft} onChange={event=>setDraft(event.target.value)}
           aria-label="Quick Ask" placeholder="Ask J.A.R.V.I.S." autoComplete="off" maxLength={16384}/>
         <Dictation target="quick" key={voiceScope} disabled={busy||running||sending} onError={setError} onStage={setStage} onDraft={text=>{

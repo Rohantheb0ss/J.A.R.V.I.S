@@ -57,7 +57,10 @@ function shell(ctx: Brush) {
   ctx.shadowBlur = 0;
 }
 
+export type OrbGaze = { current: ((x: number, y: number) => void) | null };
+
 type Props = {
+  gaze?: OrbGaze;
   phase: string;
   reduced: boolean;
   quiet: boolean;
@@ -181,7 +184,7 @@ function sprite(ctx: Brush, x: number, y: number, blink: number, think: number,
 }
 
 export function GlassOrb(props: Props) {
-  const { phase, reduced, quiet, cinematic, pressed, pulse, hover, suspended } = props;
+  const { phase, reduced, quiet, cinematic, pressed, pulse, hover, suspended, gaze } = props;
   const canvas = useRef<HTMLCanvasElement>(null);
   const state = useRef(props);
   const refresh = useRef<() => void>(undefined);
@@ -244,7 +247,7 @@ export function GlassOrb(props: Props) {
       const { phase, reduced, quiet, cinematic, hover, pressed, level } = state.current;
       const approval = phase === "approval";
       const idle = phase === "ready" || phase === "idle";
-      const still = reduced || motion.matches || (!cinematic && quiet && idle);
+      const still = reduced || motion.matches || (!cinematic && !gaze && quiet && idle);
       const silent = approval || phase === "error" || phase === "cancelled";
       const thinking = phase === "thinking" || phase === "executing";
       const listening = phase === "listening" || phase === "voice";
@@ -258,7 +261,7 @@ export function GlassOrb(props: Props) {
         settled = false;
         return value + (goal - value) * (1 - Math.exp(-rate * dt));
       }
-      const focus = cinematic && !silent && !thinking && phase !== "streaming";
+      const focus = (cinematic || !!gaze) && !silent && !thinking && phase !== "streaming";
       let x = focus ? (hover ? 0.42 : targetX) : 0;
       let y = focus ? (hover ? -0.24 : targetY) : 0;
       if (approval) {
@@ -378,13 +381,21 @@ export function GlassOrb(props: Props) {
       update();
     });
     visibility.observe(el);
-    window.addEventListener("pointermove", look, { passive: true });
+    // The native shortcut sees the pointer beyond the WebView's tiny hit region.
+    if (gaze) {
+      gaze.current = (x, y) => {
+        if (active() && !motion.matches && !state.current.reduced) aim(x, y, 0);
+      };
+    } else {
+      window.addEventListener("pointermove", look, { passive: true });
+      document.addEventListener("pointerleave", reset);
+    }
     window.addEventListener("blur", reset);
-    document.addEventListener("pointerleave", reset);
     document.addEventListener("visibilitychange", update);
     motion.addEventListener("change", update);
     resize();
     return () => {
+      if (gaze) gaze.current = null;
       refresh.current = undefined;
       size = 0;
       stop();
@@ -397,7 +408,7 @@ export function GlassOrb(props: Props) {
       motion.removeEventListener("change", update);
       glass.width = glass.height = el.width = el.height = 1;
     };
-  }, []);
+  }, [gaze]);
   useEffect(() => {
     refresh.current?.();
   }, [phase, reduced, quiet, cinematic, pressed, pulse, hover, suspended]);

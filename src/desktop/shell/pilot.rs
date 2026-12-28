@@ -25,6 +25,7 @@ struct Session {
     choosing: bool,
     candidate: Option<(u64, Anchor)>,
     run: Option<Run>,
+    mouse_prompt: Option<(usize, String, std::time::Instant)>,
 }
 
 struct Run {
@@ -58,6 +59,7 @@ impl Run {
 impl Session {
     fn stop(&mut self) -> Option<watch::Receiver<()>> {
         self.epoch = self.epoch.wrapping_add(1);
+        self.mouse_prompt = None;
         self.choosing = false;
         self.candidate = None;
         if let Some(turn) = &self.history {
@@ -179,9 +181,12 @@ impl Pilot {
 #[derive(Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
 pub(super) enum Request {
+    Route { text: String },
     Ask { act: bool, text: String },
+    Mouse { text: String },
     Capture,
     Explain { text: String },
+    Locate { text: String },
     Slide { index: usize },
     Tick,
     Skip,
@@ -193,12 +198,16 @@ impl Request {
             return Err("Pilot needs system details and UI inspection at launch.".into());
         }
         match self {
+            Self::Route { text } if current.is_none() && !text.is_empty() => {
+                Self::Ask { act: false, text }.command(access, current)
+            }
+            Self::Mouse { text } => Self::Ask { act: true, text }.command(access, current),
             Self::Ask { act, text } => {
                 if current.is_some_and(|was| was != act) {
                     return Err("Pause before changing modes.".into());
                 }
                 if act && !access.control {
-                    return Err("Desktop control is disabled. Choose Guide.".into());
+                    return Err("Desktop control is disabled. Ask for instructions instead.".into());
                 }
                 // Empty text means explicit Resume. PilotTurn checks history, mode and uncertainty.
                 if (!text.is_empty() && text.trim().is_empty())
@@ -218,6 +227,14 @@ impl Request {
             }
             Self::Capture if access.vision && current.is_none() => {
                 Ok((false, Command::PilotCapture))
+            }
+            Self::Locate { text } => {
+                let (_, Command::Ask { text, .. }) =
+                    Self::Explain { text }.command(access, current)?
+                else {
+                    return Err(STALE.into());
+                };
+                Ok((false, Command::PilotFind { text }))
             }
             Self::Explain { text }
                 if access.vision
@@ -263,7 +280,7 @@ pub(super) fn pilot_info(window: WebviewWindow) -> Result<serde_json::Value, &'s
     let emergency = state.emergency.lock().unwrap().clone();
     let session = state.session.lock().unwrap();
     Ok(
-        serde_json::json!({"target":target,"inspection":inspection,"vision":inspection && access.vision,"control":inspection && access.control,
+        serde_json::json!({"target":target,"chrome":target.is_some() && board::anchor(&window).is_ok_and(|a|a.is_chrome()==Some(true)),"inspection":inspection,"vision":inspection && access.vision,"control":inspection && access.control,
         "shortcut":shortcut,"emergency":emergency,"epoch":session.epoch,
         "history":session.history.as_ref().map(PilotTurn::snapshot)}),
     )
@@ -343,12 +360,27 @@ pub(super) async fn pilot_request(
         board::prepare_pilot_view(&window, hwnd)?;
     }
     let (reply, rx) = tokio::sync::oneshot::channel();
-    let (send, act) = {
+    let chrome = anchor.is_chrome().ok_or(STALE)?;
+    let routing = matches!(command, Request::Route { .. });
+    let mouse = matches!(command, Request::Mouse { .. });
+    let routed_text = match &command {
+        Request::Route { text } if chrome => Some(text.clone()),
+        _ => None,
+    };
+    let (send, act, retirement) = {
         let mut session = state.session.lock().unwrap();
         if session.epoch != epoch || session.choosing {
             return Err(STALE.into());
         }
         session.retire();
+        let choice = session.mouse_prompt.take();
+        if chrome
+            && mouse
+            && !matches!((&command,choice),
+            (Request::Mouse{text}, Some((target,question,at))) if question==*text && target==hwnd && at.elapsed().as_secs()<15)
+        {
+            return Err("Ask explicitly to use the mouse in this Chrome window.".into());
+        }
         if session
             .run
             .as_ref()
@@ -357,9 +389,21 @@ pub(super) async fn pilot_request(
             return Err(BUSY.into());
         }
         let (act, cmd) = command.command(access, session.run.as_ref().map(|r| r.act))?;
+        if session.run.is_some()
+            && act
+            && session
+                .history
+                .as_ref()
+                .is_none_or(|turn| turn.mouse != mouse)
+        {
+            return Err("Pause before changing input methods.".into());
+        }
         let visual = matches!(
             cmd,
-            Command::PilotCapture | Command::Slide { .. } | Command::Ask { image: true, .. }
+            Command::PilotCapture
+                | Command::PilotFind { .. }
+                | Command::Slide { .. }
+                | Command::Ask { image: true, .. }
         );
         let mode = if visual { Mode::Crop } else { Mode::Controls };
         if session.run.is_some()
@@ -381,6 +425,12 @@ pub(super) async fn pilot_request(
             let (done, retired) = watch::channel(());
             send.try_send(pending).map_err(|_| BUSY)?;
             let mut pilot = session.begin(ink, act, send.clone(), stopper, retired);
+            pilot.routing = routing;
+            pilot.mouse = mouse;
+            pilot.chrome = chrome && act;
+            if pilot.chrome && mouse {
+                pilot.chrome_pointer = Some(Arc::new(takeover::Control::new(Default::default())));
+            }
             pilot.bind(session.scope, label, visual);
             session.history = Some(pilot.clone());
             let start = guidance::Start {
@@ -399,16 +449,25 @@ pub(super) async fn pilot_request(
                 .map_err(|_| BUSY)?;
             send
         };
-        (send, act)
+        let retirement = if routing {
+            session.run.as_ref().map(|run| run.retired.clone())
+        } else {
+            None
+        };
+        (send, act, retirement)
     };
     let result = rx.await.map_err(|_| STALE)?;
+    // The next request must never race the selector for the foreground slot.
+    if let Some(mut retired) = retirement {
+        let _ = retired.changed().await;
+    }
     let valid = || {
         let session = state.session.lock().unwrap();
         session.epoch == epoch
-            && session
-                .run
-                .as_ref()
-                .is_some_and(|r| r.channel.send.same_channel(&send) && r.live())
+            && session.run.as_ref().is_some_and(|r| {
+                r.channel.send.same_channel(&send)
+                    && (r.live() || ((routing || (act && chrome)) && !*r.channel.stop.borrow()))
+            })
     };
     if !board::is_pilot(&window) {
         return Err(STALE.into());
@@ -423,7 +482,16 @@ pub(super) async fn pilot_request(
             return Err(error);
         }
     };
-    if !act {
+    if update.mouse_route()
+        && let Some(text) = routed_text
+    {
+        let mut session = state.session.lock().unwrap();
+        if session.epoch != epoch || session.history.as_ref().is_none_or(PilotTurn::stopped) {
+            return Err(STALE.into());
+        }
+        session.mouse_prompt = Some((hwnd, text, std::time::Instant::now()));
+    }
+    if !act && !routing {
         if board::target(&window)? != hwnd {
             return Err(STALE.into());
         }
@@ -502,6 +570,9 @@ mod tests {
             json!({"action":"ask","act":false,"text":"look","image":true}),
             json!({"action":"ask","act":true,"text":"go","approve":true}),
             json!({"action":"ask","text":"open"}),
+            json!({"action":"mouse","text":"click","x":1,"y":2}),
+            json!({"action":"mouse","text":"test","approved":true}),
+            json!({"action":"locate","text":"anything","click":true}),
         ] {
             assert!(from_value::<Request>(invalid).is_err());
         }
@@ -530,6 +601,15 @@ mod tests {
             ask(false).command(read, None),
             Ok((false, Command::Ask { image: false, .. }))
         ));
+        let mouse = || Request::Mouse {
+            text: "Click".into(),
+        };
+        assert!(mouse().command(read, None).is_err());
+        assert!(mouse().command(full, Some(false)).is_err());
+        assert!(matches!(
+            mouse().command(full, None),
+            Ok((true, Command::Propose { .. }))
+        ));
         assert!(ask(true).command(read, None).is_err());
         assert!(ask(true).command(full, Some(false)).is_err());
         assert!(ask(false).command(full, Some(true)).is_err());
@@ -551,6 +631,16 @@ mod tests {
             vision: true,
             ..check
         };
+        let locate = || Request::Locate {
+            text: "Find".into(),
+        };
+        assert!(locate().command(check, Some(false)).is_err());
+        assert!(locate().command(allowed, Some(true)).is_err());
+        assert!(locate().command(allowed, None).is_err());
+        assert!(matches!(
+            locate().command(allowed, Some(false)),
+            Ok((false, Command::PilotFind { .. }))
+        ));
         assert!(Request::Capture.command(allowed, Some(true)).is_err());
         assert!(Request::Capture.command(allowed, Some(false)).is_err());
         assert!(matches!(

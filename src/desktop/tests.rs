@@ -386,6 +386,43 @@ async fn desktop_exa_key_actions_require_web_launch_access() {
 }
 
 #[test]
+fn desktop_key_rejection_only_names_the_affected_provider() {
+    for provider in ["gemini", "exa"] {
+        let request: Input = serde_json::from_value(serde_json::json!({
+            "kind":format!("set_{provider}_key"),"key":"synthetic-secret","remember":true
+        }))
+        .unwrap();
+        assert_eq!(
+            serde_json::to_value(request.rejected("Busy")).unwrap(),
+            serde_json::json!({"kind":"key_error","provider":provider,"message":"Busy"})
+        );
+    }
+    assert!(matches!(Input::Voice.rejected("Busy"), Event::Error { .. }));
+}
+
+#[test]
+fn desktop_gemini_key_status_keeps_storage_and_active_source_separate() {
+    for (session, saved, env, expected) in [
+        (false, Some(false), false, "missing"),
+        (false, Some(false), true, "environment"),
+        (false, Some(true), true, "saved"),
+        (true, Some(true), true, "session"),
+        (true, Some(false), false, "session"),
+        (true, None, true, "session"),
+        (false, None, true, "unavailable"),
+    ] {
+        let status = GeminiStatus::resolve(session, saved, || {
+            assert!(!session && saved == Some(false));
+            env
+        });
+        assert_eq!(
+            serde_json::to_value(status).unwrap(),
+            serde_json::json!({"source":expected,"saved":saved==Some(true),"unreadable":saved.is_none()})
+        );
+    }
+}
+
+#[test]
 fn desktop_gemini_key_accepts_only_a_bounded_local_value() {
     for (key, expected) in [
         ("test-key", true),
@@ -908,6 +945,50 @@ async fn desktop_public_web_requires_its_own_non_replayable_approval() {
     broker.end_guidance(false);
 }
 
+#[tokio::test]
+async fn paired_web_requires_the_current_peer_and_cannot_reuse_a_previous_approval() {
+    use crate::agent::browser::live::Connection;
+    let (manager, _worker) = TaskManager::new();
+    let broker = manager.permissions();
+    let (pipe, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    assert!(broker.attach_chrome(pipe));
+    let first = broker.for_workspace();
+    assert!(first.web_epoch().is_none());
+    assert!(broker.desktop_web(true, false));
+    assert!(broker.web_enabled());
+    let epoch = first.web_epoch().unwrap();
+    assert!(broker.web_epoch().is_none());
+    assert!(broker.approve_web("unscoped".into()).await.is_err());
+    let mut notices = broker.notices();
+    let deny = async {
+        notices.changed().await.unwrap();
+        let n = notices.borrow_and_update().clone().unwrap();
+        assert!(broker.web_pending(n.code));
+        assert!(!broker.chrome_pending(n.code, false) && !broker.chrome_pending(n.code, true));
+        assert!(broker.decide(n.code, false));
+    };
+    let (grant, ()) = timeout(Duration::from_secs(3), async {
+        tokio::join!(first.approve_web("public query".into()), deny)
+    })
+    .await
+    .unwrap();
+    assert!(grant.is_err());
+    assert!(broker.desktop_web(false, false));
+    assert!(broker.enabled() && broker.chrome().unwrap().connected());
+    assert!(broker.desktop_web(true, false));
+    assert_ne!(first.web_epoch(), Some(epoch));
+    assert!(broker.detach_chrome(false));
+    assert!(!broker.web_enabled());
+    let (pipe, key) = Connection::new().unwrap();
+    let _second = Connection::fixture_pipe(&key);
+    assert!(broker.attach_chrome(pipe));
+    assert!(broker.desktop_web(true, false));
+    assert!(first.web_epoch().is_none());
+    assert!(first.approve_web("stale".into()).await.is_err());
+    assert!(broker.for_workspace().web_epoch().is_some());
+}
+
 #[test]
 fn notebook_requires_a_current_session_and_no_forged_worker_summary() {
     for payload in [
@@ -976,4 +1057,106 @@ async fn desktop_verified_summary_excludes_raw_input_and_profiles_are_isolated()
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn pilot_chrome_session_access_never_arms_the_mouse_and_exact_click_stops_on_cancel() {
+    use crate::{
+        agent::browser::live::Connection,
+        permissions::{Decision, Proposal},
+    };
+    let (manager, _worker) = TaskManager::new();
+    let broker = manager.permissions();
+    Access::default().enable(broker);
+    let (server, key) = Connection::new().unwrap();
+    let _peer = Connection::fixture_pipe(&key);
+    assert!(broker.attach_chrome(server));
+    let task = manager
+        .submit_task(crate::task::SubmitTask {
+            instruction: "Fixture".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    broker.start_task(&task);
+    let (tx, mut rx) = mpsc::unbounded_channel();
+    let view: View = Arc::new(move |event| tx.send(event).unwrap());
+    let mut dialog = Dialog::default();
+    let mut notices = broker.notices();
+    let control = takeover::Control::new(Default::default());
+    control.simulate_input();
+    let cap = Capability::ChromeTabs;
+    let label = "Paired Chrome";
+    let mut request = broker
+        .request(
+            &task,
+            Proposal {
+                capability: cap,
+                path: label.into(),
+                label: label.into(),
+                directory: false,
+                lifetime: Lifetime::Session,
+                seconds: None,
+                purpose: "Fixture".into(),
+            },
+        )
+        .unwrap();
+    dialog.present_mouse(broker, &view, notices.borrow_and_update().clone());
+    assert!(matches!(rx.try_recv(), Ok(Event::Dismiss)));
+    let Event::GuideApproval {
+        id, action: false, ..
+    } = rx.try_recv().unwrap()
+    else {
+        panic!("no session approval")
+    };
+    assert!(dialog.decide_mouse(&id, true, None, broker, &control));
+    assert_eq!(request.wait().await, Decision::Approved);
+    assert!(!control.armed());
+    let grant = request.install(Default::default()).unwrap();
+    let lease = broker.browser_lease(&task, &grant, cap, label).unwrap();
+    for allow in [false, true] {
+        let input = takeover::Control::new(Default::default());
+        input.simulate_input();
+        let confirm =
+            broker.confirm_action(&task, "Move mouse and click".into(), vec![lease.clone()]);
+        let decide = async {
+            let n = loop {
+                timeout(Duration::from_secs(2), notices.changed())
+                    .await
+                    .unwrap()
+                    .unwrap();
+                if let Some(n) = notices.borrow_and_update().clone() {
+                    break n;
+                }
+            };
+            dialog.present_mouse(broker, &view, Some(n));
+            assert!(matches!(rx.try_recv(), Ok(Event::Dismiss)));
+            let Event::GuideApproval {
+                id: exact,
+                action: true,
+                ..
+            } = rx.try_recv().unwrap()
+            else {
+                panic!("no exact approval")
+            };
+            assert!(!dialog.decide_mouse(&id, true, None, broker, &input));
+            assert_eq!(
+                dialog.decide_mouse(&exact, allow, None, broker, &input),
+                allow
+            );
+            assert!(!dialog.decide_mouse(&exact, true, None, broker, &input));
+        };
+        let (decision, ()) = tokio::join!(confirm, decide);
+        assert_eq!(
+            decision,
+            if allow {
+                Decision::Approved
+            } else {
+                Decision::Denied
+            }
+        );
+        assert_eq!(input.armed(), allow);
+        input.cancel();
+        assert!(!input.dispatch(|| true));
+        assert_eq!(input.counts(), (0, 0));
+    }
 }

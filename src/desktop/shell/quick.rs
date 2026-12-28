@@ -3,7 +3,7 @@ use super::*;
 use std::cell::RefCell;
 use tauri::Manager;
 use windows_sys::Win32::{
-    Foundation::{HWND, LPARAM, LRESULT, WPARAM},
+    Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM},
     Graphics::Gdi::{
         CombineRgn, CreateEllipticRgn, CreateRoundRectRgn, DeleteObject, HRGN, RGN_OR, SetWindowRgn,
     },
@@ -13,8 +13,9 @@ use windows_sys::Win32::{
         },
         Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass},
         WindowsAndMessaging::{
-            GetForegroundWindow, GetWindowThreadProcessId, IsWindow, SetForegroundWindow,
-            WM_HOTKEY, WM_NCDESTROY,
+            GetCursorPos, GetForegroundWindow, GetWindowThreadProcessId, IsIconic, IsWindow,
+            IsWindowVisible, KillTimer, SWP_NOACTIVATE, SWP_NOOWNERZORDER, SWP_NOZORDER,
+            SetForegroundWindow, SetTimer, SetWindowPos, WM_HOTKEY, WM_NCDESTROY, WM_TIMER,
         },
     },
 };
@@ -74,14 +75,40 @@ impl Registration {
     }
 }
 
+// A critically damped spring keeps velocity across frames and rounds only
+// at the native window boundary, including the last few pixels of travel.
+#[derive(Clone, Copy, Default)]
+struct Glide {
+    fraction: f64,
+    speed: f64,
+}
+
+impl Glide {
+    fn step(&mut self, from: i32, target: i32, dt: f64, decay: f64) -> i32 {
+        let distance = f64::from(from - target) + self.fraction;
+        let slope = self.speed + 12.5 * distance;
+        let offset = (distance + slope * dt) * decay;
+        self.speed = (self.speed - 12.5 * slope * dt) * decay;
+        if offset.abs() < 0.5 && self.speed.abs() < 3. {
+            *self = Self::default();
+            return target;
+        }
+        let pixels = offset.round();
+        self.fraction = offset - pixels;
+        target + pixels as i32
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Placement {
+    glide: [Glide; 2],
     x: i32,
     y: i32,
     width: i32,
     height: i32,
     scale: f64,
     above: bool,
+    area: [i32; 4],
 }
 
 fn place([left, top, w, h]: [i32; 4], scale: f64, [x, y]: [i32; 2]) -> Result<Placement> {
@@ -95,16 +122,84 @@ fn place([left, top, w, h]: [i32; 4], scale: f64, [x, y]: [i32; 2]) -> Result<Pl
         return Err("Quick Ask needs more display space. Open the full workspace.");
     }
     Ok(Placement {
+        glide: Default::default(),
         x: fit(x - px(38.), left, w as u32, width as u32),
         y: if above { y - gap - height } else { y + gap },
         width,
         height,
         scale,
         above,
+        area: [left, top, w, h],
     })
 }
 
 impl Placement {
+    fn px(self, value: f64) -> i32 {
+        (value * self.scale).round() as i32
+    }
+
+    fn bar_y(self) -> i32 {
+        if self.above {
+            self.y + self.height - self.px(80.)
+        } else {
+            self.y
+        }
+    }
+
+    // Let the compact bar travel the whole work area. Grow the reply into
+    // the larger free side without moving the input under the pointer.
+    fn with_panel(mut self, visible: bool) -> Self {
+        self.glide = Default::default();
+        let bar = self.bar_y();
+        let h = self.px(80.);
+        let [_, top, _, height] = self.area;
+        self.height = h;
+        self.y = bar;
+        if visible {
+            let above = bar + h - top;
+            let below = top + height - bar;
+            self.above = above > below;
+            self.height = self.px(320.).min(above.max(below));
+            if self.above {
+                self.y -= self.height - h;
+            }
+        }
+        self
+    }
+
+    fn gaze(self, [x, y]: [i32; 2]) -> [i16; 2] {
+        let dx = f64::from(x - self.x - self.px(40.));
+        let dy = f64::from(y - self.bar_y() - self.px(40.));
+        let distance = dx.hypot(dy).max(52. * self.scale);
+        [dx, dy].map(|d| (100. * d / distance).round() as i16)
+    }
+
+    // Only used for the compact bar. A small dead zone makes the controls
+    // easy to reach instead of pushing the bar away as the pointer enters.
+    fn follow(mut self, [x, y]: [i32; 2], elapsed: f64) -> Self {
+        let pad = self.px(6.);
+        if (self.x - pad..=self.x + self.width + pad).contains(&x)
+            && (self.y - pad..=self.y + self.height + pad).contains(&y)
+        {
+            self.glide = Default::default();
+            return self;
+        }
+        let [left, top, w, h] = self.area;
+        let gap = self.px(12.);
+        let target_y = if y >= self.y + self.height || (y >= self.y && self.above) {
+            y - gap - self.height
+        } else {
+            y + gap
+        };
+        let target_x = fit(x - self.px(38.), left, w as u32, self.width as u32);
+        let target_y = fit(target_y, top, h as u32, self.height as u32);
+        let dt = elapsed.min(0.05);
+        let decay = (-12.5 * dt).exp();
+        self.x = self.glide[0].step(self.x, target_x, dt, decay);
+        self.y = self.glide[1].step(self.y, target_y, dt, decay);
+        self
+    }
+
     // Match the 80px orb, 56px prompt and reply bounds in QuickAsk.css.
     // Windows excludes the gaps from hit testing, including WebView2 child windows.
     fn region(self, panel: bool) -> Result<HRGN> {
@@ -187,7 +282,25 @@ pub(super) fn dismiss() {
     });
 }
 
+#[derive(Clone, Copy, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Motion {
+    Off,
+    Eyes,
+    Follow,
+}
+
+const TRACK_TIMER: usize = 0x4a525143;
+
+struct Tracking {
+    mode: Motion,
+    last: std::time::Instant,
+    gaze: Option<[i16; 2]>,
+    interval: u32,
+}
+
 struct Overlay {
+    tracking: Option<Tracking>,
     main: WebviewWindow,
     quick: WebviewWindow,
     hotkey: Registration,
@@ -211,7 +324,146 @@ fn hwnd(window: &WebviewWindow) -> Result<HWND> {
 }
 
 impl Overlay {
+    fn at_cursor(&self, [x, y]: [i32; 2]) -> Result<Placement> {
+        let monitor = self
+            .quick
+            .monitor_from_point(f64::from(x), f64::from(y))
+            .map_err(|_| UNAVAILABLE)?
+            .ok_or(UNAVAILABLE)?;
+        let area = monitor.work_area();
+        place(
+            [
+                area.position.x,
+                area.position.y,
+                area.size.width as i32,
+                area.size.height as i32,
+            ],
+            monitor.scale_factor(),
+            [x, y],
+        )
+    }
+
+    fn position(&mut self, p: Placement, panel: bool) -> Result<()> {
+        let window = hwnd(&self.quick)?;
+        let resize = self.panel != panel
+            || self.placement.is_none_or(|old| {
+                (old.width, old.height, old.scale) != (p.width, p.height, p.scale)
+            });
+        if unsafe {
+            SetWindowPos(
+                window,
+                std::ptr::null_mut(),
+                p.x,
+                p.y,
+                p.width,
+                p.height,
+                SWP_NOACTIVATE | SWP_NOZORDER | SWP_NOOWNERZORDER,
+            )
+        } == 0
+        {
+            return Err(UNAVAILABLE);
+        }
+        if resize {
+            p.apply(window, panel)?;
+        }
+        if self.placement.is_some_and(|old| old.above != p.above) {
+            self.quick
+                .emit_to("quick", "quick-side", p.above)
+                .map_err(|_| UNAVAILABLE)?;
+        }
+        self.placement = Some(p);
+        self.panel = panel;
+        Ok(())
+    }
+
+    fn motion(&mut self, mode: Motion) -> Result<()> {
+        let owner = hwnd(&self.main)?;
+        if mode == Motion::Off || self.placement.is_none() {
+            if self.tracking.take().is_some() {
+                unsafe {
+                    KillTimer(owner, TRACK_TIMER);
+                }
+            }
+        } else {
+            if unsafe { SetTimer(owner, TRACK_TIMER, 16, None) } == 0 {
+                return Err(UNAVAILABLE);
+            }
+            if let Some(p) = &mut self.placement {
+                p.glide = Default::default();
+            }
+            self.tracking = Some(Tracking {
+                mode,
+                last: std::time::Instant::now(),
+                gaze: None,
+                interval: 16,
+            });
+        }
+        Ok(())
+    }
+
+    fn tick(&mut self, owner: HWND) -> Result<()> {
+        let (Some(p), Some(track)) = (self.placement, self.tracking.as_mut()) else {
+            return Ok(());
+        };
+        let window = hwnd(&self.quick)?;
+        let mut cursor = POINT::default();
+        if unsafe {
+            GetForegroundWindow() != window
+                || IsWindowVisible(window) == 0
+                || IsIconic(window) != 0
+                || GetCursorPos(&mut cursor) == 0
+        } {
+            return self.motion(Motion::Off);
+        }
+        let point = [cursor.x, cursor.y];
+        let now = std::time::Instant::now();
+        let elapsed = (now - track.last).as_secs_f64();
+        track.last = now;
+        let mut next = p;
+        if track.mode == Motion::Follow && !self.panel {
+            let [left, top, w, h] = p.area;
+            next = if (left..left + w).contains(&cursor.x) && (top..top + h).contains(&cursor.y) {
+                p.follow(point, elapsed)
+            } else {
+                let other = self.at_cursor(point)?;
+                if other.area == p.area {
+                    p.follow(point, elapsed)
+                } else {
+                    other.with_panel(false)
+                }
+            };
+        }
+        let moved = (next.x, next.y) != (p.x, p.y) || next.area != p.area;
+        if moved {
+            self.position(next, false)?;
+        } else {
+            self.placement = Some(next);
+        }
+        let Some(track) = self.tracking.as_mut() else {
+            return Ok(());
+        };
+        // Only send a changed, normalized direction to the Quick Ask webview.
+        let gaze = next.gaze(point);
+        let changed = track.gaze != Some(gaze);
+        if changed {
+            self.quick
+                .emit_to("quick", "quick-gaze", gaze.map(|n| f64::from(n) / 100.))
+                .map_err(|_| UNAVAILABLE)?;
+            track.gaze = Some(gaze);
+        }
+        let gliding = next.glide.iter().any(|axis| axis.speed != 0.);
+        let interval = if moved || changed || gliding { 16 } else { 50 };
+        if interval != track.interval {
+            if unsafe { SetTimer(owner, TRACK_TIMER, interval, None) } == 0 {
+                return Err(UNAVAILABLE);
+            }
+            track.interval = interval;
+        }
+        Ok(())
+    }
+
     fn hide(&mut self, restore: bool) -> Result<()> {
+        self.motion(Motion::Off)?;
         if self.placement.is_none() {
             return Ok(());
         }
@@ -260,22 +512,9 @@ impl Overlay {
             return Err(UNAVAILABLE);
         }
         let cursor = self.quick.cursor_position().map_err(|_| UNAVAILABLE)?;
-        let monitor = self
-            .quick
-            .monitor_from_point(cursor.x, cursor.y)
-            .map_err(|_| UNAVAILABLE)?
-            .ok_or(UNAVAILABLE)?;
-        let area = monitor.work_area();
-        let p = place(
-            [
-                area.position.x,
-                area.position.y,
-                area.size.width as i32,
-                area.size.height as i32,
-            ],
-            monitor.scale_factor(),
-            [cursor.x as i32, cursor.y as i32],
-        )?;
+        let p = self
+            .at_cursor([cursor.x as i32, cursor.y as i32])?
+            .with_panel(self.panel);
         self.previous = unsafe { GetForegroundWindow() };
         self.previous_thread =
             unsafe { GetWindowThreadProcessId(self.previous, std::ptr::null_mut()) };
@@ -285,14 +524,7 @@ impl Overlay {
         } else {
             None
         };
-        self.quick
-            .set_position(PhysicalPosition::new(p.x, p.y))
-            .map_err(|_| UNAVAILABLE)?;
-        self.quick
-            .set_size(PhysicalSize::new(p.width as u32, p.height as u32))
-            .map_err(|_| UNAVAILABLE)?;
-        p.apply(hwnd(&self.quick)?, self.panel)?;
-        self.placement = Some(p);
+        self.position(p, self.panel)?;
         self.quick.show().map_err(|_| UNAVAILABLE)?;
         self.quick.set_focus().map_err(|_| UNAVAILABLE)?;
         self.quick
@@ -311,6 +543,17 @@ unsafe extern "system" fn hotkey_proc(
     _id: usize,
     _data: usize,
 ) -> LRESULT {
+    if message == WM_TIMER && w == TRACK_TIMER {
+        OVERLAY.with(|slot| {
+            if let Ok(mut slot) = slot.try_borrow_mut()
+                && let Some(overlay) = slot.as_mut()
+                && overlay.tick(window).is_err()
+            {
+                let _ = overlay.motion(Motion::Off);
+            }
+        });
+        return 0;
+    }
     if message == WM_HOTKEY {
         let handled = OVERLAY.with(|state| {
             let Ok(mut state) = state.try_borrow_mut() else {
@@ -413,6 +656,7 @@ pub(super) fn init(app: &tauri::App) -> tauri::Result<()> {
                     ..Default::default()
                 },
                 placement: None,
+                tracking: None,
                 previous: std::ptr::null_mut(),
                 previous_thread: 0,
                 ready: false,
@@ -435,6 +679,7 @@ pub(super) enum Command {
     Hide,
     Open,
     Panel { visible: bool },
+    Motion { mode: Motion },
     Block { blocked: bool },
 }
 
@@ -510,10 +755,14 @@ pub(super) async fn quick_control(window: WebviewWindow, command: Command) -> Re
                         overlay.blocked = blocked;
                         if blocked { overlay.full(false) } else { Ok(()) }
                     }
+                    Command::Motion { mode } => overlay.motion(mode),
                     Command::Panel { visible } => {
-                        overlay.panel = visible;
-                        if let Some(p) = overlay.placement {
-                            p.apply(hwnd(&overlay.quick)?, visible)?;
+                        if let Some(p) = overlay.placement
+                            && visible != overlay.panel
+                        {
+                            overlay.position(p.with_panel(visible), visible)?;
+                        } else {
+                            overlay.panel = visible;
                         }
                         Ok(())
                     }
@@ -528,6 +777,67 @@ pub(super) async fn quick_control(window: WebviewWindow, command: Command) -> Re
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn quick_follow_eases_then_holds_for_clicks_and_stays_on_monitor() {
+        let mut p = place([-1920, 0, 1920, 1080], 1.5, [-1800, 120])
+            .unwrap()
+            .with_panel(false);
+        let first = p.follow([-900, 750], 0.016);
+        assert!(first.x > p.x && first.x < -957 && first.y > p.y && first.y < 612);
+        let held = p.follow([p.x + 300, p.y + 60], 0.05);
+        assert_eq!((held.x, held.y), (p.x, p.y));
+        for _ in 0..90 {
+            p = p.follow([-900, 750], 0.016);
+        }
+        assert_eq!((p.x, p.y), (-957, 612));
+        for _ in 0..90 {
+            p = p.follow([-1, 1], 0.016);
+        }
+        assert_eq!((p.x + p.width, p.y), (0, 19));
+    }
+
+    #[test]
+    fn quick_follow_accelerates_smoothly_and_is_independent_of_frame_rate() {
+        let p = place([0, 0, 1920, 1080], 1., [200, 180])
+            .unwrap()
+            .with_panel(false);
+        let target = [1200, 180];
+        let a = p.follow(target, 0.016);
+        let b = a.follow(target, 0.016);
+        assert!(a.x > p.x && a.x - p.x < 40);
+        assert!(b.x - a.x > a.x - p.x);
+        let mut slow = p;
+        let mut fast = p;
+        for _ in 0..10 {
+            slow = slow.follow(target, 0.032);
+            fast = fast.follow(target, 0.016).follow(target, 0.016);
+        }
+        assert!((slow.x - fast.x).abs() <= 1);
+        assert!(slow.x > p.x + 850 && slow.x < p.x + 1000);
+        let mut tiny = p;
+        for _ in 0..100 {
+            tiny = tiny.follow([201, 180], 0.016);
+        }
+        assert_eq!(tiny.x, p.x + 1);
+    }
+
+    #[test]
+    fn quick_gaze_and_input_anchor_survive_reply_expansion() {
+        for y in [20, 1020] {
+            let p = place([0, 0, 1600, 1080], 1.25, [500, y])
+                .unwrap()
+                .with_panel(false);
+            let expanded = p.with_panel(true);
+            assert_eq!(p.y, expanded.bar_y());
+            assert_eq!(p.y, expanded.with_panel(false).y);
+            assert_eq!(p.gaze([p.x + 50, p.y + 50]), [0, 0]);
+            assert_eq!(expanded.gaze([p.x - 100, p.y + 50]), [-100, 0]);
+            assert_eq!(expanded.gaze([p.x + 900, p.y + 50]), [100, 0]);
+            assert_eq!(expanded.above, y > 540);
+            assert!(expanded.y >= 0 && expanded.y + expanded.height <= 1080);
+        }
+    }
+
     #[test]
     fn placement_stays_in_work_area_and_clear_of_cursor() {
         for (left, top, width, height, scale) in [

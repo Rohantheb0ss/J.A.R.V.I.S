@@ -9,7 +9,7 @@ use std::sync::Mutex;
 mod tests;
 
 const MAX_TURNS: usize = 16;
-const UNCERTAIN: &str = "An earlier action has no confirmed outcome. Check the app in Guide. Reopen Pilot for a fresh action after checking.";
+const UNCERTAIN: &str = "An earlier action has no confirmed outcome. Check the app. Reopen Pilot for a fresh action after checking.";
 
 #[derive(Default)]
 struct Log {
@@ -47,6 +47,10 @@ impl Log {
 pub(in crate::desktop) struct PilotTurn {
     revision: u64,
     act: bool,
+    pub(in crate::desktop) routing: bool,
+    pub(in crate::desktop) mouse: bool,
+    pub(in crate::desktop) chrome: bool,
+    pub(in crate::desktop) chrome_pointer: Option<Arc<takeover::Control>>,
     pub(super) visual: bool,
     generation: u64,
     log: Arc<Mutex<Log>>,
@@ -68,6 +72,10 @@ impl PilotTurn {
         Self {
             revision,
             act,
+            routing: false,
+            mouse: false,
+            chrome: false,
+            chrome_pointer: None,
             visual: false,
             generation,
             log: self.log,
@@ -99,6 +107,9 @@ impl PilotTurn {
         let mut log = self.log.lock().unwrap();
         if self.generation == log.generation {
             log.cancelled = true;
+            if let Some(control) = &self.chrome_pointer {
+                control.cancel();
+            }
             if let Some(broker) = log.active.take() {
                 if let Some(control) = broker.gui_control() {
                     control.cancel();
@@ -115,10 +126,55 @@ impl PilotTurn {
         Ok(())
     }
 
+    pub(in crate::desktop) fn stopped(&self) -> bool {
+        self.check(&self.log.lock().unwrap()).is_err()
+    }
+
+    fn browser_request(&self, text: String) -> Result<crate::task::SubmitTask, String> {
+        let mut log = self.log.lock().unwrap();
+        self.check(&log)?;
+        if !self.chrome
+            || !self.act
+            || self.mouse != self.chrome_pointer.is_some()
+            || self.visual
+            || !plain(&text, 1600)
+        {
+            return Err(
+                "Enter a fresh Chrome request. No desktop steps can be resumed in Chrome.".into(),
+            );
+        }
+        if log.uncertain != 0 {
+            return Err(UNCERTAIN.into());
+        }
+        if log.turns >= MAX_TURNS {
+            return Err("Pilot reached the session limit. Reopen it to start fresh.".into());
+        }
+        log.turns += 1;
+        log.handoff = true;
+        log.last_answer.clear();
+        // No guide context, screen data, desktop grants or previous instructions cross this boundary.
+        if let Some(pointer) = &self.chrome_pointer {
+            return Ok(crate::task::SubmitTask {
+                context: crate::task::TaskContext::PilotPointer(Arc::downgrade(pointer)),
+                instruction: format!(
+                    "Use the physical Chrome route for one reviewed mouse click. Never substitute extension input. Request: {text}"
+                ),
+                ..Default::default()
+            });
+        }
+        Ok(crate::task::SubmitTask {
+            instruction: format!(
+                "Use only the paired Chrome extension for this request. Use new_tab for a default new tab. Browser operations use the extension instead of physical input. Report what was verified. Request: {text}"
+            ),
+            ..Default::default()
+        })
+    }
+
     pub(super) fn attach(&self, broker: &Permissions) -> Result<(), String> {
         let mut log = self.log.lock().unwrap();
         self.check(&log)?;
-        if log.active.is_some()
+        if self.chrome
+            || log.active.is_some()
             || broker.window_vision_enabled() != self.visual
             || (self.visual && self.act)
         {
@@ -313,6 +369,268 @@ impl PilotTurn {
             "uncertain":log.uncertain!=0, "unverified":log.uncertain, "observed":log.observed,
             "handoff":log.handoff, "stale_tail":log.stale_tail(),"budget":MAX_TURNS-log.turns,"finished":log.finished, "incomplete":log.incomplete})
     }
+}
+
+impl Start {
+    pub(in crate::desktop) fn chrome_act(&self) -> bool {
+        self.pilot.as_ref().is_some_and(|turn| turn.chrome)
+    }
+}
+
+// A routing turn holds the foreground slot, but acquires no inspection or action lease.
+#[derive(Debug, Deserialize, Serialize, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Route {
+    Guide,
+    Act,
+    Mouse,
+    Locate,
+    Explain,
+    Clarify,
+}
+
+fn read_route(calls: &[crate::chatgpt::FunctionCall]) -> Result<Route, String> {
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct Choice {
+        route: Route,
+    }
+    const INVALID: &str =
+        "Pilot couldn't choose safely. Describe what you want to happen in this window.";
+    let [call] = calls else {
+        return Err(INVALID.into());
+    };
+    if call.id.is_empty()
+        || call.namespace.is_some()
+        || call.name != "pilot_intent"
+        || call.arguments.len() > 96
+    {
+        return Err(INVALID.into());
+    }
+    let choice: Choice = serde_json::from_str(&call.arguments).map_err(|_| INVALID)?;
+    match choice.route {
+        Route::Clarify => Err(INVALID.into()),
+        route => Ok(route),
+    }
+}
+
+impl PilotTurn {
+    fn routing_input(&self, text: &str) -> Result<Value, String> {
+        let log = self.log.lock().unwrap();
+        self.check(&log)?;
+        if !self.routing
+            || self.act
+            || self.visual
+            || self.mouse
+            || self.chrome
+            || !plain(text, 1600)
+        {
+            return Err(EXPIRED.into());
+        }
+        if log.turns >= MAX_TURNS {
+            return Err("Pilot reached the session limit. Reopen it to start fresh.".into());
+        }
+        // Only previously admitted, same-window user text can clarify a follow-up.
+        let previous = if log.handoff {
+            None
+        } else {
+            log.requests.last()
+        };
+        Ok(json!({"request":text,"previous_request":previous}))
+    }
+}
+
+pub(in crate::desktop) async fn run_route(
+    mut start: Start,
+    chat: &mut conversation::Session,
+    config: &Config,
+    signal: &mut watch::Receiver<u64>,
+) {
+    let Ok(Request(Command::Ask { text, image: false }, reply)) = start.input.try_recv() else {
+        return;
+    };
+    let (cancel, mut interrupt) = watch::channel(0);
+    let result = {
+        let route = async {
+            let turn = start.pilot.as_ref().ok_or(EXPIRED)?;
+            let data = turn.routing_input(&text)?;
+            let ready = || {
+                if turn.stopped()
+                    || reply.is_closed()
+                    || start.anchor.current() != Some(start.hwnd)
+                    || !start.anchor.active_for_pilot(start.ink)
+                {
+                    Err(EXPIRED.to_owned())
+                } else {
+                    Ok(())
+                }
+            };
+            let tools = json!([{"type":"function","name":"pilot_intent","description":"Select one route only. Grants no permissions.","strict":true,
+            "parameters":{"type":"object","properties":{"route":{"type":"string","enum":["guide","act","mouse","locate","explain","clarify"]}},"required":["route"],"additionalProperties":false}}]);
+            let response = chat
+                .guide_reply(config, data, None, tools, &mut interrupt, ready)
+                .await?;
+            Ok(Update {
+                route: Some(read_route(&response.calls)?),
+                ..Default::default()
+            })
+        };
+        tokio::pin!(route);
+        let outcome = tokio::select! {biased;
+            _=start.stop.changed()=>None,
+            _=signal.changed()=>None,
+            _=tokio::time::sleep(Duration::from_secs(45))=>None,
+            result=&mut route=>Some(result),
+        };
+        if let Some(result) = outcome {
+            result
+        } else {
+            if let Some(turn) = &start.pilot {
+                turn.cancel();
+            }
+            cancel.send_replace(1);
+            // Drain any in-flight credential rotation before releasing the slot.
+            let _ = route.await;
+            Err("Pilot stopped or timed out before inspection.".into())
+        }
+    };
+    let _ = reply.send(result);
+}
+
+// One isolated paired-browser task. No UIA guide lease is created on this path.
+pub(in crate::desktop) async fn run_chrome(
+    mut start: Start,
+    manager: &TaskManager,
+    signal: &mut watch::Receiver<u64>,
+) {
+    let Ok(Request(cmd, reply)) = start.input.try_recv() else {
+        return;
+    };
+    let result = async {
+        let turn = start.pilot.as_ref().ok_or(EXPIRED)?;
+        turn.authorize(&cmd)?;
+        let Command::Propose { text } = cmd else {
+            return Err(EXPIRED.into());
+        };
+        if !start.chrome_act()
+            || start.anchor.is_chrome() != Some(true)
+            || start.anchor.current() != Some(start.hwnd)
+            || !start.anchor.active_for_pilot(start.ink)
+            || !manager
+                .permissions()
+                .chrome()
+                .is_some_and(|c| c.connected())
+            || *start.stop.borrow()
+            || start.stop.has_changed().unwrap_or(true)
+            || turn.stopped()
+            || signal.has_changed().unwrap_or(true)
+            || reply.is_closed()
+        {
+            return Err(CHANGED.into());
+        }
+        if let Some(control)=&turn.chrome_pointer
+            && (!control.bind_pilot(start.anchor.clone(),start.ink) || !control.request_pointer()) {
+            return Err(CHANGED.into());
+        }
+        let mut events = manager.subscribe();
+        let id = manager
+            .submit_task(turn.browser_request(text)?)
+            .map_err(|_| "Chrome task unavailable. Check the connection and active tasks.")?;
+        let outcome = wait_for_browser(manager, &id, &mut events, &mut start.stop, signal).await;
+        if let Some(control)=&turn.chrome_pointer {
+            control.cancel_unfinished();
+            let counts=control.counts();
+            let complete=counts==(1,1) && control.completed();
+            turn.receipt("Chrome mouse click",&[],counts,complete,None);
+            let _=VIEW.try_with(|view|control.finish(view));
+            if complete {
+                return Ok(Update{
+                    message:if control.verified_operation()==Some("new_tab") {
+                        "Moved the mouse and clicked New tab. Verified a new active tab in Chrome."
+                    }else{"Moved the mouse and clicked once. Verified the requested Chrome control change."}.into(),
+                    finished:true,pilot:Some(turn.snapshot()),..Default::default()
+                });
+            }
+            if counts.0>0 {return Err("The click may have happened. Check Chrome before continuing. No retry.".into());}
+            outcome?;
+            return Err("No physical click verified. Check Tasks for the blocked step. No extension fallback.".into());
+        }
+        let message=outcome?;
+        Ok(Update {
+            message: message.into(),
+            pilot: Some(turn.snapshot()),
+            ..Default::default()
+        })
+    }
+    .await;
+    let _ = reply.send(result);
+}
+
+async fn wait_for_browser(
+    manager: &TaskManager,
+    id: &crate::task::TaskId,
+    events: &mut tokio::sync::broadcast::Receiver<crate::task::TaskEvent>,
+    stop: &mut watch::Receiver<bool>,
+    signal: &mut watch::Receiver<u64>,
+) -> Result<&'static str, String> {
+    // Subscribe before admission. Only a Rust-verified receipt from this task
+    // can establish that the new tab actually opened.
+    use crate::task::{Progress, TaskEventKind};
+    let mut tab = None;
+    let mut pointer_blocked = false;
+    let wait = async {
+        loop {
+            match events.recv().await {
+                Ok(event) if &event.id == id => match event.kind {
+                    TaskEventKind::Progress(Progress::Chrome {
+                        state: "pointer_blocked",
+                        ..
+                    }) => pointer_blocked = true,
+                    TaskEventKind::Progress(Progress::Chrome {
+                        operation: "new_tab",
+                        state,
+                        ..
+                    }) => tab = Some(state),
+                    TaskEventKind::State(state) if state.terminal() => return Some(state),
+                    _ => {}
+                },
+                Ok(_) => {}
+                Err(tokio::sync::broadcast::error::RecvError::Closed) => return None,
+                Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => {
+                    let state = manager.get_task_status(Some(id.as_str())).ok()?.state;
+                    if state.terminal() {
+                        return Some(state);
+                    }
+                }
+            }
+        }
+    };
+    let outcome = tokio::select! {
+        biased;
+        _=stop.changed()=>None,
+        _=signal.changed()=>None,
+        done=tokio::time::timeout(Duration::from_secs(300),wait)=>done.ok().flatten(),
+    };
+    use crate::task::TaskState;
+    let message = match outcome {
+        Some(_) if pointer_blocked=>return Err("No click. Keep the exact control visible in the selected normal Chrome window. Webpage clicks require the paired extension 1.3.0 or newer.".into()),
+        Some(_) if tab==Some("update_required")=>return Err("Reload J.A.R.V.I.S. paired Chrome 1.2.0 in chrome://extensions, reconnect and request the new tab again.".into()),
+        Some(TaskState::Completed) if tab==Some("verified")=>"Chrome opened and activated a new tab. Verified through the paired extension.",
+        Some(TaskState::Completed) => "Chrome task ended. Check the verified actions in Tasks.",
+        Some(TaskState::Partial) => {
+            "Partial Chrome task. Check the results in Tasks before continuing."
+        }
+        Some(TaskState::Failed) => {
+            return Err("Chrome task failed. Check Tasks for details before trying again.".into());
+        }
+        _ => {
+            let _ = manager.cancel_task(Some(id.as_str()));
+            return Err(
+                "Chrome task stopped. Check the browser for any unconfirmed effects.".into(),
+            );
+        }
+    };
+    Ok(message)
 }
 
 pub(super) struct Run {

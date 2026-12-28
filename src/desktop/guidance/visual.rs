@@ -34,6 +34,16 @@ pub(super) fn visible(
     }
 }
 
+pub(super) fn single_target(steps: &[Page]) -> Result<(), String> {
+    if let [page] = steps
+        && let [mark] = page.marks.as_slice()
+        && mark.hint_point().is_some()
+    {
+        return Ok(());
+    }
+    Err("Could not isolate one visible target. Nothing was drawn or clicked.".into())
+}
+
 fn native_label<'a>(update: &Update, o: &'a Observation) -> Option<&'a str> {
     let [mark] = update.marks.as_slice() else {
         return None;

@@ -921,6 +921,10 @@ impl Registry {
         // A reporter also exposes the session broker. Paired voice needs only
         // the cancellation channel and progress events delivered by run_task.
         if !self.paired_voice {
+            #[cfg(all(windows, feature = "desktop"))]
+            {
+                self.chrome_flow.get_mut().unwrap().pointer = reporter.pilot_pointer();
+            }
             self.reporter = Some(reporter.clone());
         }
         self

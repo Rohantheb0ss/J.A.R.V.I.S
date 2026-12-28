@@ -59,6 +59,14 @@ impl Anchor {
         (unsafe { IsIconic(hwnd) } == 0).then_some(hwnd as usize)
     }
 
+    pub(crate) fn is_chrome(&self) -> Option<bool> {
+        self.0
+            .content()
+            .ok()
+            .and_then(|app| app.app_name())
+            .map(|name| name.eq_ignore_ascii_case("chrome.exe"))
+    }
+
     pub(crate) fn pilot_client(&self) -> Option<[i32; 4]> {
         let _dpi = PhysicalCoordinates::enter().ok()?;
         self.current()?;
@@ -176,6 +184,50 @@ fn client_frame(target: &InspectionTarget) -> ToolResult<[i32; 4]> {
     Ok([point.x, point.y, rect.right, rect.bottom])
 }
 
+// Only repeat a read. Its caller keeps the same deadline, lease, pinned
+// window and (if known) root. Never wrap a prompt, dispatch or readback.
+pub(super) fn fresh_read<T>(mut inspect: impl FnMut() -> ToolResult<T>) -> ToolResult<T> {
+    match inspect() {
+        Err(ToolError::StaleTarget) => inspect(),
+        result => result,
+    }
+}
+
+#[test]
+fn pilot_stale_read_retries_once_and_never_retries_denial() {
+    let mut n = 0;
+    assert_eq!(
+        fresh_read(|| {
+            n += 1;
+            if n == 1 {
+                Err(ToolError::StaleTarget)
+            } else {
+                Ok(n)
+            }
+        })
+        .unwrap(),
+        2
+    );
+    for error in [
+        ToolError::Revoked,
+        ToolError::Cancelled,
+        ToolError::ConfirmationDenied,
+        ToolError::Timeout,
+    ] {
+        let mut only = Some(error);
+        assert!(fresh_read::<()>(|| Err(only.take().unwrap())).is_err());
+    }
+    let mut calls = 0;
+    assert!(
+        fresh_read::<()>(|| {
+            calls += 1;
+            Err(ToolError::StaleTarget)
+        })
+        .is_err()
+    );
+    assert_eq!(calls, 2);
+}
+
 impl Session {
     fn guidance_turn<'a>(&'a self, broker: &'a Permissions) -> ToolResult<Turn<'a>> {
         if self.registry.windows.access.detailed()
@@ -196,7 +248,10 @@ impl Session {
     ) -> Result<Observation, String> {
         self.observe_client(broker, hwnd, previous)
             .await
-            .map_err(|e| e.to_string())
+            .map_err(|e| match e {
+                ToolError::StaleTarget=>"Could not verify the selected window. Stop, select the window again and approve a fresh inspection. No action attempted.".into(),
+                other=>other.to_string(),
+            })
     }
 
     async fn observe_client(
@@ -259,36 +314,51 @@ impl Session {
                 }
                 vision::check_apps(&target)?;
                 let frame = client_frame(&target)?;
-                let args = Args {
-                    window_id: window.clone(),
-                    element_id: None,
-                    max_depth: Some(MAX_DEPTH),
-                    max_nodes: Some(MAX_NODES),
-                    max_bytes: Some(MAX_BYTES),
-                };
-                let mut pending = refs.lock().unwrap().clone();
-                let mut tree =
-                    helper::tree(&target, args, grant, &mut pending, true, &cancel, deadline)?;
-                if client_frame(&target)? != frame {
-                    return Err(ToolError::StaleTarget);
-                }
-                let truncated = tree["truncated"] == true;
-                let nodes =
-                    std::mem::take(tree["nodes"].as_array_mut().ok_or(ToolError::StaleTarget)?);
-                if nodes.iter().any(|node| {
-                    ["name", "automation_id"]
-                        .iter()
-                        .any(|field| node[*field].as_str().is_some_and(vision::sensitive_label))
-                }) {
-                    return Err(vision::PRIVATE);
-                }
-                checkpoint(&cancel, deadline)?;
-                *refs.lock().unwrap() = pending;
-                Ok(Observation {
-                    window,
-                    frame,
-                    nodes,
-                    truncated,
+                fresh_read(|| {
+                    checkpoint(&cancel, deadline)?;
+                    if target.frame().window()? as usize != hwnd || client_frame(&target)? != frame
+                    {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    vision::check_apps(&target)?;
+                    let args = Args {
+                        window_id: window.clone(),
+                        element_id: None,
+                        max_depth: Some(MAX_DEPTH),
+                        max_nodes: Some(MAX_NODES),
+                        max_bytes: Some(MAX_BYTES),
+                    };
+                    let mut pending = refs.lock().unwrap().clone();
+                    let mut tree = helper::tree(
+                        &target,
+                        args,
+                        grant.clone(),
+                        &mut pending,
+                        true,
+                        &cancel,
+                        deadline,
+                    )?;
+                    if client_frame(&target)? != frame {
+                        return Err(ToolError::StaleTarget);
+                    }
+                    let truncated = tree["truncated"] == true;
+                    let nodes =
+                        std::mem::take(tree["nodes"].as_array_mut().ok_or(ToolError::StaleTarget)?);
+                    if nodes.iter().any(|node| {
+                        ["name", "automation_id"]
+                            .iter()
+                            .any(|field| node[*field].as_str().is_some_and(vision::sensitive_label))
+                    }) {
+                        return Err(vision::PRIVATE);
+                    }
+                    checkpoint(&cancel, deadline)?;
+                    *refs.lock().unwrap() = pending;
+                    Ok(Observation {
+                        window: window.clone(),
+                        frame,
+                        nodes,
+                        truncated,
+                    })
                 })
             }),
         )

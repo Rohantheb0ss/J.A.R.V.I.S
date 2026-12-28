@@ -1,0 +1,49 @@
+.data-chart {
+  --sheet: var(--panel, #151519);
+  min-width:0;
+  max-width:100%;
+  margin:10px 0;
+  line-height:1.35;
+  color:var(--text);
+  overflow-wrap:anywhere;
+  font-size:13px;
+}
+.data-chart:has(canvas) {
+  background:var(--sheet);
+  border:1px solid var(--line);
+  border-radius:14px;
+  padding:10px;
+}
+.data-chart canvas {display:block;width:100%;height:auto}
+.chart-tools {display:flex;align-items:center;flex-wrap:wrap;gap:4px;margin:4px 0}
+.chart-tools strong {font-size:15px;flex:1 1 110px}
+.data-chart .chart-tools :is(button,select), .data-chart .chart-choices button {
+  background:#ffffff07;
+  color:var(--text);
+  border:1px solid var(--line);
+  min-width:28px;
+  width:auto;
+  max-width:100%;
+  height:auto;
+  min-height:29px;
+  border-radius:8px;
+  font:inherit;
+  padding:4px 7px;
+  gap:5px;
+  white-space:normal;
+  line-height:1.25;
+}
+.data-chart .chart-tools :is(button,select):enabled:hover, .data-chart .chart-choices button:enabled:hover {
+  background:#ffffff15;
+}
+.data-chart .chart-tools button svg {width:14px;height:14px}
+.chart-key i {flex:none;width:8px;height:8px;border-radius:50%}
+.data-chart .chart-key button[aria-pressed="true"]:disabled {opacity:1}
+.data-chart .chart-key button[aria-pressed="false"] {color:var(--muted);text-decoration:line-through}
+.chart-key button[aria-pressed="false"] i {opacity:.35}
+.chart-choices {display:flex;flex-wrap:wrap;gap:6px;padding:5px 0}
+.data-chart .chart-choices button {flex:1 1 145px;align-items:flex-start;flex-direction:column;text-align:left;padding:8px}
+.data-chart .chart-choices small,.chart-note,.data-chart [role=status] {font-size:12px;color:var(--muted);white-space:pre-wrap}
+.data-chart .table-scroll {overflow:auto}
+.data-chart :is(th,td) {white-space:pre-wrap}
+.data-chart :focus-visible {outline:2px solid var(--accent);outline-offset:1px}

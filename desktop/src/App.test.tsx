@@ -268,7 +268,7 @@ describe("cinematic orb", () => {
   });
 
   it("offers Gemini setup without starting voice", () => {
-    update({kind:"gemini_configured",configured:false,saved:false});
+    update({kind:"gemini_configured", status:missingKey});
     hold();
     expect(document.body.textContent).toContain("Gemini Live needs an API key");
     expect(calls()).toEqual([]);
@@ -535,8 +535,12 @@ it("keeps a hidden draft, streams the shared reply and cancels only on an explic
   expect(document.body.textContent).not.toContain("Test task");
 });
 
+const missingKey = { source:"missing", saved:false, unreadable:false } as const;
+const storedKey = { source:"saved", saved:true, unreadable:false } as const;
+const keySetup = { kind:"ready", model:"test", effort:"medium", details:true, folders:true, web:true } as const;
+
 it("keeps the Gemini key out of conversation, display preferences and visible errors", async () => {
-  update({ kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: false });
+  update({ kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini: missingKey });
   await click("Start voice");
   const field = document.querySelector<HTMLInputElement>('[aria-label="Gemini API key"]')!;
   expect(field.type).toBe("password");
@@ -545,7 +549,7 @@ it("keeps the Gemini key out of conversation, display preferences and visible er
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "set_gemini_key", key: "fixture-only-key", remember: false } });
   expect(field.value).toBe("");
   expect(localStorage["display.liquid-glass"]).not.toContain("fixture-only-key");
-  update({kind: "gemini_configured", configured: true, saved: false});
+  update({kind:"gemini_configured", status:{...missingKey, source:"session"}});
   await click("Start voice");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "voice" } });
   update({kind: "voice_error", message: "Check the Gemini API key and project access."});
@@ -553,6 +557,7 @@ it("keeps the Gemini key out of conversation, display preferences and visible er
   expect(document.body.textContent).not.toContain("fixture-only-key");
 });
 it("requests protected storage explicitly and offers removal after a fresh launch", async () => {
+  update({...keySetup, web:false, gemini:missingKey});
   await click("Settings");
   const field = document.querySelector<HTMLInputElement>('[aria-label="Gemini API key"]')!;
   field.value = "fixture-persistent-key";
@@ -560,14 +565,14 @@ it("requests protected storage explicitly and offers removal after a fresh launc
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "set_gemini_key", key: "fixture-persistent-key", remember: true } });
   expect(field.value).toBe("");
   expect(button("Forget saved key")).toBeUndefined();
-  update({kind: "gemini_configured", configured: true, saved: true});
+  update({kind:"gemini_configured", status:storedKey});
   expect(button("Forget saved key")).toBeTruthy();
-  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: true, gemini_saved: true});
-  expect(document.body.textContent).toContain("Key saved securely");
+  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini: storedKey});
+  expect(document.body.textContent).toContain("Key saved on this Windows account");
   expect(localStorage["display.liquid-glass"]).not.toContain("fixture-persistent-key");
   await click("Forget saved key");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch", { input: { kind: "forget_gemini_key" } });
-  update({kind: "gemini_configured", configured: false, saved: false});
+  update({kind:"gemini_configured", status:missingKey});
   expect(button("Forget saved key")).toBeUndefined();
   expect(button("Save securely")).toBeTruthy();
 });
@@ -576,28 +581,31 @@ it("submits Exa separately, clears the masked field and navigates to Public web 
   const status={source:"missing",provider:"exa",saved:false,unreadable:false} as const;
   update({kind:"exa",status,message:null});
   await click("Settings");
-  const field=document.querySelector<HTMLInputElement>('[aria-label="Exa API key"]')!;
-  expect(field.type).toBe("password");
-  expect(field.autocomplete).toBe("off");
+  const section=document.querySelector("#exa-heading")!.closest("section")!;
   const control=async(name:string)=>{
-    const button=[...field.closest("section")!.querySelectorAll("button")].find(b=>b.textContent===name)!;
+    const button=[...section.querySelectorAll("button")].find(b=>b.textContent===name)!;
     await act(async()=>button.click());
   };
   for (const remember of [true,false]) {
+    if (!remember) await control("Replace key");
+    const field=section.querySelector<HTMLInputElement>('[aria-label="Exa API key"]')!;
+    expect(field.type).toBe("password");
+    expect(field.autocomplete).toBe("off");
     field.value="synthetic-exa-token";
     await control(remember?"Save securely":"Use for session");
     expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"set_exa_key",key:"synthetic-exa-token",remember}});
     expect(field.value).toBe("");
     update({kind:"exa",status:{...status,saved:true,source:remember?"saved":"session"},message:null});
-    expect(field.closest("section")!.textContent).toContain(remember?"Securely saved":"Session only");
+    expect(section.textContent).toContain(remember?"Key saved on this Windows account":"overrides the saved key");
+    expect(section.querySelector("input")).toBeNull();
     expect(document.body.innerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).not.toContain("synthetic-exa-token");
   }
   await control("Forget saved key");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"forget_exa_key"}});
   update({kind:"exa",status:{...status,source:"environment"},message:null});
-  expect(field.closest("section")!.textContent).toContain("EXA_API_KEY");
+  expect(section.textContent).toContain("EXA_API_KEY");
   update({kind:"exa_check",message:"Exa rejected the API key."});
-  expect(field.closest("section")!.textContent).toContain("Exa rejected");
+  expect(section.textContent).toContain("Exa rejected");
   await control("Open Public web");
   expect(button("Enable public web")).toBeTruthy();
   expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"public_web",enabled:true}});
@@ -614,6 +622,97 @@ it("reports Exa storage errors without switching Brave or unpairing Chrome",asyn
   expect(panel.textContent).toContain("unreadable");
   expect(button("Disconnect Chrome")).toBeTruthy();
   expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:{kind:"disconnect_chrome"}});
+});
+
+it("distinguishes startup, a failed read and no saved key without probing either provider",async()=>{
+  await click("Settings");
+  const section=document.querySelector("#gemini-heading")!.closest("section")!;
+  expect(section.textContent).toContain("Checking key status…");
+  expect(section.querySelector("input")).toBeNull();
+  update({...keySetup,gemini:{source:"unavailable",saved:false,unreadable:true}});
+  expect(section.textContent).toContain("unreadable");
+  expect(section.textContent).not.toContain("No saved key");
+  update({...keySetup,gemini:{...missingKey,source:"environment"}});
+  expect(section.textContent).toContain("GEMINI_API_KEY");
+  expect(section.textContent).toContain("No saved key");
+  expect(section.querySelector("input")?.type).toBe("password");
+  expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:expect.objectContaining({kind:expect.stringMatching(/voice|public_web|key/)})});
+});
+
+for (const provider of ["gemini","exa"] as const) {
+  it(provider+" keeps confirmed storage through cancel, failure and replacement until removal succeeds",async()=>{
+    update({...keySetup,gemini:storedKey});
+    const confirm=(status:typeof missingKey|typeof storedKey|{source:"session"; saved:boolean; unreadable:false})=>
+      provider==="gemini"?update({kind:"gemini_configured",status}):update({kind:"exa",status:{provider:"exa",...status},message:null});
+    confirm(storedKey);
+    update({kind:"chrome",status:"connected"});
+    await click("Settings");
+    const section=document.querySelector("#"+provider+"-heading")!.closest("section")!;
+    const field=()=>section.querySelector<HTMLInputElement>("input");
+    const press=async(label:string)=>act(async()=>[...section.querySelectorAll("button")].find(b=>b.textContent===label)!.click());
+    const saved=()=>{
+      expect(section.textContent).toContain("Key saved on this Windows account");
+      expect(section.querySelector("svg.lucide-check")).toBeTruthy();
+    };
+    saved();
+    expect(section.textContent).toContain(provider==="gemini"?"Voice idle":"Public web off");
+    if(provider==="exa")expect(section.textContent).toContain("Chrome stays connected");
+    expect(field()).toBeNull();
+    await press("Replace key");
+    expect(field()!.value).toBe("");
+    field()!.value="private-cancelled-example";
+    await press("Cancel");
+    expect(field()).toBeNull();
+    expect(mock.invoke).not.toHaveBeenCalledWith("dispatch",{input:expect.objectContaining({kind:"set_"+provider+"_key"})});
+    await press("Replace key");
+    expect(field()!.value).toBe("");
+    field()!.value="fixture-key-failure";
+    await press("Save");
+    saved();
+    expect(field()!.value).toBe("");
+    expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"set_"+provider+"_key",key:"fixture-key-failure",remember:true}});
+    update({kind:"key_error",provider,message:"Could not save."});
+    saved();
+    expect(section.textContent).toContain("Could not save.");
+    expect(document.body.innerHTML+JSON.stringify(localStorage)+JSON.stringify(sessionStorage)).not.toContain("fixture-key-failure");
+    field()!.value="fixture-new-key";
+    await press("Save");
+    confirm({...storedKey});
+    expect(field()).toBeNull();
+    saved();
+    await press("Forget saved key");
+    saved();
+    update({kind:"key_error",provider,message:"Could not remove."});
+    saved();
+    expect(section.textContent).toContain("Could not remove.");
+    await press("Forget saved key");
+    confirm(missingKey);
+    expect(section.textContent).toContain("No saved key");
+    expect(field()!.type).toBe("password");
+    confirm({...missingKey,source:"session"});
+    expect(section.textContent).toContain("Session key");
+    expect(section.textContent).toContain("No saved key");
+    confirm({...storedKey,source:"session"});
+    saved();
+    expect(section.textContent).toContain("overrides the saved key");
+    expect(section.textContent).toContain("clears both");
+  });
+}
+
+it("updates service activity separately from storage and ignores rejected dispatch details",async()=>{
+  update({...keySetup,gemini:storedKey});
+  update({kind:"exa",status:{provider:"exa",...storedKey},message:null});
+  await click("Settings");
+  update({kind:"public_web",enabled:true});
+  update({kind:"voice",state:"listening"});
+  expect(document.body.textContent).toContain("Voice listening");
+  expect(document.body.textContent).toContain("Public web on");
+  update({kind:"voice",state:"off"});
+  mock.invoke.mockRejectedValueOnce(new Error("fixture-do-not-display"));
+  await click("Forget saved key");
+  expect(document.body.textContent).toContain("Could not confirm");
+  expect(document.body.textContent).not.toContain("fixture-do-not-display");
+  expect(document.body.textContent).toContain("Key saved on this Windows account");
 });
 
 it("reviews a bundled skill locally before installing it disabled", async () => {
@@ -1619,7 +1718,7 @@ function transfer(target: Element, kind: "drop" | "paste", files: File[]) {
   return event;
 }
 async function dropForFullReview(configured: boolean) {
-  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini_configured: configured});
+  update({kind: "ready", model: "test", effort: "medium", details: true, folders: true, gemini: configured ? storedKey : missingKey});
   vi.spyOn(video, "extractFrames").mockResolvedValue([
     { time: "0.50s", name: "Frame", size: 2, transient: true, url: "data:image/jpeg;base64,QUE=" },
   ]);
@@ -1878,26 +1977,35 @@ it("keeps incomplete worker runs out of successful procedures and clears previou
   expect(document.body.textContent).not.toContain("Fixture inventory");
 });
 
-it("offers local history and reviewed procedure drafts without persisting private result text", async () => {
+it.each([false,true])("offers reviewed summaries without persisting private result text (paired %s)", async (paired) => {
+  if(paired) update({kind:"chrome",status:"connected"});
   await click("Tasks");
   update({kind:"task",id:"demo",objective:"Sample CPU",state:"completed",
     steps:[{label:"Sample processor usage",tool:"get_cpu_usage",state:"verified",historical:false}],
     result:"PRIVATE_FIXTURE"});
   expect(document.querySelector('[aria-label="Search recent tasks"]')).not.toBeNull();
   expect(document.body.textContent).toContain("Save summary");
+  expect(button("Save summary").disabled).toBe(false);
   await click("Save as skill");
   expect(document.body.textContent).not.toContain("PRIVATE_FIXTURE");
   expect(JSON.stringify(localStorage)).not.toContain("PRIVATE_FIXTURE");
 });
 
-it("keeps profile recall off until explicitly enabled and reports Chrome restrictions", async () => {
+it("keeps paired notebook recall opt-in and removes it when public web starts", async () => {
   await click("Tools");
   update({kind:"toolbox",data:{profiles:[],grants:[],checkpoint:null,memory:false,notifications:false,automation:null}});
   await click("Open notebook");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"open"}}});
   update({kind:"chrome",status:"connected"});
-  expect(document.body.textContent).toContain("Disconnect Chrome");
+  expect(button("Open notebook").disabled).toBe(false);
   expect(document.body.textContent).not.toContain("Enable recall");
+  update({kind:"notebook",data:{profile:3,session:42,epoch:1,recall:false,filtered:false,page:0,rows:[]}});
+  expect(button("Enable recall").disabled).toBe(false);
+  await click("Enable recall");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"notebook",request:{action:"recall",enabled:true,session:42}}});
+  update({kind:"public_web",enabled:true});
+  expect(document.body.textContent).not.toContain("Enable recall");
+  expect(document.body.textContent).toContain("Turn off public web to open your notebook");
 });
 
 
@@ -1912,7 +2020,8 @@ it("keeps public web access separate from Chrome and asks for exact approval",as
   await click("Deny");
   expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"decide",id:"web",allow:false}});
 });
-it("sends pause only with the selected workflow request", async()=>{
+it.each([false,true])("sends pause only with the selected workflow request (paired %s)", async(paired)=>{
+  if(paired) update({kind:"chrome",status:"connected"});
   update({kind:"ready",model:"model",effort:"medium",details:true,folders:true});
   await click("Tasks");
   await click("Pause after step one");
@@ -1951,6 +2060,8 @@ it("requires the original folder when recovering a mixed workflow and distinguis
   update({kind:"toolbox",data:{profiles:[],grants:[],notifications:false,memory:false,automation:null,
     checkpoint:{state:"resumable",id:"abcdef0123456789",requires_folder:true,resumable:true,verified_steps:1,total_steps:3,
       plan:{planned_mixed:["get_cpu_usage","analyze_storage"]}}}});
+  expect(button("Resume").disabled).toBe(true);
+  update({kind:"chrome",status:"connected"});
   expect(button("Resume").disabled).toBe(true);
   const field=document.querySelector<HTMLInputElement>('[aria-label="Original folder path"]')!;
   act(()=>{
@@ -2008,11 +2119,15 @@ it("links the missing Exa key to secure setup without enabling either browsing m
   expect(button("Turn off public web")).toBeDefined();
   update({kind:"public_web",enabled:false});
   update({kind:"chrome",status:"connected"});
-  expect(button("Enable public web").disabled).toBe(true);
-  await click("Enable public web");
+  expect(button("Enable public web").disabled).toBe(false);
   expect(mock.invoke.mock.calls.flat()).not.toContainEqual(expect.objectContaining({
     input:expect.objectContaining({kind:expect.stringMatching(/^(connect_chrome|public_web|set_exa_key)$/)})
   }));
+  await click("Enable public web");
+  expect(mock.invoke).toHaveBeenCalledWith("dispatch",{input:{kind:"public_web",enabled:true}});
+  update({kind:"public_web",enabled:true});
+  expect(document.body.textContent).toContain("Chrome connected · Public web on");
+  expect(button("Turn off public web").disabled).toBe(false);
 });
 
 it("leaves the reader in place across deltas and completion until Jump to latest", async () => {
@@ -2045,4 +2160,121 @@ it("keeps Quick Ask states separate and routes approval review to the workspace"
   expect(button("Approve once")).toBeUndefined();
   await click("Review in app");
   expect(mock.invoke).toHaveBeenCalledWith("quick_control",{command:{action:"open"}});
+});
+
+it("offers only local chart exports for both chat and delegated results",async()=>{
+  await click("Tasks");
+  const fixture="```chart\n"+JSON.stringify({title:"Run",type:"bar",labels:["A","B"],series:[{name:"East",values:[1,2]}]})+"\n```";
+  update({kind:"answer",text:fixture,usage:""});
+  update({kind:"task",id:"fixture",state:"completed",steps:[],result:fixture});
+  const menus=document.querySelectorAll<HTMLButtonElement>(".chart-tools button[aria-expanded]");
+  expect(menus).toHaveLength(2);
+  mock.invoke.mockClear();
+  for(const button of menus) act(()=>button.click());
+  expect(document.querySelectorAll(".chart-choices")).toHaveLength(2);
+  expect(mock.invoke).not.toHaveBeenCalled();
+});
+
+it("scrolls Settings alone, locks the selected link until interruption and respects reduced motion",async()=>{
+  await click("Settings");
+  const pane=document.querySelector<HTMLElement>(".desktop-settings")!;
+  const nav=document.querySelector<HTMLElement>(".section-index")!;
+  const link=(id:string)=>nav.querySelector<HTMLButtonElement>('[data-section="'+id+'"]')!;
+  const headings=Array.from(nav.querySelectorAll<HTMLElement>("[data-section]"));
+  Object.defineProperties(pane,{clientHeight:{value:350},scrollHeight:{value:1850}});
+  headings.forEach((el,i)=>{
+    const section=document.getElementById(el.dataset.section!)!;
+    const heading=section.querySelector("h3")??section;
+    vi.spyOn(heading,"getBoundingClientRect").mockImplementation(()=>({top:14+i*250-pane.scrollTop}) as DOMRect);
+  });
+  pane.scrollTo=vi.fn();
+  pane.scrollBy=vi.fn();
+  const active=()=>nav.querySelector<HTMLElement>('[aria-current="location"]')?.dataset.section;
+  act(()=>link("providers").click());
+  expect(active()).toBe("providers");
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:1500,behavior:"smooth"});
+  act(()=>{pane.scrollTop=300;pane.dispatchEvent(new Event("scroll"));});
+  expect(active()).toBe("providers");
+  act(()=>link("gemini-heading").click());
+  expect(active()).toBe("gemini-heading");
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:1250,behavior:"smooth"});
+  act(()=>pane.dispatchEvent(new WheelEvent("wheel")));
+  expect(active()).toBe("pilot");
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:300,behavior:"instant"});
+  act(()=>link("providers").click());
+  act(()=>link("providers").dispatchEvent(new KeyboardEvent("keydown",{key:"PageUp",bubbles:true})));
+  expect(pane.scrollBy).toHaveBeenCalledWith({top:-350,behavior:"instant"});
+  act(()=>link("providers").click());
+  act(()=>pane.dispatchEvent(new Event("touchstart")));
+  expect(active()).toBe("pilot");
+  const before=document.activeElement;
+  const old=window.matchMedia;
+  try {
+    window.matchMedia=()=>({matches:true}) as MediaQueryList;
+    act(()=>link("shortcuts").click());
+    expect(pane.scrollTo).toHaveBeenLastCalledWith({top:0,behavior:"instant"});
+    expect(active()).toBe("shortcuts");
+    expect(document.activeElement).toBe(before);
+    act(()=>link("exa-heading").click());
+    act(()=>{pane.scrollTop=1500;pane.dispatchEvent(new Event("scroll"));});
+    expect(active()).toBe("exa-heading");
+    act(()=>{pane.scrollTop=300;pane.dispatchEvent(new Event("scroll"));});
+    expect(active()).toBe("pilot");
+  } finally {window.matchMedia=old;}
+});
+
+it("navigates only the Tools pane, including late sections, and lets users interrupt it", async () => {
+  await click("Settings");
+  await click("Tools");
+  const nav = document.querySelector<HTMLElement>('[aria-label="Tools sections"]')!;
+  const pane = document.querySelector<HTMLElement>(".tools-view")!.parentElement!;
+  const current = () => nav.querySelector<HTMLElement>('[aria-current="location"]')?.dataset.section;
+  expect(current()).toBe("public-web");
+  update({kind:"toolbox", data:{profiles:[],grants:[],checkpoint:null,memory:false,notifications:false,automation:null}});
+  const links = Array.from(nav.querySelectorAll<HTMLButtonElement>("[data-section]"));
+  expect(links.map(link => link.dataset.section)).toEqual([
+    "public-web", "notebook", "profiles", "permissions", "checkpoint", "automation",
+  ]);
+  Object.defineProperties(pane, {clientHeight:{value:400}, scrollHeight:{value:1500}});
+  // Checkpoint and Automation both clamp to the maximum offset of 1100.
+  const offsets = [0, 250, 500, 750, 1120, 1320];
+  links.forEach((el,i) => {
+    const section = document.getElementById(el.dataset.section!)!;
+    vi.spyOn(section.querySelector("h3") ?? section, "getBoundingClientRect")
+      .mockImplementation(() => ({top:14 + offsets[i] - pane.scrollTop}) as DOMRect);
+  });
+  pane.scrollTo = vi.fn();
+  pane.scrollBy = vi.fn();
+  const scroll = (top:number) => act(() => {
+    pane.scrollTop = top;
+    pane.dispatchEvent(new Event("scroll"));
+  });
+  mock.invoke.mockClear();
+  links[5].focus();
+  act(() => links[5].click());
+  expect(document.activeElement).toBe(links[5]);
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:1100,behavior:"smooth"});
+  scroll(370);
+  expect(current()).toBe("automation");
+  act(() => links[2].click());
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:500,behavior:"smooth"});
+  expect(current()).toBe("profiles");
+  act(() => pane.dispatchEvent(new WheelEvent("wheel")));
+  expect(current()).toBe("notebook");
+  scroll(810);
+  expect(current()).toBe("permissions");
+  act(() => links[4].click());
+  scroll(1099);
+  scroll(1100);
+  expect(current()).toBe("checkpoint");
+  scroll(810);
+  scroll(1100);
+  expect(current()).toBe("automation");
+  act(() => links[0].click());
+  expect(pane.scrollTo).toHaveBeenLastCalledWith({top:0,behavior:"smooth"});
+  act(() => links[0].dispatchEvent(new KeyboardEvent("keydown",{key:"PageUp",bubbles:true})));
+  expect(pane.scrollBy).toHaveBeenCalledWith({top:-400,behavior:"instant"});
+  expect(mock.invoke).not.toHaveBeenCalled();
+  await click("Settings");
+  expect(document.querySelector<HTMLElement>(".section-index [aria-current]")?.dataset.section).toBe("shortcuts");
 });

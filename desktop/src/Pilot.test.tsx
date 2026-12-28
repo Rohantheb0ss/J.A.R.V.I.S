@@ -5,10 +5,12 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import { Pilot } from "./Pilot";
 
 const bridge = vi.hoisted(() => ({
+  route: vi.fn(),
   invoke: vi.fn(),
   hooks: new Map<string,(event:{payload:unknown})=>void>(),
 }));
-vi.mock("@tauri-apps/api/core", () => ({invoke:bridge.invoke}));
+vi.mock("@tauri-apps/api/core", () => ({invoke:(name:string,args?:{command?:{action:string}})=>
+  name==="pilot_request" && args?.command?.action==="route" ? bridge.route(args) : bridge.invoke(name,args)}));
 vi.mock("@tauri-apps/api/event", () => ({
   listen: async (name:string, fn:(event:{payload:unknown})=>void) => {
     bridge.hooks.set(name,fn);
@@ -42,6 +44,7 @@ beforeEach(async()=>{
   vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT",true);
   vi.stubGlobal("matchMedia",()=>({matches:true, addEventListener(){}, removeEventListener(){}}));
   vi.spyOn(HTMLCanvasElement.prototype,"getContext").mockReturnValue(null);
+  bridge.route.mockReset().mockResolvedValue({route:"guide"});
   bridge.invoke.mockReset().mockImplementation(async(cmd,args)=>{
     if(cmd==="pilot_info")return info;
     if(cmd==="pilot_request")return new Promise(resolve=>{result=resolve;});
@@ -99,7 +102,7 @@ it("combines spoken and typed text for local review, then submits only after exp
 });
 
 it("withdraws stale approval on Stop and ignores its late result until a deliberate revised request",async()=>{
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Calculate");
   await clicked("Send to Pilot");
   const late=result;
@@ -120,7 +123,7 @@ it("withdraws stale approval on Stop and ignores its late result until a deliber
 });
 
 it("commits only the current exact approval on key release and never marks a partial result complete",async()=>{
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Calculate");
   await clicked("Send to Pilot");
   await emit({kind:"guide_approval",id:"one",action:true,preview:"Press 7"});
@@ -160,7 +163,7 @@ it("only checks a running guide and stops checks and late replies on emergency p
 });
 
 it("keeps a spoken revision editable after a physical pause and waits for a deliberate request",async()=>{
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Press seven");
   await clicked("Send to Pilot");
   const late=result;
@@ -182,7 +185,7 @@ it("keeps a spoken revision editable after a physical pause and waits for a deli
 it("points the glint only at a native marker during execution and retires it on the verified receipt",async()=>{
   await emit({kind:"pilot_direction",degrees:45});
   expect(document.querySelector(".pilot-glint")).toBeNull();
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Press seven");
   await clicked("Send to Pilot");
   await emit({kind:"desktop_status",state:"executing",message:"Checking the resulting state."});
@@ -196,16 +199,16 @@ it("points the glint only at a native marker during execution and retires it on 
 });
 
 it.each([{uncertain:true},{incomplete:1}])("does not resume interrupted work %o or leak it into Guide after changing mode",async interrupted=>{
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Calculate");
   await clicked("Send to Pilot");
   await act(async()=>result({message:"Effect unknown",finished:false,pilot:{...history,...interrupted}}));
   expect(button("Resume")?.disabled??true).toBe(true);
-  await clicked("Guide");
-  expect(calls("pilot_stop").length).toBeGreaterThan(0);
+  bridge.route.mockResolvedValue({route:"guide"});
   expect(calls("pilot_request")).toHaveLength(1);
   type("Where is memory?");
   await clicked("Send to Pilot");
+  expect(calls("pilot_stop").length).toBeGreaterThan(0);
   expect(bridge.invoke).toHaveBeenCalledWith("pilot_request",{epoch:5,command:{action:"ask",text:"Where is memory?",act:false}});
 });
 
@@ -223,7 +226,7 @@ it("ignores old reviews and retirement after revision and reflects Stop remappin
 
 // A deliberate hold is a pause request, never an approval or a submit.
 it.each(["thinking","approval","executing"])("latches Stop before dictation during %s",async phase=>{
-  await clicked("Act");
+  bridge.route.mockResolvedValue({route:"act"});
   type("Calculate 172 times 48");
   await clicked("Send to Pilot");
   const late=result;
@@ -262,12 +265,14 @@ it("discards a reviewed frame on handoff and preserves the user's objective with
   bridge.invoke.mockImplementation(async(cmd,args)=>{
     if(cmd==="pilot_info")return {...info,vision:true,epoch,history};
     if(cmd==="pilot_stop")epoch++;
-    if(cmd==="pilot_request")return {preview:"data:image/png;base64,AA==",message:"Review",pilot:history};
+    if(cmd==="pilot_request" && args.command.action==="capture")return {preview:"data:image/png;base64,AA==",message:"Review",pilot:history};
+    if(cmd==="pilot_request")return new Promise(resolve=>{result=resolve;});
     if(cmd==="pilot_pick"&&args.id!=null)return;
   });
   await clicked("Stop");
   type("Explain this");
-  await clicked("Visual guide");
+  bridge.route.mockResolvedValue({route:"explain"});
+  await clicked("Send to Pilot");
   expect(document.querySelector("img")?.getAttribute("src")).toBe("data:image/png;base64,AA==");
   expect(calls("pilot_request")[0][1].command.action).toBe("capture");
   expect(calls("guide_decide")).toHaveLength(0);
@@ -277,11 +282,13 @@ it("discards a reviewed frame on handoff and preserves the user's objective with
   expect(document.body.textContent).toContain("Notepad");
   await clicked("Use window");
   expect(calls("pilot_pick").at(-1)?.[1]).toEqual({epoch,id:7});
-  expect(calls("pilot_request")).toHaveLength(1);
+  expect(calls("pilot_request").map(([,args])=>args.command.action)).toEqual(["capture","explain"]);
+  await act(async()=>result({message:"Old image"}));
+  expect(document.body.textContent).not.toContain("Old image");
   expect(field().value).toBe("Explain this");
 });
 
-it("keeps an unapproved first objective local during a spoken correction",async()=>{
+it("restores the submitted draft during a spoken correction before inspection",async()=>{
   type("Calculate 172 times 48");
   await clicked("Send to Pilot");
   await emit({kind:"guide_approval",id:"inspect",action:false,preview:"Inspect Calculator?"});
@@ -303,9 +310,12 @@ it("does not let an old visual request race a newer typed correction",async()=>{
   });
   await clicked("Stop");
   await act(async()=>retire());
-  await clicked("Visual guide");
+  let routed!:(value:unknown)=>void;
+  bridge.route.mockImplementationOnce(()=>new Promise(resolve=>{routed=resolve;}));
+  type("Explain this chart");
+  await clicked("Send to Pilot");
   type("Just guide me");
-  await act(async()=>retire());
+  await act(async()=>{routed({route:"explain"});retire();});
   expect(calls("pilot_request")).toHaveLength(0);
   expect(field().value).toBe("Just guide me");
 });
@@ -332,4 +342,153 @@ it("does not arm the picker over a newer microphone request",async()=>{
   expect(calls("pilot_pick")).toHaveLength(0);
   expect(calls("dictate")).toHaveLength(1);
   await gestures("pointerup");
+});
+
+it("uses one prompt for a mouse request and still stops without approving",async()=>{
+  for (const label of ["Guide","Act","Mouse","Visual guide","Locate"]) expect(button(label)).toBeUndefined();
+  bridge.route.mockResolvedValue({route:"mouse"});
+  type("Use my mouse to select the radio button");
+  await clicked("Send to Pilot");
+  expect(bridge.route).toHaveBeenCalledExactlyOnceWith({epoch:5,command:{action:"route",text:"Use my mouse to select the radio button"}});
+  expect(calls("pilot_request").at(-1)?.[1].command).toEqual({action:"mouse",text:"Use my mouse to select the radio button"});
+  await emit({kind:"guide_approval",action:true,id:"mouse",preview:"Move and click this radio button"});
+  expect(button("Approve click")).toBeTruthy();
+  await clicked("Stop");
+  expect(calls("guide_decide")).toHaveLength(0);
+});
+
+it("routes ordinary Chrome prompts to the extension without exposing a mouse or a competing approval",async()=>{
+  bridge.invoke.mockImplementation(async cmd=>{
+    if(cmd==="pilot_info")return {...info,target:"chrome.exe",chrome:true};
+    if(cmd==="pilot_request")return new Promise(resolve=>{result=resolve;});
+  });
+  await clicked("Stop");
+  expect(button("Mouse")).toBeUndefined();
+  bridge.route.mockResolvedValue({route:"act"});
+  type("Open a new tab");
+  await clicked("Send to Pilot");
+  expect(document.body.textContent).toContain("main J.A.R.V.I.S.");
+  expect(calls("pilot_request").at(-1)?.[1].command).toEqual({action:"ask",act:true,text:"Open a new tab"});
+  await emit({kind:"pilot_paused"});
+  await act(async()=>result({message:"late response"}));
+  expect(document.body.textContent).not.toContain("late response");
+  expect(calls("guide_decide")).toHaveLength(0);
+});
+
+it("automatically asks for separate visual review on the same prompt without sending the image itself",async()=>{
+  bridge.invoke.mockImplementation(async (cmd,payload)=>{
+    if(cmd==="pilot_info")return {...info,vision:true};
+    if(cmd==="pilot_request"){
+      if(payload.command.action==="capture")return {preview:"data:image/png;base64,AA==",message:"Review"};
+      return new Promise(resolve=>{result=resolve;});
+    }
+  });
+  await clicked("Stop");
+  bridge.route.mockResolvedValue({route:"locate"});
+  type("Where is the checkbox in this image?");
+  await clicked("Send to Pilot");
+  expect(calls("pilot_request").map(([,args])=>args.command)).toEqual([{action:"capture"},{action:"locate",text:"Where is the checkbox in this image?"}]);
+  await emit({kind:"guide_approval",action:false,id:"picture",preview:"Send this image?"});
+  expect(document.querySelector('[role="alertdialog"] img')).toBeTruthy();
+  expect(calls("guide_decide")).toHaveLength(0);
+  await clicked("Deny");
+  expect(bridge.invoke).toHaveBeenCalledWith("guide_decide",{id:"picture",allow:false});
+  expect(document.querySelector("img")).toBeNull();
+});
+
+it("rejects invalid routing without falling back to an inspection",async()=>{
+  bridge.route.mockResolvedValue({route:"approve"});
+  type("Help");
+  await clicked("Send to Pilot");
+  expect(calls("pilot_request")).toHaveLength(0);
+  expect(field().value).toBe("Help");
+  expect(document.querySelector('[role="alert"]')).toBeTruthy();
+});
+
+it("never switches a failed action to a screenshot or retries it",async()=>{
+  bridge.route.mockResolvedValue({route:"act"});
+  bridge.invoke.mockImplementation(async cmd=>{
+    if(cmd==="pilot_info")return {...info,vision:true};
+    if(cmd==="pilot_request")throw "Stale target";
+  });
+  type("Press seven");
+  await clicked("Send to Pilot");
+  expect(document.body.textContent).toContain("Stale target");
+  expect(calls("pilot_request")).toHaveLength(1);
+  expect(calls("guide_decide")).toHaveLength(0);
+  expect(button("Switch to visual guide")).toBeUndefined();
+});
+
+it.each(["act","mouse","locate","explain"])("does not dispatch a %s choice without launch access",async route=>{
+  bridge.invoke.mockImplementation(async cmd=>cmd==="pilot_info"?{...info,control:false,vision:false}:undefined);
+  await clicked("Stop");
+  bridge.route.mockResolvedValue({route});
+  type("Help with this");
+  await clicked("Send to Pilot");
+  expect(document.querySelector('[role="alert"]')?.textContent).toContain("disabled");
+  expect(calls("pilot_request")).toHaveLength(0);
+  expect(calls("guide_decide")).toHaveLength(0);
+});
+
+it("drops a delayed action choice after emergency stop and ignores reviews while choosing",async()=>{
+  let resolve!:(value:unknown)=>void;
+  bridge.route.mockImplementationOnce(()=>new Promise(done=>{resolve=done;}));
+  type("Open the next tab");
+  await clicked("Send to Pilot");
+  await emit({kind:"guide_approval",action:false,id:"no",preview:"Ignore"});
+  expect(button("Approve once")).toBeUndefined();
+  await emit({kind:"pilot_paused"});
+  await act(async()=>resolve({route:"act"}));
+  expect(calls("pilot_request")).toHaveLength(0);
+  expect(calls("guide_decide")).toHaveLength(0);
+  expect(field().value).toBe("Open the next tab");
+});
+
+it("sends an explicit Chrome pointer request, with separate session and one-click decisions",async()=>{
+  bridge.invoke.mockImplementation(async cmd=>{
+    if(cmd==="pilot_info")return {...info,target:"chrome.exe",chrome:true};
+    if(cmd==="pilot_request")return new Promise(resolve=>{result=resolve;});
+  });
+  await clicked("Stop");
+  bridge.route.mockResolvedValue({route:"mouse"});
+  const text="Use my mouse to open a new tab";
+  type(text);
+  await clicked("Send to Pilot");
+  expect(calls("pilot_request").at(-1)?.[1].command).toEqual({action:"mouse",text});
+  await emit({kind:"guide_approval",id:"tabs",action:false,preview:"Chrome tabs only"});
+  expect(button("Approve for session")).toBeTruthy();
+  expect(button("Approve click")).toBeUndefined();
+  await emit({kind:"dismiss"});
+  await emit({kind:"guide_approval",id:"move",action:true,preview:"Move and click New tab"});
+  expect(button("Approve click")).toBeTruthy();
+  await clicked("Stop");
+  await act(async()=>result({message:"Late mouse result"}));
+  expect(calls("guide_decide")).toHaveLength(0);
+  expect(calls("pilot_request")).toHaveLength(1);
+  expect(document.body.textContent).not.toContain("Late mouse result");
+});
+
+it("never converts a blocked physical Chrome click into an extension action",async()=>{
+  bridge.invoke.mockImplementation(async cmd=>{
+    if(cmd==="pilot_info")return {...info,target:"chrome.exe",chrome:true};
+    if(cmd==="pilot_request")throw "Target changed";
+  });
+  await clicked("Stop");
+  bridge.route.mockResolvedValue({route:"mouse"});
+  type("Click using my cursor");
+  await clicked("Send to Pilot");
+  expect(calls("pilot_request").map(([,args])=>args.command.action)).toEqual(["mouse"]);
+  expect(document.body.textContent).toContain("Target changed");
+});
+
+it("keeps chart export local to a Pilot reply and out of approval controls",async()=>{
+  const fixture="```chart\n"+JSON.stringify({title:"Run",type:"bar",labels:["A","B"],series:[{name:"East",values:[1,2]}]})+"\n```";
+  type("Compare these values");
+  await clicked("Send to Pilot");
+  await act(async()=>result({message:fixture,watching:false,finished:true}));
+  bridge.invoke.mockClear();
+  await clicked("Export");
+  expect(document.querySelector(".chart-choices")?.textContent).toContain("Save data as CSV");
+  expect(calls("guide_decide")).toHaveLength(0);
+  expect(bridge.invoke).not.toHaveBeenCalled();
 });

@@ -109,11 +109,31 @@ article.desktop-settings {
   color:#d1d3db; background:none; border-color:transparent;
 }
 .lesson-library button svg {color:var(--muted)}
-.desktop-settings #providers section {margin:16px 0; padding-top:16px}
-.desktop-settings #providers form + .skill-actions { margin-top: 10px; }
-.desktop-settings #providers form input::placeholder { color: var(--muted); }
-.desktop-settings #providers form,.session-actions {display:flex; flex-wrap:wrap; gap:8px}
-.desktop-settings .gemini-access > button {margin-top:12px}
+.desktop-settings .provider-group section {margin:16px 0; padding-top:16px}
+.desktop-settings .provider-group form + .skill-actions { margin-top: 10px; }
+.desktop-settings .provider-group form input::placeholder { color: var(--muted); }
+.desktop-settings .provider-group form,.session-actions {display:flex; flex-wrap:wrap; gap:8px}
+.desktop-settings .key-heading,
+.desktop-settings .key-controls,
+.desktop-settings .web-link,
+.desktop-settings .key-storage {
+  display:flex; align-items:center; flex-wrap:wrap; gap:8px 12px;
+}
+.desktop-settings .key-storage,
+.desktop-settings .key-service,
+.desktop-settings .web-link small {font-size:13px; color:var(--muted)}
+.desktop-settings .key-storage {gap:5px}
+.desktop-settings .key-storage[data-saved=true] {color:var(--success, #88e4bb)}
+.desktop-settings .key-storage svg {stroke-width:2.3}
+.desktop-settings .key-service {margin-left:auto}
+.desktop-settings .key-controls {gap:8px}
+.desktop-settings .key-controls form {flex:1 1 320px; min-width:0}
+.desktop-settings .web-link {margin-top:10px}
+.desktop-settings .web-link small {flex:1 1 210px; line-height:1.5}
+@container (max-width:520px) {
+  .desktop-settings .key-service {margin-left:0}
+  .desktop-settings .provider-key form input[type="password"] {flex-basis:100%}
+}
 .desktop-settings .session-actions {padding-top:16px; border-top:1px solid var(--line)}
 @container (max-width:560px) {
   .desktop-settings .theme-options button.option {padding:6px 8px; gap:4px; font-size:12px}
@@ -220,3 +240,10 @@ article.desktop-settings {
   .section-index button:focus-visible { outline-offset: -1px; }
   .section-index svg { display: none; }
 }
+
+.section-index button[aria-current="location"] {
+  background: color-mix(in srgb, var(--tone) 14%, var(--panel));
+  color: var(--text);
+}
+.section-index button[aria-current="location"] svg { color: var(--accent); }
+:is(.desktop-settings, .tools-pane):focus-visible, .section-index button:focus-visible { outline-offset: -2px; }

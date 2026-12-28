@@ -316,6 +316,25 @@ impl Client {
         Object::query(ptr, status)?.ok_or(ToolError::StaleTarget)
     }
 
+    #[cfg(feature = "desktop")]
+    pub(in crate::agent) fn point(
+        &self,
+        point: windows_sys::Win32::Foundation::POINT,
+    ) -> ToolResult<Object> {
+        use windows_sys::Win32::Foundation::POINT;
+        let object = &self.object;
+        let mut ptr = null_mut();
+        // IUIAutomation::ElementFromPoint, immediately after ElementFromHandle.
+        let status = unsafe {
+            entry!(
+                object,
+                7,
+                unsafe extern "system" fn(_, POINT, *mut *mut c_void) -> HRESULT
+            )(object.0.as_ptr(), point, &mut ptr)
+        };
+        Object::query(ptr, status)?.ok_or(ToolError::StaleTarget)
+    }
+
     pub(in crate::agent) fn walker(&self) -> ToolResult<Object> {
         self.view_walker(14)
     }

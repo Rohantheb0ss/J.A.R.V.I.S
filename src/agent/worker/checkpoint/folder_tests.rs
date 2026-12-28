@@ -33,11 +33,24 @@ pub(super) struct Run {
 }
 
 pub(super) async fn run(plan: Plan, decision: Decision, access: WindowsAccess) -> Run {
+    run_scoped(plan, decision, access, false).await
+}
+
+async fn run_scoped(plan: Plan, decision: Decision, access: WindowsAccess, _paired: bool) -> Run {
     let path = plan.folder_path.clone().unwrap();
     let (manager, worker) = TaskManager::new();
     let manager = Arc::new(manager);
     let broker = manager.permissions();
     broker.enable();
+    #[cfg(feature = "desktop")]
+    let _peer = _paired.then(|| {
+        use crate::agent::browser::live::Connection;
+        let (pipe, key) = Connection::new().unwrap();
+        let peer = Connection::fixture_pipe(&key);
+        broker.enable_gui_folders();
+        assert!(broker.attach_chrome(pipe));
+        peer
+    });
     let mut approvals = broker.notices();
     let mut events = manager.subscribe();
     let task = manager
@@ -211,6 +224,37 @@ async fn model_folder_plan_requires_exact_broker_approval_and_reuses_checkpoint_
     assert_eq!(report["steps"][0]["historical"], true);
     assert_eq!(
         report["steps"][1]["result"]["folder_summary"]["logical_bytes"],
+        115
+    );
+}
+
+#[cfg(feature = "desktop")]
+#[tokio::test]
+async fn paired_folder_checkpoint_reauthorizes_before_reusing_the_inventory() {
+    let (root, folder) = fixture();
+    let slot = root.path().join("worker");
+    let saved = run_scoped(
+        start(&slot, &folder, true),
+        Decision::Approve,
+        WindowsAccess::Detailed,
+        true,
+    )
+    .await;
+    assert_eq!(saved.started, [1]);
+    assert_eq!((saved.approvals, saved.scans), (1, 1));
+    let id = super::tests::load(&slot).id;
+    let read = || resume_plan(&slot, &id, &folder);
+    let denied = run_scoped(read(), Decision::Deny, WindowsAccess::Detailed, true).await;
+    assert_eq!((denied.approvals, denied.scans), (1, 0));
+    assert_ne!(denied.status.state, TaskState::Completed);
+    let resumed = run_scoped(read(), Decision::Approve, WindowsAccess::Detailed, true).await;
+    assert_eq!(resumed.started, [2]);
+    assert_eq!((resumed.approvals, resumed.scans), (1, 0));
+    assert_eq!(resumed.status.state, TaskState::Completed);
+    let result = report(&resumed);
+    assert_eq!(result["steps"][0]["historical"], true);
+    assert_eq!(
+        result["steps"][1]["result"]["folder_summary"]["logical_bytes"],
         115
     );
 }

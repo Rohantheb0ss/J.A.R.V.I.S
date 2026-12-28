@@ -1,3 +1,4 @@
+import { useSectionNav } from "./useSectionNav";
 import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
@@ -45,6 +46,7 @@ import {
   Play,
 } from "lucide-react";
 import "./Settings.css";
+import { ProviderKey, type KeyStatus, type KeyAction, type Provider } from "./ProviderKey";
 import { extractFrames, FULL_VIDEO_LIMIT, isRecording, videoPacket, videoQuestion } from "./video";
 import { VideoDraft } from "./VideoDraft";
 import { readModel } from "./media";
@@ -96,8 +98,7 @@ type Setup = {
   web?:boolean;
   productivity?:boolean;
   calendar?: CalendarStatus;
-  gemini_configured?: boolean;
-  gemini_saved?: boolean;
+  gemini?: KeyStatus;
 };
 type Task = {
   kind: "task";
@@ -114,14 +115,6 @@ type ChromeState = {
   code?: string | null;
   error?: string | null;
 };
-
-function focusSection(id: string) {
-  const section = document.getElementById(id);
-  if (!section) return;
-  section.tabIndex = -1;
-  section.focus({ preventScroll: true });
-  section.scrollIntoView?.({ block: "start" });
-}
 
 const settingsLinks = [
   ["shortcuts", "Shortcuts", Keyboard], ["pilot", "Pilot", Navigation], ["chrome-heading", "Chrome", Chrome],
@@ -216,12 +209,7 @@ type Approval = {
   | { kind: "google_approval"; preview: string; write: boolean }
 );
 type Log = { kind: "activity"; area: string; text: string };
-type ExaStatus = {
-  source: "missing" | "environment" | "session" | "saved" | "unavailable";
-  saved: boolean;
-  unreadable: boolean;
-  provider: "exa" | "brave";
-};
+type ExaStatus = KeyStatus & { provider: "exa" | "brave" };
 export type Update =
   | { kind: "exa"; status: ExaStatus; message: string | null }
   | { kind: "exa_check"; message: string }
@@ -234,7 +222,8 @@ export type Update =
   | { kind: "voice"; state: string }
   | { kind: "voice_level"; source: "speaking" | "listening"; level: number }
   | { kind: "voice_error"; message: string }
-  | { kind: "gemini_configured"; configured: boolean; saved: boolean }
+  | { kind: "gemini_configured"; status: KeyStatus }
+  | { kind: "key_error"; provider: Provider; message: string }
   | { kind: "quick_sent"; text: string }
   | { kind: "quick_rejected" }
   | { kind: "busy"; active: boolean }
@@ -445,6 +434,16 @@ export function App() {
   const [setup, setSetup] = useState<Setup>();
   const focusGemini = useRef(false);
   const geminiField = useRef<HTMLInputElement>(null);
+  const geminiConfigured = setup?.gemini && !["missing", "unavailable"].includes(setup.gemini.source);
+  const [keyActions, setKeyActions] = useState<Partial<Record<Provider, KeyAction>>>({});
+  function keyAction(provider: Provider, action?: KeyAction) {
+    setKeyActions(current => ({ ...current, [provider]: action }));
+  }
+  function changeKey(provider: Provider, entry?: { key:string; remember:boolean }) {
+    keyAction(provider, { pending: true });
+    void send((entry ? "set_" : "forget_") + provider + "_key", entry, () =>
+      keyAction(provider, {error:"Could not confirm the change. Reopen J.A.R.V.I.S. to check key status."}));
+  }
   const [connecting, setConnecting] = useState(false);
   const [googleDeadline, setGoogleDeadline] = useState<number>();
   const [googleError, setGoogleError] = useState<string | null>(null);
@@ -556,6 +555,7 @@ export function App() {
   const decision = useRef<{id:string; area:string} | undefined>(undefined);
   const [receipt, setReceipt] = useState("");
   const article = useRef<HTMLElement>(null);
+  const sectionNav = useSectionNav(article, page === "Settings" || page === "Tools" ? page : null, reduceMotion);
   const running = tasks.some(active);
   const talking = voice !== "off";
   const home = page === "Home";
@@ -633,13 +633,14 @@ export function App() {
       return;
     }
     setProblem("");
-    if (setup.gemini_configured === false) {
+    if (geminiConfigured === false) {
       if (page === "Settings") geminiField.current?.focus();
       else {
         focusGemini.current = true;
         go("Settings");
       }
-      fail("Gemini Live needs an API key. Enter it in Settings under Gemini Live.");
+      fail(setup.gemini?.unreadable ? "The saved Gemini key is unreadable. Review Gemini Live in Settings."
+        : "Gemini Live needs an API key. Enter it in Settings under Gemini Live.");
       return;
     }
     setRetry("");
@@ -652,9 +653,10 @@ export function App() {
     setProblem(message);
     log("error", message);
   }
-  function send(kind: string, fields: Record<string, unknown> = {}) {
+  function send(kind: string, fields: Record<string, unknown> = {}, onFailure?: () => void) {
     if (kind === "cancel" || kind === "revoke") sampling.current?.abort();
     return invoke("dispatch", { input: { kind, ...fields } }).catch(() => {
+      if (onFailure) return onFailure();
       if (kind === "ask") revealReply();
       fail("Backend unavailable. Reopen the desktop assistant.");
       setBusy(false);
@@ -701,7 +703,7 @@ export function App() {
   useEffect(() => {
     if (article.current && page !== "Tasks") article.current.scrollTop = 0;
     if (jump.current) {
-      focusSection(jump.current);
+      sectionNav.navigate(jump.current, true);
       jump.current = null;
     }
     if (page === "Settings" && focusGemini.current) {
@@ -723,6 +725,7 @@ export function App() {
             if (e.data.stage === "report" && e.data.save) setTimetable(undefined);
             break;
           case "exa":
+            keyAction("exa");
             setExa(e.status);
             setExaMessage(e.message);
             break;
@@ -778,7 +781,7 @@ export function App() {
             setSetup(e);
             break;
           case "chrome":
-            if(e.status!=="disconnected"){setMode("off");setBook(undefined);setSaving(undefined);}
+            if(e.status!=="disconnected" && e.status!=="connected"){setMode("off");setBook(undefined);setSaving(undefined);}
             setChrome(e);
             break;
           case "calendar":
@@ -805,12 +808,13 @@ export function App() {
             setRetry(e.message);
             fail(e.message);
             break;
+          case "key_error":
+            keyAction(e.provider, {error:e.message});
+            break;
           case "gemini_configured":
-            setSetup((current) => current && {
-              ...current,
-              gemini_configured: e.configured,
-              gemini_saved: e.saved,
-            });
+            keyAction("gemini");
+            setRetry("");
+            setSetup(current => current && { ...current, gemini:e.status });
             setProblem("");
             break;
           case "error":
@@ -1020,7 +1024,7 @@ export function App() {
       if (epoch !== profileEpoch.current || sampling.current?.signal.aborted) return;
       if (video) {
         setRecording(files[0]);
-        setWhole(files[0].size <= FULL_VIDEO_LIMIT && setup?.gemini_configured !== undefined);
+        setWhole(files[0].size <= FULL_VIDEO_LIMIT && geminiConfigured !== undefined);
       }
       setAttachments((current) => [...current, ...images]);
       setProblem("");
@@ -1050,7 +1054,7 @@ export function App() {
     }
   }
   async function sendVideo() {
-    if (!fullVideo || !recording || !setup?.gemini_configured || busy || running ||
+    if (!fullVideo || !recording || !geminiConfigured || busy || running ||
         closing || approval || pairing || circling || talking || readingImages.current) return;
     if (new TextEncoder().encode(draft).length > 16384) {
       setProblem("Shorten your question to 16 KiB or less.");
@@ -1137,7 +1141,7 @@ export function App() {
         },
       ];
     });
-    if (page==="Tasks" && mode!=="off" && !chromeMode && !attachments.length) {
+    if (page==="Tasks" && mode!=="off" && !pairing && !attachments.length) {
       void send("workflow",{text:draft,pause:mode==="pause"});
     } else void send(
       "ask",
@@ -1154,8 +1158,9 @@ export function App() {
     setRecording(undefined);
   }
   function locate(next: "Settings" | "Tools", id: string) {
-    if (page === next) focusSection(id);
-    else {
+    if (page === next) {
+      sectionNav.navigate(id, true);
+    } else {
       jump.current = id;
       go(next);
     }
@@ -1305,7 +1310,7 @@ export function App() {
                 />
                 {receipt ? <span role="status" className="decision-note">{receipt}</span> :
                   !setup ? "Connecting" : approval ? "Waiting for approval" : stream ? "Replying" : (inUse || talking) ? status :
-                  web ? "Public web on" : chromeMode ? status : "Local session"}
+                  web ? (chrome.status==="connected" ? "Chrome connected · Public web on" : "Public web on") : chromeMode ? status : "Local session"}
               </small>
               {tools}
               <button aria-label="Open Pilot" title={pilotShortcut.binding ? "Open Pilot · "+pilotShortcut.binding : "Enable Pilot in Settings"}
@@ -1339,19 +1344,19 @@ export function App() {
                     <nav className="section-index" aria-label={page + " sections"}>
                       <h2>{page}</h2>
                       {page === "Settings" ? <>
-                        {settingsLinks.map(([id, label, Icon]) => <button key={id} onClick={() => focusSection(id)}>
+                        {settingsLinks.map(([id, label, Icon]) => <button key={id} {...sectionNav.link(id)}>
                           <Icon aria-hidden="true"/>{label}
                         </button>)}
-                        {setup?.calendar && <button onClick={() => focusSection("calendar-heading")}><CalendarDays/>Calendar &amp; Gmail</button>}
-                        <button onClick={() => focusSection("providers")}><KeyRound/>Access &amp; providers</button>
+                        {setup?.calendar && <button {...sectionNav.link("calendar-heading")}><CalendarDays/>Calendar &amp; Gmail</button>}
+                        <button {...sectionNav.link("providers")}><KeyRound/>Access &amp; providers</button>
                       </> : <>
-                        <button onClick={() => focusSection("public-web")}><Globe/>Public web</button>
-                        <button onClick={() => focusSection("notebook")}><NotebookText/>Notebook</button>
+                        <button {...sectionNav.link("public-web")}><Globe/>Public web</button>
+                        <button {...sectionNav.link("notebook")}><NotebookText/>Notebook</button>
                         {toolbox && <>
-                          <button onClick={() => focusSection("profiles")}><KeyRound/>Profiles</button>
-                          <button onClick={() => focusSection("permissions")}><ShieldCheck/>Permissions</button>
-                          <button onClick={() => focusSection("checkpoint")}><History/>Checkpoint</button>
-                          <button onClick={() => focusSection("automation")}><Clock3/>Automation</button>
+                          <button {...sectionNav.link("profiles")}><KeyRound/>Profiles</button>
+                          <button {...sectionNav.link("permissions")}><ShieldCheck/>Permissions</button>
+                          <button {...sectionNav.link("checkpoint")}><History/>Checkpoint</button>
+                          <button {...sectionNav.link("automation")}><Clock3/>Automation</button>
                         </>}
                       </>}
                     </nav>
@@ -1386,7 +1391,7 @@ export function App() {
                               <span className="orb-model">{setup.model} · {setup.effort}</span>
                               {holdEnabled && !prefs.particles && !busy && !problem &&
                                 <span className="orb-hint">{pairing ? "Finish or cancel Chrome pairing" :
-                                  setup.gemini_configured === false ? "Click to type · Set up Gemini Live in Settings" :
+                                  geminiConfigured === false ? "Click to type · Set up Gemini Live in Settings" :
                                   "Click to type · Hold to talk to Gemini Live"}</span>}
                             </>}
                       </small>
@@ -1433,7 +1438,7 @@ export function App() {
                     </small>}
                   </div>
               ) : (
-                  <article ref={article} tabIndex={page === "Tasks" ? 0 : undefined} aria-label={page === "Tasks" ? "Conversation and tasks" : undefined} className={page === "Settings" ? "desktop-settings" : undefined}>
+                  <article ref={article} tabIndex={page === "Tasks" || page === "Settings" || page === "Tools" ? 0 : undefined} aria-label={page === "Tasks" ? "Conversation and tasks" : undefined} className={page === "Settings" ? "desktop-settings" : page === "Tools" ? "tools-pane" : undefined}>
                     {(timetable || timetableData) && <Timetable image={timetable} data={timetableData}
                       visible={page === "Timetable"} busy={busy || running || loadingImages}
                       chromeMode={chromeMode}
@@ -1444,7 +1449,7 @@ export function App() {
                       <>
                         <h2 className="sr-only">Workspace</h2>
                         <TaskControls filter={query} search={setQuery} mode={mode} change={setMode}
-                          disabled={chromeMode||busy||running||!!attachments.length}/>
+                          disabled={pairing||busy||running||!!attachments.length}/>
                         {book?.recall && <small className="recall-status">Profile {book.profile} · Notebook recall on for text</small>}
                         {term && !matches.length && <p>No matching tasks in this session. Check your saved summaries in Tools.</p>}
                         {logs.some(l=>l.area==="desktop") && !term && <details className="guide-records">
@@ -1457,7 +1462,7 @@ export function App() {
                         {matches.map((t) => (
                           <section className="task" key={t.id}>
                             <TaskDetail task={t} reduced={reduceMotion}/>
-                            <TaskActions task={t} busy={busy||running} paired={chromeMode||web}
+                            <TaskActions task={t} busy={busy||running} notebookBlocked={pairing||web}
                               learn={text=>{setProcedure(text);go("Skills");}}
                               save={()=>{setSaving(t);go("Tools");if(!book?.session)void send("notebook",{request:{action:"open"}});}}
                               recover={()=>go("Tools")}/>
@@ -1533,19 +1538,20 @@ export function App() {
                     )}
                     {page === "Tools" && (
                       <div className="tools-view">
-                        <Toolbox data={toolbox} busy={busy || running || pairing} paired={chromeMode} productivity={setup?.productivity}
+                        <Toolbox data={toolbox} busy={busy || running || pairing} pairing={pairing} productivity={setup?.productivity}
                           request={request => void send("toolbox", { request })}>
                           <section className="public-web" id="public-web" tabIndex={-1}>
                             <h3><Globe aria-hidden="true"/>Public web <span className="mode-state" data-on={web}>
-                              {web ? "On" : !setup?.web ? "Disabled" : chromeMode ? "Paused" : "Off"}
+                              {web ? "On" : !setup?.web ? "Disabled" : pairing ? "Paused" : "Off"}
                             </span></h3>
                             <p>Search or open a public page with approval for each request. Public web and paired Chrome work separately.</p>
                             {!setup?.web ? <p>Launch with --allow-web to enable this mode.</p> : <>
-                              <p>{chromeMode ? "Disconnect Chrome in Settings to enable Public web." :
+                              <p>{pairing ? "Finish or cancel Chrome pairing before enabling Public web." :
+                                chromeMode ? "Chrome stays connected. Searches use separate approvals without tab contents. Enabling this closes the notebook and pauses desktop guides." :
                                 "Turning it on closes your notebook and pauses Chrome pairing and desktop guides."}</p>
                               {webSetup && <p className="mode-help">Exa needs a key for searches. Public links still work with approval.</p>}
                               <div className="skill-actions">
-                                <button disabled={inUse||chromeMode} onClick={()=>void send("public_web",{enabled:!web})}>{web?"Turn off public web":"Enable public web"}</button>
+                                <button disabled={inUse||pairing} onClick={()=>void send("public_web",{enabled:!web})}>{web?"Turn off public web":"Enable public web"}</button>
                                 {webSetup && <button onClick={()=>locate("Settings","exa-heading")}>Set up Exa</button>}
                               </div>
                             </>}
@@ -1554,27 +1560,27 @@ export function App() {
                               <span className="mode-state" data-on={chrome.status==="connected"}>{chrome.status}</span>
                               <button onClick={()=>locate("Settings","chrome-heading")}>Chrome settings</button>
                             </div>
-                            {web && <small>Turn off Public web before connecting Chrome.</small>}
+                            {web && !chromeMode && <small>Turn off Public web before connecting Chrome.</small>}
                           </section>
                           <details className="capabilities">
                             <summary>Capability readiness</summary>
                             <dl>{[
                               ["Native ChatGPT",toolbox?.profiles?.some(p=>p.active)?"Profile selected · "+(setup?.model||"default"):"Connect a profile below"],
                               ["Quick Ask",shortcut.error||shortcut.binding||"Enable in Settings"],
-                              ["Productivity",!setup?.productivity?"Needs productivity access at launch":chromeMode?"Local schedules available · goal reads paused":"Approved goal reads and local schedules in Tools"],
+                              ["Productivity",!setup?.productivity?"Needs productivity access at launch":"Approved goal reads and local schedules in Tools"],
                               ["Public web",web?"Ask every time":setup?.web?"Enable in Tools":"Needs web access at launch"],
                               ["Web search",!setup?.web?"Needs web access at launch":webSetup?"Set up Exa in Settings":exa?.provider==="brave"?"Brave selected":exa?"Exa configured · untested":"Checking configuration"],
-                              ["Chrome",web?"Turn off public web first":chrome.status==="disconnected"?"Connect in Settings":chrome.status],
+                              ["Chrome",web&&!chromeMode?"Turn off public web first":chrome.status==="disconnected"?"Connect in Settings":chrome.status],
                               ["Folder inventory",pairing?"Finish Chrome pairing first":setup?.folders?"Approval required per folder":"Needs system details and folder access at launch"],
                               ["Screen guides",web?"Turn off public web first":setup?.inspection?"Inspection approval required":"Needs UI inspection at launch"],
                               ["Screen capture",setup?.vision?"Review each crop before sending":"Needs window vision at launch"],
                               ["Desktop control",pairing?"Finish Chrome pairing first":web?"Turn off Public web first":setup?.control?"Exact confirmation per action":"Needs UI control at launch"],
                               ["Calendar",pairing?"Finish Chrome pairing first":setup?.calendar?.message||"Check Settings"],
-                              ["Voice",pairing?"Finish Chrome pairing first":!setup?.gemini_configured?"Configure Gemini in Settings":chromeMode?"Read-only tasks · approval required":"Key configured · audio untested"],
+                              ["Voice",pairing?"Finish Chrome pairing first":!geminiConfigured?"Configure Gemini in Settings":chromeMode?"Read-only tasks · approval required":"Key configured · audio untested"],
                             ].map(([name,value])=><div key={name}><dt>{name}</dt><dd>{value}</dd></div>)}</dl>
                             <button onClick={()=>go("Settings")}>Open settings</button>
                           </details>
-                          <Notebook web={web} key={book?.session ?? 0} data={book} paired={chromeMode} busy={busy||running}
+                          <Notebook web={web} key={book?.session ?? 0} data={book} pairing={pairing} busy={busy||running}
                             request={request=>void send("notebook",{request})} summary={saving} cancel={()=>setSaving(undefined)}/>
                         </Toolbox>
                       </div>
@@ -1612,7 +1618,7 @@ export function App() {
                             : !setup ? "Checking availability…"
                             : !setup.details || !setup.inspection ? "Guide needs --allow-system-details and --allow-ui-inspection at launch."
                             : setup.control ? "Guide and Act are available on request." : "Guide is available. Act needs --allow-ui-control at launch."}</p>
-                          <p>Use the shortcut over an app to select its window. Guide can read approved controls and point them out. Act needs your confirmation for each action. Opening Pilot leaves the microphone off.</p>
+                          <p>Press the shortcut over an app, then describe what you want. ChatGPT suggests how to help. Chrome uses the extension unless you explicitly request the real mouse. Clicks still require review. Opening Pilot leaves the microphone off.</p>
                           <ShortcutSettings shortcut={pilotShortcut}/>
                           {pilotShortcut.binding&&<ShortcutSettings shortcut={emergency}/>}
                           <p className="shortcut-note">Stop pauses further actions. An action in progress may finish. Disabling Pilot ends its session.</p>
@@ -1728,95 +1734,24 @@ export function App() {
                             </details>)}
                           </div>
                         </section>
-                        <section className="settings-block" id="providers">
-                          <h3>Access &amp; providers</h3>
-                          {availability && <p>{availability}</p>}
-                        <div className="skill-actions">
-                          <button onClick={() => go("Skills")}>Manage skills</button>
-                          <button onClick={() => go("Tools")}>Accounts & tools</button>
-                        </div>
-                          {setup && <p>{setup.model} · {setup.effort}</p>}
-                          <section className="gemini-access" aria-labelledby="gemini-heading">
-                            <h4 id="gemini-heading">Gemini Live</h4>
-                            <p role="status">
-                              {setup?.gemini_saved
-                                ? "Key saved securely for this Windows account. Use the microphone to start voice."
-                                : setup?.gemini_configured
-                                  ? "API key available. Use the microphone button to start voice."
-                                  : "Enter a Google AI Studio API key. Save it securely for future launches or use it for this session only."}
-                            </p>
-                            <form
-                              autoComplete="off"
-                              onSubmit={(event) => {
-                                event.preventDefault();
-                                const field = event.currentTarget.elements.namedItem("gemini") as HTMLInputElement;
-                                const key = field.value.trim();
-                                field.value = "";
-                                const remember = (event.nativeEvent as SubmitEvent).submitter?.id === "save-gemini";
-                                if (key) void send("set_gemini_key", { key, remember });
-                              }}
-                            >
-                              <input
-                                ref={geminiField}
-                                type="password"
-                                name="gemini"
-                                aria-label="Gemini API key"
-                                placeholder="Gemini API key"
-                                autoComplete="off"
-                                maxLength={512}
-                                disabled={busy}
-                                required
-                              />
-                              <button type="submit" id="save-gemini" disabled={busy}>
-                                {setup?.gemini_saved ? "Replace saved key" : "Save securely"}
-                              </button>
-                              {!setup?.gemini_saved && (
-                                <button type="submit" disabled={busy}>Use for session</button>
-                              )}
-                            </form>
-                            {setup?.gemini_saved && (
-                              <button
-                                type="button"
-                                disabled={busy}
-                                onClick={() => void send("forget_gemini_key")}
-                              >
-                                Forget saved key
-                              </button>
-                            )}
-                          </section>
-                          <section className="gemini-access" aria-labelledby="exa-heading">
-                            <h4 id="exa-heading">Web search · Exa</h4>
-                            {!setup?.web ? <p>Launch with --allow-web to set up web search.</p> : exa && <>
-                              <p role="status">
-                                {{session: "Session only", saved: "Securely saved", environment: "Environment variable (EXA_API_KEY)",
-                                  missing: "Missing key", unavailable: "Key unavailable"}[exa.source]}
-                                {exa.unreadable && " · Saved key is unreadable. Replace or forget it, or use a session key."}
-                                {exaMessage && <> · {exaMessage}</>}
-                              </p>
-                              <p>Exa receives approved search queries. Saving a key does not test it or enable Public web.</p>
-                              {exa.provider === "brave" && <p>Brave is selected. Saving an Exa key won’t change your search provider.</p>}
-                              <form autoComplete="off" onSubmit={event => {
-                                event.preventDefault();
-                                const field = event.currentTarget.elements.namedItem("exa") as HTMLInputElement;
-                                const key = field.value.trim();
-                                field.value = "";
-                                const remember = (event.nativeEvent as SubmitEvent).submitter?.id === "save-exa";
-                                void send("set_exa_key", {key, remember});
-                              }}>
-                                <input name="exa" type="password" aria-label="Exa API key" placeholder="Exa API key"
-                                  required autoComplete="off" spellCheck={false} maxLength={512} disabled={busy || running || pairing} />
-                                <button type="submit" id="save-exa" disabled={busy || running || pairing}>Save securely</button>
-                                <button type="submit" disabled={busy || running || pairing}>Use for session</button>
-                              </form>
-                              <div className="skill-actions">
-                                {(exa.saved || exa.unreadable || exa.source === "session") &&
-                                  <button disabled={busy || running || pairing} onClick={() => void send("forget_exa_key")}>Forget saved key</button>}
-                                <button onClick={() => locate("Tools","public-web")}>Open Public web</button>
-                              </div>
-                              {exa.source === "session" && <p>Forgetting clears both the session and saved Exa keys.</p>}
-                              {chromeMode && <p>Disconnect Chrome before enabling Public web.</p>}
-                            </>}
-                          </section>
+                        <div className="settings-block provider-group">
+                          <ProviderKey provider="gemini" field={geminiField} status={setup?.gemini}
+                            service={voice === "off" ? retry ? "Voice error" : "Voice idle" : "Voice " + voice}
+                            disabled={busy || pairing} change={changeKey} action={keyActions.gemini}>
+                            {retry && voice === "off" && <p role="alert">{retry}</p>}
+                          </ProviderKey>
+                          <ProviderKey provider="exa" status={exa} access={!setup || !!setup.web}
+                            service={web ? "Public web on" : "Public web off"}
+                            disabled={inUse || pairing} change={changeKey} action={keyActions.exa}>
+                            {exa?.provider === "brave" && <p>Brave is selected. Saving an Exa key won’t change your search provider.</p>}
+                            {exaMessage && !keyActions.exa?.error && <p role="status">{exaMessage}</p>}
+                            <div className="web-link">
+                              <button onClick={() => locate("Tools","public-web")}>Open Public web</button>
+                              <small>{pairing ? "Finish or cancel Chrome pairing before enabling Public web." :
+                                chromeMode ? "Chrome stays connected. Public web searches require separate approval." :
+                                "Only approved searches send queries to the selected provider."}</small>
+                            </div>
+                          </ProviderKey>
                           {setup?.calendar && (
                             <section
                               className="calendar-access"
@@ -1876,6 +1811,15 @@ export function App() {
                               )}
                             </section>
                           )}
+                        </div>
+                        <section className="settings-block" id="providers">
+                          <h3>Access &amp; providers</h3>
+                          {availability && <p>{availability}</p>}
+                          <div className="skill-actions">
+                            <button onClick={() => go("Skills")}>Manage skills</button>
+                            <button onClick={() => go("Tools")}>Accounts & tools</button>
+                          </div>
+                          {setup && <p>{setup.model} · {setup.effort}</p>}
                           <div className="session-actions">
                             <button onClick={() => void send("revoke")}>
                               Revoke access &amp; cancel
@@ -1958,7 +1902,7 @@ export function App() {
                 {preparingVideo ? "Preparing video locally…" : "Preparing frames locally…"} <button type="button" onClick={()=>sampling.current?.abort()}>Cancel preview</button>
               </div>}
               {frames ? <VideoDraft frames={attachments} model={model || "ChatGPT"}
-                file={recording} full={fullVideo} available={!!setup?.gemini_configured}
+                file={recording} full={fullVideo} available={!!geminiConfigured}
                 disabled={busy || running || loadingImages || pairing || talking || !!approval || closing || !!circling}
                 onFull={value=>{setWhole(value);setProblem("");}}
                 configure={()=>locate("Settings","gemini-heading")} send={()=>void sendVideo()}

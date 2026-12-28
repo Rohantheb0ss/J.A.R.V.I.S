@@ -134,7 +134,7 @@ impl Notebook {
             Command::Recall { session, enabled } if session == book.session => {
                 book.recall = enabled;
                 if enabled {
-                    "Recall enabled for this profile until you close the notebook, pair Chrome or revoke access."
+                    "Recall enabled for this profile until you close the notebook, change connections, enable Public web or revoke access."
                 } else {
                     "Recall off."
                 }

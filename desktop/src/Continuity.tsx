@@ -78,8 +78,8 @@ export function TaskDetail({task,reduced}: {task:Task; reduced:boolean}) {
   </>;
 }
 
-export function TaskActions({task,busy,paired,learn,save,recover}:{
-  task:Task;busy:boolean;paired:boolean;learn:(text:string)=>void;save:()=>void;recover:()=>void;
+export function TaskActions({task,busy,notebookBlocked,learn,save,recover}:{
+  task:Task;busy:boolean;notebookBlocked:boolean;learn:(text:string)=>void;save:()=>void;recover:()=>void;
 }) {
   const {complete,count,paused,partial}=progress(task);
   if (!count) return null;
@@ -90,7 +90,7 @@ export function TaskActions({task,busy,paired,learn,save,recover}:{
       {(paused || task.state==="failed" || task.state==="cancelled") &&
         <button disabled={busy} onClick={recover}><History/>Review checkpoint</button>}
       {complete && <>
-        <button disabled={busy || paired} title={paired?"Disconnect Chrome to open a private notebook":"Review a summary without file names or tool output"} onClick={save}><Check/>Save summary</button>
+        <button disabled={busy || notebookBlocked} title={notebookBlocked?"Finish pairing or turn off Public web to open the notebook":"Review a summary without file names or tool output"} onClick={save}><Check/>Save summary</button>
         {draft.every(line=>typeof line==="string") &&
           <button disabled={busy} onClick={()=>learn(["Use fresh observations for the requested checks.",...draft.map((line,i)=>(i+1)+". "+line),"Report verified results and anything still unknown."].join("\n"))}><BookOpen/>Save as skill</button>}
       </>}
@@ -114,8 +114,8 @@ export function TaskControls({filter,search,mode,change,disabled}:{filter:string
   </div>;
 }
 
-export function Notebook({data,paired,web,busy,request,summary,cancel}:{
-  data?:Book;paired:boolean;web:boolean;busy:boolean;request:(request:Record<string,unknown>)=>void;summary?:Task;cancel:()=>void;
+export function Notebook({data,pairing,web,busy,request,summary,cancel}:{
+  data?:Book;pairing:boolean;web:boolean;busy:boolean;request:(request:Record<string,unknown>)=>void;summary?:Task;cancel:()=>void;
 }) {
   const [note,setNote]=useState("");
   const [query,setQuery]=useState("");
@@ -124,13 +124,13 @@ export function Notebook({data,paired,web,busy,request,summary,cancel}:{
   function search(page:number,q:string) {request({action:"search",query:q,page,session});}
   return <section className="notebook" id="notebook">
     <h3>Personal notebook</h3>
-    {web ? <p>Turn off public web to open your notebook.</p> : paired ? <p>Disconnect Chrome to open private notes and saved tasks.</p> : <>
+    {web ? <p>Turn off public web to open your notebook.</p> : pairing ? <p>Finish or cancel Chrome pairing to open the notebook.</p> : <>
       <p>Saved only on this PC, separately for each ChatGPT profile. No automatic recording. Avoid secrets and personal identifiers.</p>
       {data?.error && <p className="error" role="alert">{data.error}</p>}
       {!session || !data ? <button disabled={busy} onClick={()=>request({action:"open"})}>Open notebook</button> : <>
         <div className="line"><strong>Profile {data.profile} · {data.recall?"Recall on":"Local only"}</strong>
           <button disabled={busy} onClick={()=>request({action:"close"})}>Close notebook</button></div>
-        <p>Recall sends matching notes to ChatGPT in text chat and Quick Ask for this session. Changing recall resets the model’s conversation context.</p>
+        <p>Recall sends matching notes to ChatGPT in text chat and Quick Ask for this session. With Chrome connected, ask for your notes separately. Recall runs without browser tools or tab content.</p>
         <button disabled={busy} onClick={()=>request({action:"recall",session,enabled:!data.recall})}>{data.recall?"Disable recall":"Enable recall"}</button>
         {summary && <section className="save-summary">
           <strong>Save these verified steps?</strong>

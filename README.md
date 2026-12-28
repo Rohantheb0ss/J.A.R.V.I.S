@@ -1,8 +1,24 @@
 # J.A.R.V.I.S.
 
-**Pilot · Windows experiment** — Press **Ctrl+Alt+P** over a supported window or use **Settings → Pilot → Open Pilot**. Hold the orb during work to pause and dictate an editable correction. Use the app name to change windows and the camera in **Guide** to review one window image before sharing. **Act** always requires local review. **Ctrl+Alt+Shift+P** stops later dispatches. See the [Pilot walkthrough](docs/guidance.md#pilot-on-windows).
+**Pilot on Windows** — Press **Ctrl+Alt+P** over an app and type or dictate one request, such as “Open a new tab” in Chrome. ChatGPT interprets the prompt. Chrome uses the paired extension by default. In Pilot, ask "Use my mouse to open a new tab" to review a real cursor move and one left click instead. Chrome must still be paired. The cursor stays over the clicked spot. Hold the orb to interrupt and draft a correction. **Ctrl+Alt+Shift+P** stops later dispatches. See the [Pilot walkthrough](docs/guidance.md#pilot-on-windows).
 
 **Local combined desktop experiment.** Open the [integration matrix and Windows walkthrough](docs/combined-desktop.md) for the staged launch, tested combinations and browser mode boundaries. Existing examples below also cover older standalone builds.
+
+### Charts and local exports
+
+In a finished chat, task result, Quick Ask or Pilot reply, choose **Show chart** beneath a plain numeric Markdown table. Use a category or timestamp in the first column, one named numeric series per remaining column and empty cells for gaps. Put units in the headers. Tables with prose or rich formatting stay as tables.
+
+- Change between bars and lines, toggle series in the legend and zoom or move the visible range. **View data** always shows the full dataset.
+- **Export → Save chart as PNG** keeps the current theme, view and visible series. **Save data as CSV** includes every row and series, including hidden values. Choose the destination in Save As. The app reports success after the writer closes.
+- Structured responses can also use a fenced `chart` block. For example, the following draws a line with a gap.
+
+```chart
+{"type":"line","title":"Daily output","x":"Day","y":"Energy","labels":["Mon","Tue","Wed"],"series":[{"name":"Roof","unit":"kWh","values":[4.25,null,6]}],"partial":true,"source":"Example readings"}
+```
+
+For `scatter` or `function`, omit `labels` and supply `points` such as `[[1,2],[2,null],[3,4]]` instead of `values`. Functions use supplied samples. No expressions run. Source and coverage notes describe the response and carry no independent verification.
+
+In **Settings** and **Tools**, choose a section or scroll the right pane directly. Wheel, touch and keyboard navigation can interrupt a jump. Either Windows reduced motion or **Appearance → Reduce motion** makes jumps immediate.
 
 ### Recording review and 3D exports (experimental desktop)
 
@@ -202,15 +218,15 @@ Ask “Summarize two recent unread messages” or “Find two free 30-minute slo
 
 **Desktop.** Launch with `gui --allow-web`. In **Settings → Access & providers → Web search · Exa**, enter your key in the masked field. Choose **Save securely** to protect it for your Windows user or **Use for session** for this run. The next approved Exa search uses the new key immediately. A session key overrides a saved key, which takes precedence over `EXA_API_KEY`. **Forget saved key** removes both desktop keys and leaves the environment untouched. Replace or forget an unreadable record before relying on the environment.
 
-Choose **Open Public web** and then **Enable public web** in Tools. Disconnect Chrome in Settings first if paired. Switching off Public web lets you pair Chrome again. Saving a key sends no query and changes neither web mode nor the configured provider. Only an approved, successful Exa request verifies the key. When Brave is selected, searches still use Brave. Opening a public URL needs approval but no search key.
+Choose **Open Public web** and then **Enable public web** in Tools. If you use Chrome, finish pairing first. Chrome can stay connected while Public web is on. Request a public search separately from actions in Chrome. Saving a key sends no query and changes neither web mode nor the configured provider. Only an approved, successful Exa request verifies the key. When Brave is selected, searches still use Brave. Opening a public URL needs approval but no search key.
 
 **CLI.** Supply your own `EXA_API_KEY` or `BRAVE_SEARCH_API_KEY` in the process environment. Set `[web].search_provider` to `"exa"` or `"brave"` and run `& $jarvis assistant --allow-web`. Ask for a public topic and review the exact query before approving. The selected provider receives the query. See [search provider terms](docs/distribution.md#web-search).
 
 ### Pair an existing Chrome session
 
-**Search or open from New Tab.** With paired Chrome extension 1.1.0, ask “Search Chrome for this week's technology news and open one article after verifying its date.” For a known destination, ask “Open https://example.org/ in a new tab and verify the heading.” Neither needs the contents of the current tab. Aether, Chrome pages and other extension pages remain excluded. Review the exact Google search terms or public HTTPS URL before opening. Reading the new page requires tab and origin access. Google receives approved searches in the connected normal Chrome profile.
+**Search or open from New Tab.** With paired Chrome extension 1.2.0, try **Pilot** over Chrome and ask “Open a new tab.” Review the last-focused normal window action in the main app. No destination or page inspection is needed. For research, ask “Search Chrome for this week's technology news and open one article after verifying its date.” For a known destination, ask “Open https://example.org/ in a new tab and verify the heading.” Neither needs the contents of the current tab. Aether, Chrome pages and other extension pages remain excluded. Review the exact Google search terms or public HTTPS URL before opening. Reading the new page requires tab and origin access. Google receives approved searches in the connected normal Chrome profile.
 
-To upgrade, open `chrome://extensions` and check **J.A.R.V.I.S. paired Chrome**. Use Reload if it was loaded from this checkout's updated `chrome-extension` directory. For an older checkout, load this directory with **Load unpacked**. Verify version **1.1.0** and pair again after changing the extension. The Ratings helper is separate and unchanged. A blocked or unfinished Chrome task is marked **partial** with verified and outstanding steps. Check the actual page before starting another request.
+To upgrade, open `chrome://extensions` and check **J.A.R.V.I.S. paired Chrome**. Use Reload if it was loaded from this checkout's updated `chrome-extension` directory. For an older checkout, load this directory with **Load unpacked**. Verify version **1.2.0** and pair again after changing the extension. The Ratings helper is separate and unchanged. A blocked or unfinished Chrome task is marked **partial** with verified and outstanding steps. Check the actual page before starting another request.
 
 For Phase 12.2, see the [consolidated desktop, storage and Chrome acceptance procedure](docs/verification.md#phase-122-owner-acceptance) for the new executable and registration command.
 
@@ -329,7 +345,9 @@ In the desktop build, open **Tools → Capability readiness** to see which launc
 - **Tasks → Checkpoint off** offers **Save progress** and **Pause after step one** for the next typed request. Try “Read physical memory, check mounted drive capacity and summarize both.” A supported read-only plan uses the single protected slot. Resume explicitly in **Tools**, supplying the original path for folder checks. Completed evidence stays historical.
 - In a control guide, **Review next action** appears when a verified action has a proposed follow-up. Each continuation requires fresh inspection and review. There is no automatic retry.
 
-Paired Chrome suspends notebooks and resumable workflows. Folder summaries, main-chat desktop control and conversational voice work independently of tab grants. Gmail and Calendar remain available separately. Public web requires Chrome to be disconnected and pauses guides. See [verification and acceptance](docs/verification.md#phases-15a15c).
+While Chrome stays connected, ask “What did I save in my notebook about Atlas?” after enabling recall, or “Review my active goals and upcoming reminders” for a separate local read. Saving a reminder draft leaves it disabled until you enable it. The checkpoint controls above also work while paired. None of these operations inherits tab access.
+
+**Public web** closes the notebook and pauses desktop guides and control while on. Switch it off in Tools to use those features again. Chrome stays paired. Enabling web access, connecting Chrome and authorizing individual requests are separate decisions. See [verification and acceptance](docs/verification.md#phases-15a15c).
 
 ## Desktop context, window checks and schedules
 

@@ -298,7 +298,7 @@ async fn desktop_exa_immediate_key_use_approval_redaction_and_provider_isolation
         answer_approval(&permissions, true, 1)
     );
     assert_eq!(page["output"]["source"]["url"], FIRST);
-    keys.set(Secret(EXA_TOKEN.into()), true);
+    keys.set(Secret(EXA_TOKEN.into()), true).unwrap();
     assert!(permissions.notices().borrow().is_none());
     let (denied, ()) = tokio::join!(
         current.call(SEARCH, query, &mut trace),

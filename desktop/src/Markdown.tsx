@@ -1,6 +1,9 @@
 import { memo, useDeferredValue, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Check, Copy, AlertCircle, ArrowUpRight } from "lucide-react";
 import "./Chat.css";
+import type { Element } from "hast";
+import { parseChart, tableChart } from "./chartData";
+import { InteractiveChart } from "./InteractiveChart";
 import { Fragment, jsx, jsxs } from "react/jsx-runtime";
 import Markdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
@@ -120,8 +123,31 @@ const shared: Components = {
   img: ({ alt }) => <>{alt}</>,
   table: ScrollTable,
 };
+// Only plain, rectangular numeric tables qualify. Never infer a missing
+// value from prose or discard a non-numeric column to make a chart.
+function numericTable(table:Element) {
+  const elements=(node:Element)=>node.children.filter((c):c is Element=>c.type==="element");
+  const rows=elements(table).flatMap(elements);
+  if(rows.length>1025) return null;
+  const cells:string[][]=[];
+  for(const row of rows) {
+    const values:string[]=[];
+    for(const cell of elements(row)) {
+      if(cell.children.some(n=>n.type!=="text")) return null;
+      values.push(cell.children.map(n=>n.type==="text"?n.value:"").join("").trim());
+    }
+    cells.push(values);
+  }
+  return tableChart(cells);
+}
+
 const complete: Components = {
   ...shared,
+  table({node,children}) {
+    const chart=node && numericTable(node);
+    const table=<ScrollTable>{children}</ScrollTable>;
+    return chart?<InteractiveChart key={JSON.stringify(chart)} chart={chart} table={table}/>:table;
+  },
   pre({ node, children }) {
     const code = node?.children[0];
     if (code?.type !== "element" || code.tagName !== "code")
@@ -130,6 +156,10 @@ const complete: Components = {
     const source = text?.type === "text" ? text.value.replace(/\n$/, "") : "";
     const language =
       /language-([\w+-]+)/.exec(String(code.properties.className))?.[1] ?? "";
+    if(language.toLowerCase()==="chart") {
+      const chart=parseChart(source);
+      if(chart) return <InteractiveChart key={source} chart={chart}/>;
+    }
     return (
       <CodeBlock
         key={source}
@@ -139,6 +169,15 @@ const complete: Components = {
     );
   },
 };
+
+const pilotComponents:Components={...complete,a:({children})=><>{children}</>};
+
+export function PilotReply({text}:{text:string}) {
+  if (!/(?:^|\n)\s*(?:```|~~~)chart\s*\n|\|[^\n]*\n\s*\|?\s*:?-{2,}/i.test(text))
+    return <p aria-live="polite">{text}</p>;
+  return <div className="markdown"><Markdown skipHtml remarkPlugins={[remarkGfm]}
+    urlTransform={()=>""} components={pilotComponents}>{text}</Markdown></div>;
+}
 
 const Body = memo(function Body({
   text,

@@ -7,9 +7,9 @@ import { GlassOrb } from "./GlassOrb";
 function fixture() {
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
   vi.useFakeTimers();
-  const curve = vi.fn(), ellipse = vi.fn(), lineTo = vi.fn(), clear = vi.fn(), addColorStop = vi.fn();
+  const translate = vi.fn(), curve = vi.fn(), ellipse = vi.fn(), lineTo = vi.fn(), clear = vi.fn(), addColorStop = vi.fn();
   const context = new Proxy({
-    createRadialGradient: () => ({ addColorStop }), clearRect: clear, lineTo, ellipse, bezierCurveTo: curve,
+    translate, createRadialGradient: () => ({ addColorStop }), clearRect: clear, lineTo, ellipse, bezierCurveTo: curve,
   }, { get: (target, key) => Reflect.get(target, key) ?? (() => {}) });
   vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockReturnValue(context as unknown as CanvasRenderingContext2D);
   vi.spyOn(HTMLCanvasElement.prototype, "clientWidth", "get").mockReturnValue(260);
@@ -47,7 +47,7 @@ function fixture() {
     expect(left).toBe(0);
     expect(disconnect).toHaveBeenCalledTimes(2);
   }
-  return { render, tick, hidden, media, frames, curve, ellipse, lineTo, clear, close,
+  return { translate, render, tick, hidden, media, frames, curve, ellipse, lineTo, clear, close,
     visible: (isIntersecting: boolean) => visibility([{ isIntersecting }]) };
 }
 
@@ -134,4 +134,26 @@ it("uses measured level only in a voice phase and quiet compact orbs sleep", () 
     expect(f.lineTo.mock.calls.length).toBeLessThan(10);
     expect(f.frames.size + vi.getTimerCount()).toBe(0);
   } finally { f.close(); }
+});
+
+it("lets a compact orb follow an external gaze even outside its webview and detaches on close",()=>{
+  const f=fixture();
+  const gaze={current:null as ((x:number,y:number)=>void)|null};
+  try {
+    f.render({cinematic:false,gaze});
+    f.tick();
+    const eyes=()=>[...f.translate.mock.calls].reverse().find(([,y])=>y<0 && y>-30)![0];
+    expect(eyes()).toBe(0);
+    gaze.current!(1,0);
+    f.tick();
+    expect(eyes()).toBeGreaterThan(0);
+    gaze.current!(-1,0);
+    for(let i=0;i<4;i++) f.tick();
+    expect(eyes()).toBeLessThan(0);
+    f.render({cinematic:false,gaze,reduced:true});
+    f.tick();
+    gaze.current!(1,0);
+    expect(f.frames.size).toBe(0);
+  } finally { f.close(); }
+  expect(gaze.current).toBeNull();
 });

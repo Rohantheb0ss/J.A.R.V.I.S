@@ -103,14 +103,14 @@ impl Keys {
         ]
     }
 
-    pub(crate) fn set(&self, key: Secret, remember: bool) -> &'static str {
+    pub(crate) fn set(&self, key: Secret, remember: bool) -> Result<&'static str, &'static str> {
         if !search::valid_key(&key.0) {
-            return "Invalid Exa key. Use 12–256 printable ASCII characters without spaces.";
+            return Err("Invalid Exa key. Use 12–256 printable ASCII characters without spaces.");
         }
         let mut session = self.session.lock().unwrap();
         if !remember {
             *session = Some(key);
-            return "Session key set. Awaiting an approved Exa search.";
+            return Ok("Session key set. Awaiting an approved Exa search.");
         }
         if self.vault.as_ref().is_none_or(|vault| {
             vault
@@ -118,23 +118,25 @@ impl Keys {
                 .and_then(|lock| lock.save_value(&Record { exa_key: key }))
                 .is_err()
         }) {
-            return "Could not save the Exa key. Check the Windows credential store. Previous keys unchanged.";
+            return Err(
+                "Could not save the Exa key. Check the Windows credential store. Previous keys unchanged.",
+            );
         }
         *session = None;
-        "Key saved. Awaiting an approved Exa search."
+        Ok("Key saved. Awaiting an approved Exa search.")
     }
 
-    pub(crate) fn forget(&self) -> &'static str {
+    pub(crate) fn forget(&self) -> Result<&'static str, &'static str> {
         let mut session = self.session.lock().unwrap();
         if self
             .vault
             .as_ref()
             .is_none_or(|vault| vault.lock().and_then(|lock| lock.clear_value()).is_err())
         {
-            return "Could not remove the saved Exa key. Previous keys unchanged.";
+            return Err("Could not remove the saved Exa key. Previous keys unchanged.");
         }
         *session = None;
-        "Saved and session keys cleared."
+        Ok("Saved and session keys cleared.")
     }
 }
 
@@ -157,10 +159,14 @@ mod tests {
         let keys = fixture(root.path());
         let provider = SearchProvider::Exa;
         assert_eq!(keys.status(provider).source, "environment");
-        assert!(keys.set(Secret(FIRST.into()), true).contains("saved"));
+        assert!(
+            keys.set(Secret(FIRST.into()), true)
+                .unwrap()
+                .contains("saved")
+        );
         let bytes = std::fs::read(root.path().join("credentials.dpapi")).unwrap();
         assert!(!bytes.windows(FIRST.len()).any(|s| s == FIRST.as_bytes()));
-        keys.set(Secret(SECOND.into()), false);
+        keys.set(Secret(SECOND.into()), false).unwrap();
         let status = keys.status(SearchProvider::Brave);
         assert!(
             status.saved && status.provider == SearchProvider::Brave && status.source == "session"
@@ -172,10 +178,10 @@ mod tests {
         let keys = fixture(root.path());
         assert_eq!(keys.status(provider).source, "saved");
         assert!(keys.credential().unwrap().0 == FIRST);
-        keys.set(Secret(SECOND.into()), true);
+        keys.set(Secret(SECOND.into()), true).unwrap();
         assert!(fixture(root.path()).credential().unwrap().0 == SECOND);
-        keys.set(Secret(FIRST.into()), false);
-        keys.forget();
+        keys.set(Secret(FIRST.into()), false).unwrap();
+        keys.forget().unwrap();
         assert!(keys.credential().unwrap().0 == ENV);
         assert!(!root.path().join("credentials.dpapi").exists());
     }
@@ -195,9 +201,9 @@ mod tests {
             .unwrap();
         assert!(keys.status(SearchProvider::Exa).unreadable);
         assert!(keys.credential().is_err());
-        keys.set(Secret(SECOND.into()), true);
+        keys.set(Secret(SECOND.into()), true).unwrap();
         assert!(keys.credential().unwrap().0 == SECOND);
-        keys.forget();
+        keys.forget().unwrap();
         assert!(gemini.load_value::<String>().unwrap() == FIRST);
     }
 
@@ -205,17 +211,22 @@ mod tests {
     fn desktop_exa_failed_replacement_and_corrupt_record_fail_closed() {
         let root = tempfile::tempdir().unwrap();
         let keys = fixture(root.path());
-        keys.set(Secret(FIRST.into()), true);
+        keys.set(Secret(FIRST.into()), true).unwrap();
         for bad in ["short", "invalid key length", &"a".repeat(257)] {
-            assert!(keys.set(Secret(bad.into()), true).contains("Invalid"));
+            assert!(
+                keys.set(Secret(bad.into()), true)
+                    .unwrap_err()
+                    .contains("Invalid")
+            );
         }
-        keys.set(Secret(SECOND.into()), false);
+        keys.set(Secret(SECOND.into()), false).unwrap();
         let lock = keys.vault.as_ref().unwrap().lock().unwrap();
         assert!(
             keys.set(Secret(ENV.into()), true)
+                .unwrap_err()
                 .contains("Could not save")
         );
-        assert!(keys.forget().contains("Could not remove"));
+        assert!(keys.forget().unwrap_err().contains("Could not remove"));
         assert!(keys.credential().unwrap().0 == SECOND);
         drop(lock);
         assert!(fixture(root.path()).credential().unwrap().0 == FIRST);
@@ -226,9 +237,9 @@ mod tests {
             keys.credential(),
             Err(ToolError::WebProvider(UNREADABLE))
         ));
-        keys.set(Secret(SECOND.into()), false);
+        keys.set(Secret(SECOND.into()), false).unwrap();
         assert!(keys.credential().unwrap().0 == SECOND);
-        keys.forget();
+        keys.forget().unwrap();
         assert!(keys.credential().unwrap().0 == ENV);
     }
 }

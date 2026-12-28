@@ -76,6 +76,7 @@ pub(crate) struct Control {
     progress: Mutex<Progress>,
     pilot: OnceLock<(Anchor, usize)>,
     pilot_view: OnceLock<View>,
+    pointer: OnceLock<()>,
     #[cfg(test)]
     simulated: std::sync::atomic::AtomicBool,
     #[cfg(test)]
@@ -100,6 +101,7 @@ impl Control {
             progress: Mutex::default(),
             pilot: OnceLock::new(),
             pilot_view: OnceLock::new(),
+            pointer: OnceLock::new(),
             #[cfg(test)]
             simulated: Default::default(),
             #[cfg(test)]
@@ -142,6 +144,14 @@ impl Control {
         true
     }
 
+    pub(super) fn request_pointer(&self) -> bool {
+        self.pilot().is_some() && self.pointer.set(()).is_ok()
+    }
+
+    pub(crate) fn pointer(&self) -> bool {
+        self.pointer.get().is_some()
+    }
+
     pub(crate) fn pilot(&self) -> Option<&(Anchor, usize)> {
         self.pilot.get()
     }
@@ -174,9 +184,24 @@ impl Control {
         }
     }
 
-    pub(super) fn counts(&self) -> (usize, usize) {
+    pub(super) fn cancel_unfinished(&self) {
+        if !self.completed() {
+            self.cancel();
+        }
+        self.release_pointer();
+    }
+
+    pub(crate) fn release_pointer(&self) {
+        self.guard.lock().unwrap().take();
+    }
+
+    pub(crate) fn counts(&self) -> (usize, usize) {
         let progress = self.progress.lock().unwrap();
         (self.latch.count(), progress.verified)
+    }
+
+    pub(super) fn verified_operation(&self) -> Option<&'static str> {
+        self.progress.lock().unwrap().last
     }
 
     pub(super) fn completed(&self) -> bool {

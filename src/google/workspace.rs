@@ -150,6 +150,7 @@ pub(crate) struct Turn<'a> {
     pub(crate) transition: Transition,
     proposed: bool,
     paired_gmail: bool,
+    paired_productivity: bool,
     pub(crate) followups: bool,
     pub(crate) productivity: Option<&'a crate::config::Config>,
     references: References,
@@ -191,8 +192,10 @@ impl<'a> Turn<'a> {
         self.permissions.paired_workspace()
     }
 
-    // Timetable review and Calendar handoffs retain Calendar-only access. Only the
-    // isolated Gmail handoff selects the other tool set, before any tool runs.
+    // Paired handoffs default to Calendar only (including timetable review).
+    pub(crate) fn select_productivity(&mut self) {
+        self.paired_productivity = self.paired() && self.productivity.is_some();
+    }
     pub(crate) fn select_gmail(&mut self) {
         self.paired_gmail = self.paired();
     }
@@ -205,6 +208,9 @@ impl<'a> Turn<'a> {
         if !self.paired() {
             return true;
         }
+        if self.paired_productivity {
+            return matches!(name, OVERVIEW | REMINDER);
+        }
         if self.paired_gmail {
             matches!(name, GMAIL_SEARCH | GMAIL_READ)
                 || name.starts_with("gmail_") && actions::known(name)
@@ -214,6 +220,9 @@ impl<'a> Turn<'a> {
     }
 
     pub(crate) fn definitions(&self) -> Vec<Value> {
+        if self.paired_productivity {
+            return crate::automation::productivity::definitions().into();
+        }
         let mut tools = definitions();
         if self.productivity.is_some() {
             tools.extend(crate::automation::productivity::definitions());
@@ -304,6 +313,7 @@ impl<'a> Turn<'a> {
             transition: Transition::default(),
             proposed: false,
             paired_gmail: false,
+            paired_productivity: false,
             addresses: Vec::new(),
             followups: false,
             direct_user: None,

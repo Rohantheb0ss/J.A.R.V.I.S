@@ -125,6 +125,52 @@ enum Input {
     Interrupt,
     StopVoice,
 }
+
+// A key change can be queued just before a busy/pairing transition. Release
+// only that provider's pending editor and leave its confirmed snapshot intact.
+impl Input {
+    fn rejected(&self, message: &'static str) -> Event {
+        let provider = match self {
+            Self::SetGeminiKey { .. } | Self::ForgetGeminiKey {} => "gemini",
+            Self::SetExaKey { .. } | Self::ForgetExaKey {} => "exa",
+            _ => return Event::Error { message },
+        };
+        Event::KeyError { provider, message }
+    }
+}
+
+// Report only presence and the same precedence as voice::desktop_key.
+// A locked or unreadable store must not imply an environment fallback.
+#[derive(Clone, Serialize)]
+struct GeminiStatus {
+    source: &'static str,
+    saved: bool,
+    unreadable: bool,
+}
+
+impl GeminiStatus {
+    fn read(session: bool) -> Self {
+        use crate::voice::GeminiKey;
+        let saved = GeminiKey::saved().map(|entry| entry.is_some()).ok();
+        Self::resolve(session, saved, GeminiKey::configured)
+    }
+
+    fn resolve(session: bool, saved: Option<bool>, environment: impl FnOnce() -> bool) -> Self {
+        let source = match (session, saved) {
+            (true, _) => "session",
+            (_, Some(true)) => "saved",
+            (_, None) => "unavailable",
+            (_, Some(false)) if environment() => "environment",
+            _ => "missing",
+        };
+        Self {
+            source,
+            saved: saved == Some(true),
+            unreadable: saved.is_none(),
+        }
+    }
+}
+
 #[derive(Clone, Serialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 enum Event {
@@ -207,12 +253,14 @@ enum Event {
         web: bool,
         productivity: bool,
         calendar: crate::google::CalendarStatus,
-        gemini_configured: bool,
-        gemini_saved: bool,
+        gemini: GeminiStatus,
     },
     GeminiConfigured {
-        configured: bool,
-        saved: bool,
+        status: GeminiStatus,
+    },
+    KeyError {
+        provider: &'static str,
+        message: &'static str,
     },
     VoiceError {
         message: String,
@@ -334,7 +382,14 @@ impl Access {
         crate::google::calendar_setup(self.google, self.google_writes)
     }
     fn chat(self, config: &Config, exa: Option<Arc<web::exa::Keys>>) -> conversation::Session {
-        let mut session = conversation::Session::new(config);
+        self.configure(conversation::Session::new(config), exa)
+    }
+
+    fn configure(
+        self,
+        mut session: conversation::Session,
+        exa: Option<Arc<web::exa::Keys>>,
+    ) -> conversation::Session {
         session.set_exa(exa);
         if self.inspection && self.details {
             session.allow_gui_ui();
@@ -530,6 +585,56 @@ impl Dialog {
         accepted
     }
 
+    // Keep the selected Chrome window and Pilot panel together. Only exact
+    // Chrome decisions arm takeover. A tab/session grant can never do that.
+    fn present_mouse(
+        &mut self,
+        broker: &crate::permissions::Permissions,
+        view: &View,
+        notice: Option<ApprovalNotice>,
+    ) {
+        self.0 = None;
+        view(Event::Dismiss);
+        let Some(n) = notice else { return };
+        if let Some((preview, session)) = chrome::preview(&n, broker)
+            && let Some(random) = crate::permissions::random::<16>()
+        {
+            let id = format!("{:032x}", u128::from_le_bytes(random));
+            self.0 = Some((id.clone(), n.code));
+            view(Event::GuideApproval {
+                id,
+                preview,
+                action: !session,
+            });
+        } else {
+            broker.decide(n.code, false);
+        }
+    }
+
+    fn decide_mouse(
+        &mut self,
+        id: &str,
+        allow: bool,
+        input: Option<u32>,
+        broker: &crate::permissions::Permissions,
+        control: &takeover::Control,
+    ) -> bool {
+        let Some(code) = self.take(id) else {
+            return false;
+        };
+        let exact = broker.chrome_pending(code, true);
+        if !exact && !broker.chrome_pending(code, false) {
+            return false;
+        }
+        let allow = allow
+            && (!exact || (control.waiting() && control.arm() && control.same_review_input(input)));
+        let accepted = broker.decide(code, allow);
+        if !allow || !accepted {
+            control.cancel();
+        }
+        accepted && allow
+    }
+
     fn present(
         &mut self,
         manager: &TaskManager,
@@ -677,6 +782,8 @@ enum Foreground {
     },
     SelectProfile(u32),
     Guide(guidance::Start),
+    PilotChrome(guidance::Start),
+    PilotRoute(guidance::Start),
     Prompt(
         String,
         Vec<String>,
@@ -750,6 +857,9 @@ async fn serve(
                     biased;
                     _=forgotten.changed()=>{
                         notebook::close(&mut notebook,&mut session);
+                        if let Some((_, paired)) = &mut chrome_context {
+                            paired.sync_notebook(&session);
+                        }
                         view(Event::Notebook{data:serde_json::Value::Null});
                         continue;
                     }
@@ -764,6 +874,9 @@ async fn serve(
                     let result =
                         notebook::handle(&mut notebook, &mut session, &config, &manager, command)
                             .await;
+                    if let Some((_, paired)) = &mut chrome_context {
+                        paired.sync_notebook(&session);
+                    }
                     if !forgotten.has_changed().unwrap_or(true) {
                         view(result);
                     }
@@ -843,6 +956,10 @@ async fn serve(
                         connecting: false,
                         error,
                     });
+                } else if let Foreground::PilotRoute(start) = message {
+                    guidance::run_route(start, &mut session, &config, &mut signal).await;
+                } else if let Foreground::PilotChrome(start) = message {
+                    guidance::run_chrome(start, &manager, &mut signal).await;
                 } else if let Foreground::Guide(start) = message {
                     let ui = guide_ui
                         .get_or_insert_with(|| crate::agent::application_ui::Session::new(access));
@@ -876,10 +993,11 @@ async fn serve(
                             .as_ref()
                             .is_none_or(|(last, _)| !last.ptr_eq(&current))
                         {
-                            let mut paired = conversation::Session::paired(&config, broker);
-                            if google.inspection && details {
-                                paired.allow_gui_ui();
-                            }
+                            let mut paired = google.configure(
+                                conversation::Session::paired(&config, broker),
+                                exa.clone(),
+                            );
+                            paired.sync_notebook(&session);
                             chrome_context = Some((current, paired));
                         }
                         &mut chrome_context.as_mut().unwrap().1
@@ -1071,10 +1189,10 @@ async fn serve(
                             && let Some(task)=snapshot(&manager,id.as_str(),true) {
                             view(task);
                         }
-                        if guiding.is_some(){
+                        if guiding.is_some() || pilot.is_some(){
                             dictation=None;
                             pilot=None;
-                            view(Event::GuideEnded);
+                            if guiding.is_some(){view(Event::GuideEnded);}else{view(Event::GuideOwner(0));}
                             drop(retirement.take());
                         }
                         busy=false;speaking=false;connecting=false;guiding=None;view(Event::Busy{active:false});
@@ -1091,6 +1209,8 @@ async fn serve(
                                 if busy && scheduled.is_none(){stop.send_modify(|v|*v+=1);}
                             }
                             if !busy && !manager.has_active() && broker.detach_chrome(folders || google.google){
+                                forget.send_modify(|v|*v+=1);
+                                view(Event::PublicWeb{enabled:false});
                                 chrome::forget();
                                 chrome::disconnected(&view,Some("Chrome disconnected. Select Connect Chrome for a fresh code."));
                             }
@@ -1101,7 +1221,11 @@ async fn serve(
                         if notice.is_none() && dialog.0.is_some() && let Some(control) = broker.gui_control() {
                             control.denied();
                         }
-                        dialog.present(&manager,&view,notice,folders,guiding);
+                        if pilot.as_ref().is_some_and(|turn|turn.chrome_pointer.is_some()){
+                            dialog.present_mouse(broker,&view,notice);
+                        }else{
+                            dialog.present(&manager,&view,notice,folders,guiding);
+                        }
                         if let Some((_, code)) = dialog.0.as_ref() {
                             toolbox.notify(crate::notifications::Attention::Approval(*code));
                         }
@@ -1165,13 +1289,8 @@ async fn serve(
                             } else {
                                 google.desktop_status(&view,blocked);
                             }
-                            let saved = crate::voice::GeminiKey::saved();
-                            let gemini_saved = matches!(saved, Ok(Some(_)));
-                            let gemini_configured = gemini_key.is_some() || gemini_saved || (saved.is_ok() && crate::voice::GeminiKey::configured());
-                            view(Event::Ready{model:config.chatgpt.model.clone().unwrap_or_default(),effort:config.chatgpt.reasoning_effort.clone().unwrap_or_default(),details,folders,inspection:google.inspection, control:google.control, vision:google.vision,web:google.web,productivity:google.productivity,calendar:google.calendar(),gemini_configured,gemini_saved});
-                            if saved.is_err() {
-                                view(Event::Error{message:"Cannot read the protected Gemini key. Save a replacement in Settings."});
-                            }
+                            let gemini = GeminiStatus::read(gemini_key.is_some());
+                            view(Event::Ready{model:config.chatgpt.model.clone().unwrap_or_default(),effort:config.chatgpt.reasoning_effort.clone().unwrap_or_default(),details,folders,inspection:google.inspection, control:google.control, vision:google.vision,web:google.web,productivity:google.productivity,calendar:google.calendar(),gemini});
                             view(Event::Busy{active:busy});
                             for (s,_) in manager.recent_tasks(16).into_iter().rev(){if let Some(t)=snapshot(&manager,s.id.as_str(),false){view(t)}}
                             if let Some((_,code))=dialog.0.take(){broker.decide(code,false);}
@@ -1185,6 +1304,9 @@ async fn serve(
                             }
                         }
                         Some(Input::Guide((mut start, done)))=>{
+                            let chrome=start.chrome_act();
+                            let routing=start.pilot.as_ref().is_some_and(|turn|turn.routing);
+                            let guide=!chrome && !routing;
                             let blocked=if start.pilot.as_ref().is_some_and(|turn| !turn.compatible(start.mode) || dictation.is_some() || *start.stop.borrow()) {
                                 Some("Finish dictation or reopen Pilot before inspecting.")
                             }else if !google.inspection || !details {
@@ -1197,7 +1319,9 @@ async fn serve(
                                 Some("Finish the active request before starting desktop guidance.")
                             }else if start.mode == guidance::Mode::Crop && !google.vision {
                                 Some("Circle & explain needs --allow-window-vision at launch.")
-                            }else if !broker.begin_guidance(start.mode == guidance::Mode::Crop){
+                            }else if chrome && (!google.control || !broker.chrome().is_some_and(|c| c.connected())){
+                                Some("Chrome needs desktop control and a paired extension. Connect Chrome in Settings first.")
+                            }else if guide && !broker.begin_guidance(start.mode == guidance::Mode::Crop){
                                 Some("Guidance unavailable. Wait for the current session to settle, then try again.")
                             }else{None};
                             if let Some(reason)=blocked{
@@ -1211,22 +1335,26 @@ async fn serve(
                             let mode=start.mode;
                             let owner=start.ink;
                             let turn=start.pilot.clone();
-                            if messages.try_send(Foreground::Guide(start)).is_err() {
-                                broker.end_guidance(folders || google.google);
+                            let message=if routing {Foreground::PilotRoute(start)}else if chrome {Foreground::PilotChrome(start)}else{Foreground::Guide(start)};
+                            if messages.try_send(message).is_err() {
+                                if guide {broker.end_guidance(folders || google.google);}
                                 continue;
                             }
                             pilot=turn;
                             retirement=done;
                             view(Event::GuideOwner(owner));
-                            guiding=Some(mode);
+                            guiding=guide.then_some(mode);
                             busy=true;view(Event::Busy{active:true});
                         }
                         Some(Input::GuideDecision{id,allow,input})=>{
-                            if guiding.is_some() && dialog.0.as_ref().is_some_and(|(_,code)|broker.guide_pending(*code))
+                            if let Some(turn)=&pilot && let Some(control)=&turn.chrome_pointer {
+                                dialog.decide_mouse(&id,allow && !turn.stopped(),input,broker,control);
+                            } else if guiding.is_some() && dialog.0.as_ref().is_some_and(|(_,code)|broker.guide_pending(*code))
                                 && let Some(code)=dialog.take(&id){broker.decide_guide_at(code,allow,input);}
                         }
-                        Some(Input::Decide{..}) if guiding.is_some()=>{}
+                        Some(Input::Decide{..}) if guiding.is_some() || pilot.as_ref().is_some_and(|turn|turn.chrome_pointer.is_some())=>{}
                         Some(Input::Decide{id,allow})=>{
+                            let allow=allow && !pilot.as_ref().is_some_and(|turn|turn.stopped());
                             let accepted=dialog.decide(&id,allow,broker,&view);
                             view(Event::Decision { id, accepted, allow });
                             activity(&view,"permission",match (accepted,allow){(false,_)=>"Stale decision rejected",(true,true)=>"Access approved",(true,false)=>"Access denied"});
@@ -1260,6 +1388,8 @@ async fn serve(
                                     view(Event::Chrome{status:"disconnecting",code:None,error:None});
                                     continue;
                                 }
+                                forget.send_modify(|v|*v+=1);
+                                view(Event::PublicWeb{enabled:false});
                             }
                             chrome::disconnected(&view,(!forgotten).then_some("Could not remove the reconnect key. Disconnect in the extension too."));
                         }
@@ -1313,21 +1443,20 @@ async fn serve(
                         Some(Input::QuickAsk{..}) if dictation.is_some()=>view(Event::QuickRejected),
                         Some(Input::Voice|Input::Video(_)|Input::Ask{..}|Input::Workflow{..}|Input::System|Input::Folder{..}) if dictation.is_some()=>view(Event::Error{message:"Finish or cancel dictation first."}),
                         Some(Input::QuickAsk{..}) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::QuickRejected),
-                        Some(_) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(Event::Error{message:"Finish or cancel Chrome pairing in Settings."}),
+                        Some(request) if pairing.is_some() || broker.chrome().is_some_and(|p| !p.active())=>view(request.rejected("Finish or cancel Chrome pairing in Settings.")),
                         Some(Input::Folder{..}) if !folders || !details=>view(Event::Error{message:"Folder review needs system details and folder metadata access at launch."}),
                         Some(Input::Voice|Input::Folder{..}) if broker.browser_enabled() && !broker.chrome().is_some_and(|c|c.connected())=>view(Event::Error{message:"Wait for Chrome to finish reconnecting."}),
                         Some(Input::QuickAsk{ref text,..}) if busy || text.trim().is_empty() || text.len()>16384 || manager.has_active()=>view(Event::QuickRejected),
-                        Some(_) if busy=>view(Event::Error{message:"Finish or cancel the current turn first."}),
+                        Some(request) if busy=>view(request.rejected("Finish or cancel the current turn first.")),
                         Some(Input::Toolbox{request:controls::Command::Schedules{..}}) if !google.productivity=>
                             view(Event::Error{message:"Launch with productivity enabled to manage local schedules."}),
                         Some(Input::PublicWeb{enabled}) if google.web && !manager.has_active()=>{
                             if broker.desktop_web(enabled,folders || google.google) {
                                 if enabled {forget.send_modify(|v|*v+=1);}
                                 view(Event::PublicWeb{enabled});
-                            }else{view(Event::Error{message:"Disconnect Chrome and finish current work before enabling public web."});}
+                            }else{view(Event::Error{message:"Finish the current task, pairing or guide before enabling public web."});}
                         }
                         Some(Input::Notebook{..}) if broker.web_enabled()=>view(Event::Error{message:"Turn off public web in Tools before opening your notebook."}),
-                        Some(Input::Notebook{..}|Input::Workflow{..}|Input::Toolbox{request:controls::Command::Resume{..}}) if broker.browser_enabled()=>view(Event::Error{message:"Disconnect Chrome to use notebooks or resumable workflows."}),
                         Some(Input::Notebook{request}) if !manager.has_active()=>{
                             busy=messages.try_send(Foreground::Notebook(request)).is_ok();
                             view(Event::Busy{active:busy});
@@ -1365,27 +1494,30 @@ async fn serve(
                                     Input::SetExaKey{key,remember} => keys.set(key,remember),
                                     _ => keys.forget(),
                                 };
-                                view(Event::Exa{status:keys.status(config.web.search_provider),message:Some(message)});
+                                match message {
+                                    Ok(message) => view(Event::Exa{status:keys.status(config.web.search_provider),message:Some(message)}),
+                                    Err(message) => view(Event::KeyError{provider:"exa",message}),
+                                }
                             } else {
                                 view(Event::Error{message:"Launch with --allow-web to set up Exa."});
                             }
                         }
                         Some(Input::SetGeminiKey{key,remember})=>{
                             if !key.valid(){
-                                view(Event::Error{message:"Enter only the Gemini API key from Google AI Studio, without internal spaces."});
+                                view(Event::KeyError{provider:"gemini",message:"Enter only the Gemini API key from Google AI Studio, without internal spaces."});
                             } else if remember && key.save().is_err() {
-                                view(Event::Error{message:"Could not save the Gemini key. Check the Windows credential store and try again."});
+                                view(Event::KeyError{provider:"gemini",message:"Could not save the Gemini key. Check the Windows credential store and try again."});
                             } else {
                                 gemini_key=(!remember).then(||Arc::new(key));
-                                view(Event::GeminiConfigured{configured:true,saved:remember});
+                                view(Event::GeminiConfigured{status:GeminiStatus::read(gemini_key.is_some())});
                             }
                         }
                         Some(Input::ForgetGeminiKey {})=>{
                             if crate::voice::GeminiKey::forget().is_ok(){
                                 gemini_key=None;
-                                view(Event::GeminiConfigured{configured:crate::voice::GeminiKey::configured(),saved:false});
+                                view(Event::GeminiConfigured{status:GeminiStatus::read(false)});
                             }else{
-                                view(Event::Error{message:"Could not remove the saved Gemini key. Close other sessions and try again."});
+                                view(Event::KeyError{provider:"gemini",message:"Could not remove the saved Gemini key. Close other sessions and try again."});
                             }
                         }
                         Some(input @ (Input::ConnectGoogle {} | Input::EnableGmail {})) if google.google && !manager.has_active()=>{

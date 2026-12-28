@@ -168,6 +168,22 @@ function inspectPage(request) {
         if (matches?.length !== 1) return stale;
         return {status:"stale", recovery:{source, revision:refreshed.revision, elements:matches}};
     };
+    if (action === "pointer_result") {
+        // A real click may already have invalidated the DOM revision. Only the
+        // same, still connected node can confirm a change. This is read-only.
+        const pending = state?.pointer;
+        if (!pending || pending.ref !== control?.ref || pending.revision !== request.revision) return stale;
+        delete state.pointer;
+        const el = pending.node.deref();
+        const after = el?.isConnected && describe(el);
+        if (!after || after.disabled || after.kind !== control.kind || after.label !== control.label)
+            return {status:"unknown"};
+        const changed = after.checked != null ? after.checked !== control.checked && after.checked === (value === "true") :
+            after.expanded != null && after.expanded !== control.expanded ||
+            after.pressed != null && after.pressed !== control.pressed;
+        return changed ? verified({kind:after.kind,label:after.label,matched:true,
+            expanded:after.expanded,pressed:after.pressed}) : {status:"unknown"};
+    }
     if (!state || state.revision !== request.revision) return staleControl();
     if (action === "scroll") {
         const from = scrollY;
@@ -193,8 +209,24 @@ function inspectPage(request) {
         JSON.stringify(Object.entries(control).filter(([k]) => k !== "ref").sort())) return staleControl();
     if (action === "download" && info.kind === "link" && /\.pdf$/i.test(info.href))
         return verified({ready:true});
+    if (info.kind === "link" && (el.hasAttribute("download") ||
+        /\.(pdf|zip|exe|msi|dmg|rar|cmd|bat|docx?|xlsx?|pptx?)$/i.test(info.href))) return restricted;
+    if (action === "pointer_probe") {
+        const eligible = info.kind === "link" ? !el.hasAttribute("ping") &&
+            (!el.target || el.target === "_self") && !document.querySelector("base[target]") :
+            info.kind === "checkbox" || info.kind === "radio" ? ["true","false"].includes(value) &&
+            info.checked !== (value === "true") && (info.kind !== "radio" || value === "true") :
+            info.expanded != null || info.pressed != null;
+        if (!eligible || globalThis.visualViewport?.scale !== 1) return restricted;
+        const box = el.getBoundingClientRect();
+        const x = (box.left + box.right)/2, y = (box.top + box.bottom)/2;
+        if (!(x >= 0 && x < innerWidth && y >= 0 && y < innerHeight) ||
+            document.elementFromPoint(x,y)?.closest(controls) !== el) return stale;
+        if (info.kind !== "link")
+            state.pointer = {ref:control.ref, revision:state.revision, node:new WeakRef(el)};
+        return verified({viewport:[x,y,innerWidth,innerHeight].map(n=>Math.round(n*devicePixelRatio))});
+    }
     if (action === "click" && info.kind === "link") {
-        if (el.hasAttribute("download") || /\.(pdf|zip|exe|msi|dmg|rar|cmd|bat|docx?|xlsx?|pptx?)$/i.test(info.href)) return restricted;
         location.assign(info.href);
         return {status:"started"};
     }
